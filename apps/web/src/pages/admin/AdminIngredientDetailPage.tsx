@@ -6,10 +6,10 @@ import { formatCurrency } from "../../utils/formatCurrency";
 import { formatDate } from "../../utils/formatDate";
 import { Loading } from "../../components/common/Loading";
 import { ArrowLeft, Layers } from "lucide-react";
-import { ingredientError } from "./ingredientFeedback";
-import { IngredientOperations } from "./IngredientOperations";
-import { InventoryVerification } from "./InventoryVerification";
-import "./ingredients.css";
+import { ingredientError } from "../../features/ingredients/ingredientFeedback";
+import { IngredientOperations } from "../../features/ingredients/IngredientOperations";
+import { InventoryVerification } from "../../features/inventory/InventoryVerification";
+import "../../features/ingredients/ingredients.css";
 
 export const AdminIngredientDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();

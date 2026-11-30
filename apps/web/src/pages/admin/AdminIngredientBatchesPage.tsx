@@ -6,9 +6,9 @@ import type { Ingredient } from '../../types/ingredient.types';
 import type { LotList, LotTrace } from '../../types/ingredient-batch.types';
 import { Button } from '../../components/common/Button';
 import { Alert } from '../../components/common/Alert';
-import { expiryLabels, filterLots, lotDate, lotError, lotNumber, qualityLabels } from './lotFeedback';
-import { LotOperations } from './LotOperations';
-import './lots.css';
+import { expiryLabels, filterLots, lotDate, lotError, lotNumber, qualityLabels } from '../../features/inventory/lotFeedback';
+import { LotOperations } from '../../features/inventory/LotOperations';
+import '../../features/inventory/lots.css';
 
 export function AdminIngredientBatchesPage() {
   const [params, setParams] = useSearchParams();
@@ -75,7 +75,7 @@ export function AdminIngredientBatchesPage() {
       <div className="lot-monitor"><p>Đánh giá lúc <strong>{lotDate(snapshot.evaluatedAt)}</strong> · Ngưỡng sắp hết hạn: <strong>{snapshot.warningDays} ngày</strong></p><p>Không có hạn dùng không đồng nghĩa đạt chất lượng. Backend quyết định khả năng phân bổ.</p></div>
       <section className="lot-panel"><div className="lot-filters"><label>Chất lượng<select value={quality} onChange={e => setQuality(e.target.value)}><option value="">Tất cả chất lượng</option>{Object.entries(qualityLabels).map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label><label>Hạn dùng<select value={expiry} onChange={e => setExpiry(e.target.value)}><option value="">Tất cả hạn dùng</option>{Object.entries(expiryLabels).map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label><span aria-live="polite">{batches.length} / {snapshot.batches.length} lô</span></div>
       <div className="lot-table-scroll"><table><caption className="sr-only">Các lô của {ingredient?.name ?? ingredientId}</caption><thead><tr><th scope="col">Lô / Nhận kho</th><th scope="col">Vật lý / Ban đầu</th><th scope="col">Dùng được</th><th scope="col">Hạn dùng</th><th scope="col">Chất lượng</th><th scope="col">Truy xuất</th></tr></thead><tbody>{batches.map(b => <tr key={b.id} aria-selected={selectedId === b.id}><td><strong>{b.batchCode}</strong><small>{lotDate(b.receivedAt)}</small>{b.depletionStatus === 'DEPLETED' && <span className="lot-badge">DEPLETED · Đã cạn</span>}</td><td>{lotNumber(b.physicalQuantity)} / {lotNumber(b.quantityInitial)} {ingredient?.baseUnit}</td><td>{lotNumber(b.usableQuantity)} {ingredient?.baseUnit}</td><td><span className="lot-badge" data-state={b.expiryStatus}>{expiryLabels[b.expiryStatus] ?? 'Chưa xác minh hạn dùng'}</span><small>{b.expiryStatus}</small><small>{lotDate(b.expirationDate)}</small></td><td><span className="lot-badge" data-state={b.qualityStatus}>{qualityLabels[b.qualityStatus] ?? 'Chất lượng chưa xác minh'}</span><small>{b.qualityStatus}</small></td><td><Button variant="outline" onClick={() => void openTrace(b.id)}>Xem lịch sử</Button></td></tr>)}</tbody></table></div>
-      {!batches.length && <p className="lot-empty">{snapshot.batches.length ? 'Không có lô khớp bộ lọc.' : 'Nguyên liệu chưa có lô. Nhập kho tại trang nguyên liệu.'}</p>}
+      {!batches.length && <p className="p-8 text-center text-[.85rem]">{snapshot.batches.length ? 'Không có lô khớp bộ lọc.' : 'Nguyên liệu chưa có lô. Nhập kho tại trang nguyên liệu.'}</p>}
       <p className="lot-note">Tồn vật lý bao gồm hàng hết hạn, cách ly và thu hồi. Tồn khả dụng đã trừ lượng giữ cho đơn.</p></section>
     </>}
     {traceLoading && <p role="status" className="lot-panel">Đang tải truy xuất lô…</p>}

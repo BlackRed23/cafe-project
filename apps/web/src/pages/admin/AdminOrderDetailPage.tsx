@@ -20,9 +20,9 @@ import {
   nextStatus,
   salesError,
   salesLabels,
-} from "./salesFeedback";
-import { SalesOperations } from "./SalesOperations";
-import "./sales.css";
+} from "../../features/sales/salesFeedback";
+import { SalesOperations } from "../../features/sales/SalesOperations";
+import "../../features/sales/sales.css";
 
 export const AdminOrderDetailPage = () =>
   <SalesDetail />;

@@ -10,7 +10,7 @@ import type { AgentRunSummary, AuditPage } from '../../features/agent/agentWorks
 import { AGENT_PHASES, EMPTY_EVIDENCE, phaseEvidence } from '../../features/agent/agentWorkspace.presentation';
 import { AgentStatusPill } from '../../features/agent/AgentStatusPill';
 import { GraphPurchasingPanel } from '../../features/agent/GraphPurchasingPanel';
-import './agent-workspace.css';
+import '../../features/agent/agent-workspace.css';
 
 const dateText = (value?: string | null): string => {
   if (!value || !Number.isFinite(Date.parse(value))) return 'Chưa được ghi nhận';

@@ -30,6 +30,9 @@ jobs:
     name: '01 / Build + typecheck'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -38,15 +41,46 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - name: Verify CI reuse policy
+        run: python3 -B scripts/ci/reuse-check.test.py
+      - name: Verify reusable CI evidence
+        id: reuse
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/production') ||
+          (github.event_name == 'pull_request' && github.base_ref == 'production' &&
+          github.head_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository)
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/reuse-check.py lookup build
       - run: npm ci
+        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
       - name: Validate Prisma schema and generate local client
+        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
         run: |
           npx prisma validate --schema packages/database/prisma/schema
           npm run generate -w @cafe-project/database
       - name: TypeScript checks
+        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
         run: npm run check-types
       - name: Production build
+        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
         run: npm run build
+      - name: Record fresh CI evidence
+        id: record
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.reuse.outputs.reused != 'true'
+        continue-on-error: true
+        run: python3 scripts/ci/reuse-check.py record build
+      - name: Upload fresh CI evidence
+        if: steps.record.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ci-reuse-build-v1-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-reuse-build/evidence.json
+          if-no-files-found: error
+          retention-days: 2
 
   # Rubric stage 2: lint/static analysis. Do not hide existing lint debt.
   lint:
@@ -54,6 +88,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -62,9 +99,36 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - name: Verify reusable CI evidence
+        id: reuse
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/production') ||
+          (github.event_name == 'pull_request' && github.base_ref == 'production' &&
+          github.head_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository)
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/reuse-check.py lookup lint
       - run: npm ci
+        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
       - name: ESLint (no auto-fix or suppression)
+        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
         run: npm run lint
+      - name: Record fresh CI evidence
+        id: record
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.reuse.outputs.reused != 'true'
+        continue-on-error: true
+        run: python3 scripts/ci/reuse-check.py record lint
+      - name: Upload fresh CI evidence
+        if: steps.record.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ci-reuse-lint-v1-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-reuse-lint/evidence.json
+          if-no-files-found: error
+          retention-days: 2
 
   # Release assets stay in this repository; missing/mismatched bundles fail closed.
   test:

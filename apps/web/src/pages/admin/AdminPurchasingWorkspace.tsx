@@ -6,7 +6,7 @@ import { purchasingApi } from '../../api/purchasing.api';
 import { ingredientsApi } from '../../api/ingredients.api';
 import type { Ingredient } from '../../types/ingredient.types';
 import type { PurchasingOrder, PurchasingReceiptContext, PurchasingReceipt, PurchasingDiscrepancy, PurchasingInvoice } from '../../types/purchasing.types';
-import './purchasing-workspace.css';
+import '../../features/purchasing/purchasing-workspace.css';
 
 type BatchDraft={batchCode:string;expirationDate:string;quantity:string};
 type ReceiptDraft={id:string;qty:string;batches:BatchDraft[]};

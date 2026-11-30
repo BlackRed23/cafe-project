@@ -51,7 +51,7 @@ const normalizeOrderFilters = (filters?: OrderFilters) => {
   return Object.keys(params).length > 0 ? params : undefined;
 };
 
-export { salesError as getOrderErrorMessage } from "../pages/admin/salesFeedback";
+export { salesError as getOrderErrorMessage } from "../features/sales/salesFeedback";
 
 const confirmedField = <T>(data: unknown, key: string): T => {
   if (

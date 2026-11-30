@@ -1,4 +1,4 @@
-import type { AgentRepository, AgentState } from '../workflows/workflow-contracts';
+import type { AgentRepository, AgentState } from '../workflows/orchestration/workflow-contracts';
 
 /** Per-request state for a non-durable read review. All access starts ungranted. */
 export class ReadOnlySessionRepository implements AgentRepository {

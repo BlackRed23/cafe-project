@@ -7,12 +7,12 @@
     "typesVersions": {
         "*": {
             "workflows": [
-                "dist/workflows/agent-workflow.d.ts"
+                "dist/workflows/orchestration/agent-workflow.d.ts"
             ]
         }
     },
     "exports": {
-        "./workflows": "./dist/workflows/agent-workflow.js",
+        "./workflows": "./dist/workflows/orchestration/agent-workflow.js",
         ".": "./dist/public-api.js"
     },
     "scripts": {

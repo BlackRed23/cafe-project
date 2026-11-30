@@ -3,7 +3,7 @@ import { URL } from 'node:url';
 import dotenv from 'dotenv';
 import { requireInternalSecret, validInternalToken, requireAgentUser } from './internal-auth';
 import { agentService, type RecommendReorderInput, type ScanInventoryInput } from './services/agent.service';
-import { executeApprovedPurchaseProposal } from './services/purchase-proposal.client';
+import { executeApprovedPurchaseProposal } from './integrations/backend/purchase-proposal-client';
 import { recordAgentInternalDenial } from './services/security/agent-denial-audit';
 import { z } from 'zod';
 
@@ -82,6 +82,7 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
             throw error;
         }
 
+    //tiếp nhân và scan để agent hoạt động
         if (method === 'POST' && url.pathname === '/internal/agent/scan-inventory') {
             const body = await readJsonBody<{ input?: ScanInventoryInput }>(req);
             const data = await agentService.scanInventory(body.input || {}, userId!);
@@ -91,7 +92,7 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
             const body = await readJsonBody<{ input: unknown }>(req);
             // User principal comes exclusively from verified internal headers,
             // NOT from the supplied JSON or a forged ADMIN JWT.
-            const { runLiveReadOnlyProposalReview } = await import('./workflows/agent-live-readonly');
+            const { runLiveReadOnlyProposalReview } = await import('./workflows/orchestration/read-only-graph');
             const data = await runLiveReadOnlyProposalReview(body.input, userId!);
             return sendJson(res, 200, { data });
         }
@@ -106,7 +107,7 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
                 process.env.AGENT_GRAPH_PURCHASING !== 'YES') {
                 return sendJson(res, 403, { message: 'Graph purchasing resume denied.' });
             }
-            const { runLiveReadOnlyGraph } = await import('./workflows/agent-live-readonly');
+            const { runLiveReadOnlyGraph } = await import('./workflows/orchestration/read-only-graph');
             const data = await runLiveReadOnlyGraph({ scope: 'INGREDIENT',
                 ingredientIds: parsed.data.ingredientIds }, userId!, parsed.data.scanSessionId,
                 undefined, true);
@@ -114,7 +115,7 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
         }
         if (method === 'POST' && url.pathname === '/internal/agent/graph-proposal-risk-review') {
             const body = await readJsonBody<{ input: unknown }>(req);
-            const { runLiveReadOnlyJointReview } = await import('./workflows/agent-live-readonly');
+            const { runLiveReadOnlyJointReview } = await import('./workflows/orchestration/read-only-graph');
             const data = await runLiveReadOnlyJointReview(body.input, userId!);
             return sendJson(res, 200, { data });
         }
