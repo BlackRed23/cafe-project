@@ -1,7 +1,7 @@
 {
-  "version": "2026.11.26.4",
-  "tag": "regression-v2026.11.26.4",
-  "asset": "cafe-regression-2026.11.26.4.zip",
-  "sha256": "30dd25fcd3ee484992675307b9870a87eab339e824ff90253a2a4e48b441da51",
+  "version": "2026.11.30.1",
+  "tag": "regression-v2026.11.30.1",
+  "asset": "cafe-regression-2026.11.30.1.zip",
+  "sha256": "d1353714c79be4390ae5d1db3e0cf7ef0b0a7198f2b95f1dae18f49932cc2836",
   "files": 519
 }
