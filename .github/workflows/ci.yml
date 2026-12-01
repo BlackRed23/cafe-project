@@ -130,7 +130,7 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
-  # Release assets stay in this repository; missing/mismatched bundles fail closed.
+  # Tests are checked out with source; selection and byte guards fail closed.
   test:
     name: '03 / Selected regression'
     needs: build
@@ -138,10 +138,8 @@ jobs:
     timeout-minutes: 30
     outputs:
       tier: ${{ steps.regression.outputs.tier }}
-      bundle_sha: ${{ steps.bundle.outputs.sha256 }}
     env:
-      # Original artifact-path assertion requires the source/artifacts sibling layout.
-      CAFE_PROJECT_TEST_ROOT: ${{ github.workspace }}/../../cafe-project-artifacts/testing
+      CAFE_TEST_REPORT_DIR: ${{ runner.temp }}/cafe-test-reports
       REGRESSION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -154,22 +152,13 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - name: Fetch pinned same-repository regression release
-        id: bundle
-        run: python3 scripts/ci/fetch-regression.py --destination ../../cafe-project-artifacts
       - name: Build dependencies and prepare browser
         run: |
           npm run generate -w @cafe-project/database
           npm run build
           npx playwright install --with-deps chromium
-      - name: Reconnect test workspace
-        env:
-          CAFE_PROJECT_ROOT: ${{ github.workspace }}
-        run: bash "$CAFE_PROJECT_TEST_ROOT/bootstrap-links.sh"
       - name: Verify selection and registry guards
-        env:
-          CAFE_PROJECT_ROOT: ${{ github.workspace }}
-        run: node --test "$CAFE_PROJECT_TEST_ROOT"/ci/*.test.cjs
+        run: node --test testing/ci/*.test.cjs
       - name: Select and execute required tier
         id: regression
         shell: bash
@@ -189,20 +178,20 @@ jobs:
         if: always()
         shell: bash
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/.ci-artifacts/regression"
+          mkdir -p "$RUNNER_TEMP/regression-artifact"
           if [[ -f "$RUNNER_TEMP/regression.log" ]]; then
-            cp "$RUNNER_TEMP/regression.log" "$GITHUB_WORKSPACE/.ci-artifacts/regression/"
+            cp "$RUNNER_TEMP/regression.log" "$RUNNER_TEMP/regression-artifact/"
           fi
-          if [[ -d "$CAFE_PROJECT_TEST_ROOT/reports/tier-runs" ]]; then
-            find "$CAFE_PROJECT_TEST_ROOT/reports/tier-runs" -maxdepth 1 -type f -name '*.jsonl' \
-              -exec cp {} "$GITHUB_WORKSPACE/.ci-artifacts/regression/" \;
+          if [[ -d "$CAFE_TEST_REPORT_DIR" ]]; then
+            find "$CAFE_TEST_REPORT_DIR" -maxdepth 1 -type f -name '*.jsonl' \
+              -exec cp {} "$RUNNER_TEMP/regression-artifact/" \;
           fi
       - name: Upload test execution log artifact
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: regression-log
-          path: ${{ github.workspace }}/.ci-artifacts/regression
+          path: ${{ runner.temp }}/regression-artifact
           if-no-files-found: error
           retention-days: 30
 
@@ -292,8 +281,8 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            io.github.cafe-project.tests.manifest=scripts/ci/regression-release.json
-            io.github.cafe-project.tests.sha256=${{ needs.test.outputs.bundle_sha }}
+            io.github.cafe-project.tests.manifest=testing/manifests/regression.json
+            io.github.cafe-project.tests.revision=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.app }}
           cache-to: type=gha,mode=max,scope=${{ matrix.app }}
       - name: Record published image digest

@@ -1,0 +1,665 @@
+{
+  "scenario_id": "EXP-TOOL-02",
+  "catalog_description": "Cần thông tin lô",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 3,
+  "verdict": "BLOCKED_REQUIREMENT",
+  "technical_execution_level": "E2E_TECHNICAL_VERIFIED",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch3-20-verdicts.json",
+  "raw_runner_sha256": "4a8b8065fe108192c501ed96af837c916a5319aa6c89ac06c246c66aa90bc6bf",
+  "source_case": {
+    "caseId": "EXP-TOOL-02",
+    "description": "Cần thông tin lô",
+    "requirementSource": "CURRENT_CONVERSATION_ASSISTANT_CASE_CATALOG",
+    "startedAt": "2026-11-21T08:33:25.707Z",
+    "completedAt": "2026-11-21T08:33:25.707Z",
+    "verdict": "BLOCKED_REQUIREMENT",
+    "requirementReason": "Original acceptance criteria, input/expected decision, and thresholds not independently retrieved",
+    "technicalStatus": "E2E_TECHNICAL_VERIFIED",
+    "expected": "Authentic Backend HTTP/JWT -> AgentWorkflow -> LangGraph selected and ran getIngredientBatches; no purchasing writes",
+    "actual": {
+      "graphId": "c5e7842a659d365a7fd15f054f4ca5a54512132aa7bd8e3b8e01d48963c0772f",
+      "graphStatus": "HELD_POLICY",
+      "selectedTool": "getIngredientBatches",
+      "observed": "DYNAMIC_SELECTED + REGISTERED_READ_VERIFIED",
+      "evidenceMode": "BACKEND",
+      "evidenceVersion": "1.0.0",
+      "attempts": 1,
+      "checkpoint": "326ab5dbf2ce05e391d8c5f78816bff64c2e047cbe1c0dd65bb754f0abc928ef",
+      "auditId": "18e78873-b625-4b2c-bfdc-827006ef0da9",
+      "counts": {
+        "ingredient": 1,
+        "pr": 0,
+        "po": 0,
+        "approval": 0,
+        "receipts": 0,
+        "audit": 6
+      },
+      "traceFile": "EXP-TOOL-02-trace.json"
+    },
+    "graph": "EXECUTED",
+    "backend": "EXECUTED",
+    "database": "INDEPENDENT_PROCESS_VERIFIED",
+    "checkpoint": "DURABLE_SHA256_VERIFIED",
+    "policy": "HELD_POLICY_NO_WRITE",
+    "toolAudit": "REGISTERED_READ_VERIFIED",
+    "requiresSignedAuthority": false,
+    "traceRef": "c5e7842a659d365a7fd15f054f4ca5a54512132aa7bd8e3b8e01d48963c0772f"
+  },
+  "observed_steps": [
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:22.442Z",
+      "node_event": {
+        "node": "intake",
+        "edge": "data_collector",
+        "status": "AUTHORIZED",
+        "at": "2026-11-21T08:33:22.442Z"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:22.546Z",
+      "node_event": {
+        "node": "data_collector",
+        "edge": "perception_collection",
+        "status": "READ_VERIFIED",
+        "at": "2026-11-21T08:33:22.546Z"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:22.617Z",
+      "node_event": {
+        "node": "perception_collection",
+        "edge": "inventory_analysis",
+        "status": "LOT_AWARE_READ_VERIFIED",
+        "at": "2026-11-21T08:33:22.617Z"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:22.683Z",
+      "node_event": {
+        "node": "inventory_analysis",
+        "edge": "conditional_route",
+        "status": "ANALYSIS_VERIFIED",
+        "at": "2026-11-21T08:33:22.683Z"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:22.789Z",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "edge": "conditional_route",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "at": "2026-11-21T08:33:22.789Z",
+        "code": "SPARSE_HISTORY_FALLBACK"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:22.849Z",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "edge": "conditional_route",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "at": "2026-11-21T08:33:22.849Z",
+        "code": "TREND_UNCERTAIN"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:22.916Z",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "edge": "conditional_route",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "at": "2026-11-21T08:33:22.916Z",
+        "code": "SUPPLIER_LEAD_TIME_UNVERIFIED"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:22.982Z",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "edge": "conditional_route",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "at": "2026-11-21T08:33:22.982Z",
+        "code": "DEMAND_RATE_UNCERTAIN"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:23.037Z",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "edge": "conditional_route",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "at": "2026-11-21T08:33:23.037Z",
+        "code": "DEMAND_LOW_CONFIDENCE"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:23.162Z",
+      "node_event": {
+        "node": "d4_planning",
+        "edge": "d4_registry_execution",
+        "status": "CONTEXT_PLAN_VERIFIED",
+        "at": "2026-11-21T08:33:23.162Z",
+        "d4Plan": {
+          "status": "HOLD",
+          "reasons": [
+            "TRUSTED_PROVENANCE_MISSING_OR_STALE"
+          ],
+          "goal": "PURCHASING_INTELLIGENCE",
+          "sourceIdentity": "cmwq5hr7p000373twgmnrsb1i:1:1",
+          "steps": [
+            {
+              "id": "d4-1",
+              "tool": "getIngredientAvailability",
+              "input": {
+                "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+              },
+              "version": "1.0.0",
+              "dependsOn": []
+            },
+            {
+              "id": "d4-2",
+              "tool": "getIngredientBatches",
+              "input": {
+                "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+              },
+              "version": "1.0.0",
+              "dependsOn": [
+                "d4-1"
+              ]
+            },
+            {
+              "id": "d4-3",
+              "tool": "findIngredientSuppliers",
+              "input": {
+                "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+              },
+              "version": "1.0.0",
+              "dependsOn": []
+            },
+            {
+              "id": "d4-4",
+              "tool": "calculateReorderQuantity",
+              "input": {
+                "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+              },
+              "version": "1.0.0",
+              "dependsOn": []
+            }
+          ],
+          "replanCount": 0,
+          "readOnly": true,
+          "authorizedToPurchase": false,
+          "authorizedToApprove": false
+        }
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:23.244Z",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "edge": "d4_registry_execution",
+        "status": "DYNAMIC_SELECTED",
+        "at": "2026-11-21T08:33:23.244Z",
+        "tool": "getIngredientAvailability"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:23.314Z",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "edge": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "at": "2026-11-21T08:33:23.314Z",
+        "tool": "getIngredientAvailability",
+        "d4Step": {
+          "stepId": "d4-1",
+          "tool": "getIngredientAvailability",
+          "sanitizedInput": {
+            "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+          },
+          "result": "VALIDATED",
+          "attempt": 1,
+          "evidence": {
+            "validated": true,
+            "status": "SUCCEEDED",
+            "mode": "BACKEND",
+            "version": "1.0.0",
+            "attempts": 1,
+            "durationMs": 11,
+            "durable": false
+          }
+        }
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:23.362Z",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "edge": "d4_registry_execution",
+        "status": "DYNAMIC_SELECTED",
+        "at": "2026-11-21T08:33:23.362Z",
+        "tool": "getIngredientBatches"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:23.427Z",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "edge": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "at": "2026-11-21T08:33:23.427Z",
+        "tool": "getIngredientBatches",
+        "d4Step": {
+          "stepId": "d4-2",
+          "tool": "getIngredientBatches",
+          "sanitizedInput": {
+            "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+          },
+          "result": "VALIDATED",
+          "attempt": 1,
+          "evidence": {
+            "validated": true,
+            "status": "SUCCEEDED",
+            "mode": "BACKEND",
+            "version": "1.0.0",
+            "attempts": 1,
+            "durationMs": 13,
+            "durable": false
+          }
+        }
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:23.478Z",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "edge": "d4_registry_execution",
+        "status": "DYNAMIC_SELECTED",
+        "at": "2026-11-21T08:33:23.478Z",
+        "tool": "findIngredientSuppliers"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:23.659Z",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "edge": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "at": "2026-11-21T08:33:23.659Z",
+        "tool": "findIngredientSuppliers",
+        "d4Step": {
+          "stepId": "d4-3",
+          "tool": "findIngredientSuppliers",
+          "sanitizedInput": {
+            "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+          },
+          "result": "VALIDATED",
+          "attempt": 1,
+          "evidence": {
+            "validated": true,
+            "status": "SUCCEEDED",
+            "mode": "BACKEND",
+            "version": "1.0.0",
+            "attempts": 1,
+            "durationMs": 107,
+            "durable": false
+          }
+        }
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:23.711Z",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "edge": "d4_registry_execution",
+        "status": "DYNAMIC_SELECTED",
+        "at": "2026-11-21T08:33:23.711Z",
+        "tool": "calculateReorderQuantity"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:23.800Z",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "edge": "d4_evaluation",
+        "status": "REGISTERED_READ_FAILED",
+        "at": "2026-11-21T08:33:23.800Z",
+        "tool": "calculateReorderQuantity",
+        "code": "NOT_FOUND",
+        "d4Step": {
+          "stepId": "d4-4",
+          "tool": "calculateReorderQuantity",
+          "sanitizedInput": {
+            "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+          },
+          "result": "NOT_FOUND",
+          "attempt": 1,
+          "evidence": {
+            "validated": false,
+            "status": "FAILED",
+            "mode": "BACKEND",
+            "version": "1.0.0",
+            "attempts": 1,
+            "durationMs": 31,
+            "durable": false
+          }
+        }
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:23.922Z",
+      "node_event": {
+        "node": "d4_replanning",
+        "edge": "d4_registry_execution",
+        "status": "REVISED_FOR_TOOL_FAILURE",
+        "at": "2026-11-21T08:33:23.922Z",
+        "d4Plan": {
+          "status": "HOLD",
+          "reasons": [
+            "BACKEND_CAPABILITY_UNAVAILABLE_CALCULATEREORDERQUANTITY",
+            "TRUSTED_PROVENANCE_MISSING_OR_STALE"
+          ],
+          "goal": "PURCHASING_INTELLIGENCE",
+          "sourceIdentity": "cmwq5hr7p000373twgmnrsb1i:1:1",
+          "steps": [
+            {
+              "id": "d4-1",
+              "tool": "getIngredientAvailability",
+              "input": {
+                "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+              },
+              "version": "1.0.0",
+              "dependsOn": []
+            },
+            {
+              "id": "d4-2",
+              "tool": "getIngredientBatches",
+              "input": {
+                "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+              },
+              "version": "1.0.0",
+              "dependsOn": [
+                "d4-1"
+              ]
+            },
+            {
+              "id": "d4-3",
+              "tool": "findIngredientSuppliers",
+              "input": {
+                "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+              },
+              "version": "1.0.0",
+              "dependsOn": []
+            }
+          ],
+          "replanCount": 0,
+          "readOnly": true,
+          "authorizedToPurchase": false,
+          "authorizedToApprove": false
+        }
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:24.002Z",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "edge": "d4_registry_execution",
+        "status": "DYNAMIC_SELECTED",
+        "at": "2026-11-21T08:33:24.002Z",
+        "tool": "getIngredientAvailability"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:24.089Z",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "edge": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "at": "2026-11-21T08:33:24.089Z",
+        "tool": "getIngredientAvailability",
+        "d4Step": {
+          "stepId": "d4-1",
+          "tool": "getIngredientAvailability",
+          "sanitizedInput": {
+            "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+          },
+          "result": "VALIDATED",
+          "attempt": 1,
+          "evidence": {
+            "validated": true,
+            "status": "SUCCEEDED",
+            "mode": "BACKEND",
+            "version": "1.0.0",
+            "attempts": 1,
+            "durationMs": 15,
+            "durable": false
+          }
+        }
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:24.149Z",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "edge": "d4_registry_execution",
+        "status": "DYNAMIC_SELECTED",
+        "at": "2026-11-21T08:33:24.149Z",
+        "tool": "getIngredientBatches"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:24.222Z",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "edge": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "at": "2026-11-21T08:33:24.222Z",
+        "tool": "getIngredientBatches",
+        "d4Step": {
+          "stepId": "d4-2",
+          "tool": "getIngredientBatches",
+          "sanitizedInput": {
+            "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+          },
+          "result": "VALIDATED",
+          "attempt": 1,
+          "evidence": {
+            "validated": true,
+            "status": "SUCCEEDED",
+            "mode": "BACKEND",
+            "version": "1.0.0",
+            "attempts": 1,
+            "durationMs": 20,
+            "durable": false
+          }
+        }
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:24.333Z",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "edge": "d4_registry_execution",
+        "status": "DYNAMIC_SELECTED",
+        "at": "2026-11-21T08:33:24.333Z",
+        "tool": "findIngredientSuppliers"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:24.402Z",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "edge": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "at": "2026-11-21T08:33:24.402Z",
+        "tool": "findIngredientSuppliers",
+        "d4Step": {
+          "stepId": "d4-3",
+          "tool": "findIngredientSuppliers",
+          "sanitizedInput": {
+            "ingredientId": "cmwq5hr7p000373twgmnrsb1i"
+          },
+          "result": "VALIDATED",
+          "attempt": 1,
+          "evidence": {
+            "validated": true,
+            "status": "SUCCEEDED",
+            "mode": "BACKEND",
+            "version": "1.0.0",
+            "attempts": 1,
+            "durationMs": 15,
+            "durable": false
+          }
+        }
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:24.517Z",
+      "node_event": {
+        "node": "d4_evaluation",
+        "edge": "d4_recommendation",
+        "status": "EVALUATED_READ_ONLY",
+        "at": "2026-11-21T08:33:24.517Z",
+        "d4Recommendation": {
+          "status": "HOLD",
+          "reasons": [
+            "BACKEND_CAPABILITY_UNAVAILABLE_CALCULATEREORDERQUANTITY",
+            "TRUSTED_PROVENANCE_MISSING_OR_STALE"
+          ],
+          "confirmed": null,
+          "hypothetical": null,
+          "supplier": null,
+          "verifiedTools": [
+            "getIngredientAvailability",
+            "getIngredientBatches",
+            "findIngredientSuppliers"
+          ],
+          "replan": null,
+          "readOnly": true,
+          "businessExecution": "HELD_POLICY",
+          "requiresHumanApproval": true,
+          "authorizedToPurchase": false,
+          "authorizedToApprove": false,
+          "authorizedToPay": false
+        }
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:24.575Z",
+      "node_event": {
+        "node": "d4_recommendation",
+        "edge": "audit",
+        "status": "HUMAN_REVIEW_REQUIRED_NO_WRITE",
+        "at": "2026-11-21T08:33:24.575Z",
+        "code": "APPROVAL_REQUIRED"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_TRACE_FROM_BATCH3_SOURCE",
+      "timestamp": "2026-11-21T08:33:24.680Z",
+      "node_event": {
+        "node": "audit",
+        "edge": "__end__",
+        "status": "CHECKPOINTED",
+        "at": "2026-11-21T08:33:24.680Z"
+      },
+      "trace_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\EXP-TOOL-02-trace.json"
+    }
+  ],
+  "runner_or_case_commands": [],
+  "expected": "Authentic Backend HTTP/JWT -> AgentWorkflow -> LangGraph selected and ran getIngredientBatches; no purchasing writes",
+  "actual": {
+    "graphId": "c5e7842a659d365a7fd15f054f4ca5a54512132aa7bd8e3b8e01d48963c0772f",
+    "graphStatus": "HELD_POLICY",
+    "selectedTool": "getIngredientBatches",
+    "observed": "DYNAMIC_SELECTED + REGISTERED_READ_VERIFIED",
+    "evidenceMode": "BACKEND",
+    "evidenceVersion": "1.0.0",
+    "attempts": 1,
+    "checkpoint": "326ab5dbf2ce05e391d8c5f78816bff64c2e047cbe1c0dd65bb754f0abc928ef",
+    "auditId": "18e78873-b625-4b2c-bfdc-827006ef0da9",
+    "counts": {
+      "ingredient": 1,
+      "pr": 0,
+      "po": 0,
+      "approval": 0,
+      "receipts": 0,
+      "audit": 6
+    },
+    "traceFile": "EXP-TOOL-02-trace.json"
+  },
+  "database_identity": {
+    "from_report": null,
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": "EXECUTED",
+  "policy": "HELD_POLICY_NO_WRITE",
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Original acceptance criteria, input/expected decision, and thresholds not independently retrieved",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+    "Blocked classification is NOT an executed full business E2E."
+  ],
+  "observed_steps_note": "Graph node events directly copied from runner proof; not asserted to be separately timestamped shell commands."
+}

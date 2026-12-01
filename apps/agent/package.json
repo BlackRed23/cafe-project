@@ -16,7 +16,7 @@
         ".": "./dist/public-api.js"
     },
     "scripts": {
-        "lint": "eslint --config ../../packages/eslint-config/node-eslint.config.js .",
+        "lint": "eslint --config ../../packages/eslint-config/node-eslint.config.js . --ignore-pattern tests --ignore-pattern fixtures",
         "check-types": "tsc -p tsconfig.json --noEmit",
         "dev": "tsx watch src/index.ts",
         "dev:server": "tsx src/server.ts",

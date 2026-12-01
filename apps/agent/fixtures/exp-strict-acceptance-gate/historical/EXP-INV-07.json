@@ -1,0 +1,219 @@
+{
+  "scenario_id": "EXP-INV-07",
+  "catalog_description": "Nguyên liệu đang được giữ cho đơn",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 1,
+  "verdict": "PARTIAL",
+  "technical_execution_level": "GRAPH_AND_BACKEND_WITH_REPORTED_LIMITS",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-inv-for\\raw\\exp-inv-worker3-6b0811db-90e8-4b1b-a8e2-57a7c4a0fcc0.json",
+  "raw_runner_sha256": "e07202af1389cef4d46c67d2231773227eb18c0ddc49266c9cf4800260b452ee",
+  "source_case": {
+    "id": "EXP-INV-07",
+    "title": "Nguyên liệu đang được giữ cho đơn",
+    "verdict": "PARTIAL",
+    "durationMs": 8903,
+    "graph": {
+      "graphId": "9e72690fbda052c92de5a8ed4effbc0a4585b374294affe5fb38082f72bd1951",
+      "status": "SUCCEEDED",
+      "reason": null,
+      "classes": [
+        "NO_SHORTAGE",
+        "SPARSE_HISTORY_FALLBACK",
+        "TREND_UNCERTAIN",
+        "SUPPLIER_LEAD_TIME_UNVERIFIED",
+        "DEMAND_RATE_UNCERTAIN",
+        "DEMAND_LOW_CONFIDENCE",
+        "FEFO_EXPIRY_ORDER_OBSERVED"
+      ],
+      "registeredBackendReads": 2,
+      "checkpointVerified": true,
+      "traceTail": [
+        {
+          "node": "observation_validation",
+          "status": "OBSERVATIONS_ACCEPTED"
+        },
+        {
+          "node": "human_approval",
+          "status": "READ_ONLY_EXECUTION"
+        },
+        {
+          "node": "backend_execution",
+          "status": "SUCCEEDED"
+        },
+        {
+          "node": "evaluation",
+          "status": "OUTCOME_VERIFIED"
+        },
+        {
+          "node": "audit",
+          "status": "CHECKPOINTED"
+        }
+      ]
+    },
+    "postgres": {
+      "quantity": "20.000",
+      "reserved": "4.000",
+      "threshold": "10.000",
+      "version": 2,
+      "cursor": "2",
+      "batchSum": "20.000",
+      "usable": "20.000",
+      "lotCount": 1,
+      "expiredLots": 0,
+      "heldLots": 0,
+      "reservationRows": 1
+    },
+    "note": "Real Graph reads verified reserved=4; reservation creation used isolated fixture."
+  },
+  "observed_steps": [
+    {
+      "time": "2026-11-21T07:04:05.348Z",
+      "scenarioId": "EXP-INV-07",
+      "action": "POST /api/ingredients",
+      "expected": {
+        "http": 201,
+        "minThreshold": 10
+      },
+      "actual": {
+        "http": 201,
+        "ingredientId": "cmwq2b5p4004g73vg1to6svw3"
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:05.438Z",
+      "scenarioId": "EXP-INV-07",
+      "action": "POST /api/ingredients/:id/import lot 0",
+      "expected": {
+        "http": 200,
+        "qty": 20
+      },
+      "actual": {
+        "http": 200,
+        "qty": 20
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:06.089Z",
+      "scenarioId": "EXP-INV-07",
+      "action": "Independent PostgreSQL readback",
+      "expected": {
+        "quantity": 20,
+        "batchSum": 20,
+        "reserved": 4,
+        "usable": 20,
+        "reservationRows": 1
+      },
+      "actual": {
+        "quantity": "20.000",
+        "reserved": "4.000",
+        "threshold": "10.000",
+        "version": 2,
+        "cursor": "2",
+        "batchSum": "20.000",
+        "usable": "20.000",
+        "lotCount": 1,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 1
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:13.720Z",
+      "scenarioId": "EXP-INV-07",
+      "action": "JWT POST /api/agent/scan-inventory",
+      "expected": {
+        "http": 200,
+        "graph": "durable-or-safe-hold"
+      },
+      "actual": {
+        "http": 200,
+        "status": "GRAPH_READONLY_VERIFIED",
+        "graph": "9e72690fbda052c92de5a8ed4effbc0a4585b374294affe5fb38082f72bd1951",
+        "warning": "LangGraph READ_ONLY: purchasing WRITE/approval is not authorized by this analysis; no purchase created."
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:13.747Z",
+      "scenarioId": "EXP-INV-07",
+      "action": "Durable Graph checkpoint + independent AgentLog",
+      "expected": {
+        "match": true,
+        "noPurchaseOrApproval": true
+      },
+      "actual": {
+        "match": true,
+        "graphId": "9e72690fbda052c92de5a8ed4effbc0a4585b374294affe5fb38082f72bd1951",
+        "status": "SUCCEEDED",
+        "logId": "8fc9ccd7-674e-48b5-ae17-542df6fe6113",
+        "traceLength": 30,
+        "registeredBackendReads": 2
+      },
+      "verdict": "PASS"
+    }
+  ],
+  "runner_or_case_commands": [],
+  "expected": null,
+  "actual": null,
+  "database_identity": {
+    "from_report": {
+      "name": "exp_inv_worker3_20261121",
+      "oid": "62416",
+      "role": "cafedb"
+    },
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": {
+    "graphId": "9e72690fbda052c92de5a8ed4effbc0a4585b374294affe5fb38082f72bd1951",
+    "status": "SUCCEEDED",
+    "reason": null,
+    "classes": [
+      "NO_SHORTAGE",
+      "SPARSE_HISTORY_FALLBACK",
+      "TREND_UNCERTAIN",
+      "SUPPLIER_LEAD_TIME_UNVERIFIED",
+      "DEMAND_RATE_UNCERTAIN",
+      "DEMAND_LOW_CONFIDENCE",
+      "FEFO_EXPIRY_ORDER_OBSERVED"
+    ],
+    "registeredBackendReads": 2,
+    "checkpointVerified": true,
+    "traceTail": [
+      {
+        "node": "observation_validation",
+        "status": "OBSERVATIONS_ACCEPTED"
+      },
+      {
+        "node": "human_approval",
+        "status": "READ_ONLY_EXECUTION"
+      },
+      {
+        "node": "backend_execution",
+        "status": "SUCCEEDED"
+      },
+      {
+        "node": "evaluation",
+        "status": "OUTCOME_VERIFIED"
+      },
+      {
+        "node": "audit",
+        "status": "CHECKPOINTED"
+      }
+    ]
+  },
+  "policy": null,
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Real Graph reads verified reserved=4; reservation creation used isolated fixture.",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE"
+  ]
+}

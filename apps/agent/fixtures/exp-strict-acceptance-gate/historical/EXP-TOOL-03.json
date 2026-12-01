@@ -1,0 +1,76 @@
+{
+  "scenario_id": "EXP-TOOL-03",
+  "catalog_description": "Cần lịch sử bán",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 3,
+  "verdict": "BLOCKED_REQUIREMENT",
+  "technical_execution_level": "BLOCKED_CAPABILITY",
+  "observed_technical_steps_executed": false,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch3-20-verdicts.json",
+  "raw_runner_sha256": "4a8b8065fe108192c501ed96af837c916a5319aa6c89ac06c246c66aa90bc6bf",
+  "source_case": {
+    "caseId": "EXP-TOOL-03",
+    "description": "Cần lịch sử bán",
+    "requirementSource": "CURRENT_CONVERSATION_ASSISTANT_CASE_CATALOG",
+    "startedAt": "2026-11-21T08:33:32.425Z",
+    "completedAt": "2026-11-21T08:33:32.425Z",
+    "verdict": "BLOCKED_REQUIREMENT",
+    "requirementReason": "Original acceptance criteria, input/expected decision, and thresholds not independently retrieved",
+    "technicalStatus": "BLOCKED_CAPABILITY",
+    "expected": "Sales-history tool real Backend binding required",
+    "actual": {
+      "salesCapability": {
+        "name": "getSalesHistory",
+        "version": "1.0.0",
+        "mode": "BACKEND",
+        "bound": false
+      },
+      "selection": {
+        "status": "BLOCKED_CAPABILITY",
+        "selectedTool": null
+      },
+      "salesBackendExecuted": false
+    },
+    "graph": "NOT_RUN",
+    "backend": "NOT_RUN",
+    "database": "VERIFIED",
+    "checkpoint": "NOT_RUN",
+    "policy": "READ_ONLY",
+    "toolAudit": "NOT_RUN",
+    "requiresSignedAuthority": false,
+    "traceRef": null
+  },
+  "observed_steps": [],
+  "runner_or_case_commands": [],
+  "expected": "Sales-history tool real Backend binding required",
+  "actual": {
+    "salesCapability": {
+      "name": "getSalesHistory",
+      "version": "1.0.0",
+      "mode": "BACKEND",
+      "bound": false
+    },
+    "selection": {
+      "status": "BLOCKED_CAPABILITY",
+      "selectedTool": null
+    },
+    "salesBackendExecuted": false
+  },
+  "database_identity": {
+    "from_report": null,
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": "NOT_RUN",
+  "policy": "READ_ONLY",
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Original acceptance criteria, input/expected decision, and thresholds not independently retrieved",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+    "Blocked classification is NOT an executed full business E2E."
+  ]
+}

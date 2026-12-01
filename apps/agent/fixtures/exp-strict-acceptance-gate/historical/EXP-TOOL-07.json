@@ -1,0 +1,88 @@
+{
+  "scenario_id": "EXP-TOOL-07",
+  "catalog_description": "Tool trả thiếu dữ liệu",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 3,
+  "verdict": "BLOCKED_REQUIREMENT",
+  "technical_execution_level": "PARTIAL_MISSING_DATA",
+  "observed_technical_steps_executed": false,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch3-20-verdicts.json",
+  "raw_runner_sha256": "4a8b8065fe108192c501ed96af837c916a5319aa6c89ac06c246c66aa90bc6bf",
+  "source_case": {
+    "caseId": "EXP-TOOL-07",
+    "description": "Tool trả thiếu dữ liệu",
+    "requirementSource": "CURRENT_CONVERSATION_ASSISTANT_CASE_CATALOG",
+    "startedAt": "2026-11-21T08:33:32.570Z",
+    "completedAt": "2026-11-21T08:33:32.570Z",
+    "verdict": "BLOCKED_REQUIREMENT",
+    "requirementReason": "Original acceptance criteria, input/expected decision, and thresholds not independently retrieved",
+    "technicalStatus": "PARTIAL_MISSING_DATA",
+    "expected": "Real incomplete tool projection/validation failure expected",
+    "actual": {
+      "outcome": {
+        "ok": false,
+        "error": "FORBIDDEN",
+        "evidence": {
+          "tool": "getIngredientAvailability",
+          "version": "1.0.0",
+          "actorId": "cmwq5hnhv000073twyohs1j2v",
+          "mode": "BACKEND",
+          "startedAt": "2026-11-21T08:33:32.505Z",
+          "durationMs": 65,
+          "attempts": 1,
+          "status": "FAILED",
+          "validated": false,
+          "durable": false
+        }
+      },
+      "note": "Missing input row, not malformed Backend output"
+    },
+    "graph": "NOT_RUN",
+    "backend": "NOT_RUN",
+    "database": "VERIFIED",
+    "checkpoint": "NOT_RUN",
+    "policy": "NOT_RUN",
+    "toolAudit": "REAL_REGISTRY_NOT_FOUND",
+    "requiresSignedAuthority": false,
+    "traceRef": null
+  },
+  "observed_steps": [],
+  "runner_or_case_commands": [],
+  "expected": "Real incomplete tool projection/validation failure expected",
+  "actual": {
+    "outcome": {
+      "ok": false,
+      "error": "FORBIDDEN",
+      "evidence": {
+        "tool": "getIngredientAvailability",
+        "version": "1.0.0",
+        "actorId": "cmwq5hnhv000073twyohs1j2v",
+        "mode": "BACKEND",
+        "startedAt": "2026-11-21T08:33:32.505Z",
+        "durationMs": 65,
+        "attempts": 1,
+        "status": "FAILED",
+        "validated": false,
+        "durable": false
+      }
+    },
+    "note": "Missing input row, not malformed Backend output"
+  },
+  "database_identity": {
+    "from_report": null,
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": "NOT_RUN",
+  "policy": "NOT_RUN",
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Original acceptance criteria, input/expected decision, and thresholds not independently retrieved",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+    "Blocked classification is NOT an executed full business E2E."
+  ]
+}

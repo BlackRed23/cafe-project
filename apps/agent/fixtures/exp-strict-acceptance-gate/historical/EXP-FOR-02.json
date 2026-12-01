@@ -1,0 +1,631 @@
+{
+  "scenario_id": "EXP-FOR-02",
+  "catalog_description": "Tiêu thụ tăng dần",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 1,
+  "verdict": "E2E_PASS",
+  "technical_execution_level": "BACKEND_DEMAND_ONLY",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": true,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-inv-for\\EXP-FOR-REAL-E2E-expfor-8f3fc521-883c-468c-96f0-f802804ec47e.json",
+  "raw_runner_sha256": "703382706d5a4e17135e5b84ac7db1da36205febdd8c249cd84e30bbb8ce2e71",
+  "source_case": {
+    "id": "EXP-FOR-02",
+    "description": "Tiêu thụ tăng dần",
+    "verdict": "PASS",
+    "steps": [
+      {
+        "at": "2026-11-21T07:05:24.413Z",
+        "action": "REAL_BACKEND_INGREDIENT_CREATED",
+        "data": {
+          "ingredientId": "cmwq2cuqn0009736w0lp7neyv"
+        }
+      },
+      {
+        "at": "2026-11-21T07:05:24.480Z",
+        "action": "REAL_BACKEND_IMPORT",
+        "data": {
+          "openingStock": 10000
+        }
+      },
+      {
+        "at": "2026-11-21T07:05:24.566Z",
+        "action": "HISTORICAL_LEDGER_COMMITTED",
+        "data": {
+          "ageDays": 13,
+          "transactionId": "cmwq2cuu8000s73ooxqn6akmi",
+          "quantity": 5
+        }
+      },
+      {
+        "at": "2026-11-21T07:05:24.843Z",
+        "action": "HISTORICAL_LEDGER_COMMITTED",
+        "data": {
+          "ageDays": 7,
+          "transactionId": "cmwq2cv2l001473oowq548xph",
+          "quantity": 5
+        }
+      },
+      {
+        "at": "2026-11-21T07:05:25.182Z",
+        "action": "HISTORICAL_LEDGER_COMMITTED",
+        "data": {
+          "ageDays": 0,
+          "transactionId": "cmwq2cvbs000f736wo4c50f2l",
+          "quantity": 15
+        }
+      },
+      {
+        "at": "2026-11-21T07:05:25.183Z",
+        "action": "REAL_CONSUME_MOVEMENTS_COMMITTED",
+        "data": {
+          "count": 14,
+          "totalBase": 140,
+          "fixtureDateControl": "APPEND_ONLY_CREATED_AT_IN_TEST_DB"
+        }
+      },
+      {
+        "at": "2026-11-21T07:05:25.234Z",
+        "action": "REAL_JWT_FORECAST_READ",
+        "data": {
+          "asOf": "2026-11-21T07:05:25.197Z",
+          "model": "DETERMINISTIC_LEDGER_BASELINE",
+          "evidenceWindowDays": 30,
+          "observedMovements": 14,
+          "observedConsumptionDays": 14,
+          "dailyRate": 15,
+          "recentSevenDays": 105,
+          "previousSevenDays": 35,
+          "confidence": "HIGH",
+          "anomalousDailySpikes": 0,
+          "trend": "RISING",
+          "codes": [
+            "SUPPLIER_LEAD_TIME_UNVERIFIED"
+          ],
+          "stockoutEstimateDays": 657.333,
+          "availableBase": 9860,
+          "writesPerformed": false,
+          "purchasingDecision": "HOLD_FOR_AUTHORIZED_REVIEW",
+          "responseFields": [
+            "asOf",
+            "availableBase",
+            "baseUnit",
+            "codes",
+            "demand",
+            "inboundOutstandingBase",
+            "incoming",
+            "ingredientId",
+            "leadTimeEstimateDays",
+            "minThresholdBase",
+            "movementCursor",
+            "nearExpiryBase",
+            "openPurchaseRequests",
+            "openPurchaseRequestsTruncated",
+            "pendingPurchaseRequestItems",
+            "pendingStockCountItems",
+            "policyVersionApproved",
+            "potentialExpirySurplusBase",
+            "providerDeliveryVerified",
+            "purchasingDecision",
+            "reservedBase",
+            "rowVersion",
+            "stockoutEstimateDays",
+            "supplyTiming",
+            "writesPerformed"
+          ]
+        }
+      },
+      {
+        "at": "2026-11-21T07:05:31.056Z",
+        "action": "FRESH_PROCESS_PG_READBACK_AND_ORACLE",
+        "data": {
+          "oid": "16384",
+          "observed": {
+            "observedMovements": 14,
+            "activeDays": 14,
+            "rawRecentSevenDays": 105,
+            "rawPreviousSevenDays": 35,
+            "medianPositiveDay": 5,
+            "dailyOutlierCap": 15,
+            "expectedAnomalousDailySpikes": 0,
+            "recentSevenDays": 105,
+            "previousSevenDays": 35,
+            "dailyRate": 15
+          },
+          "verdict": "PASS"
+        }
+      }
+    ],
+    "events": [
+      {
+        "requestId": "a1d31a4d-2719-4d49-b739-7bf2ea2192df",
+        "transactionId": "cmwq2cuu8000s73ooxqn6akmi",
+        "quantity": 5,
+        "ageDays": 13,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-08T02:17:24.481Z"
+      },
+      {
+        "requestId": "f025bfda-9b45-4726-8806-8d883a3b0e02",
+        "transactionId": "cmwq2cuw5000u73ookf6i0but",
+        "quantity": 5,
+        "ageDays": 12,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-09T02:17:24.481Z"
+      },
+      {
+        "requestId": "f89f481c-1225-40e4-8dbc-2f4825434037",
+        "transactionId": "cmwq2cuxd000w73ooowjtwl1g",
+        "quantity": 5,
+        "ageDays": 11,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-10T02:17:24.481Z"
+      },
+      {
+        "requestId": "2ccc25e7-f7b7-40e7-8e60-afd37d33f61d",
+        "transactionId": "cmwq2cuyq000y73ooaerxtkv5",
+        "quantity": 5,
+        "ageDays": 10,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-11T02:17:24.481Z"
+      },
+      {
+        "requestId": "bdd3cd4d-876d-4929-b1f7-e4f7eceb1bd9",
+        "transactionId": "cmwq2cv0h001073ooufi7keqc",
+        "quantity": 5,
+        "ageDays": 9,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-12T02:17:24.481Z"
+      },
+      {
+        "requestId": "5dec6369-f72d-4b68-97f5-b28d0ce4ec2e",
+        "transactionId": "cmwq2cv1m001273oofumyjoc0",
+        "quantity": 5,
+        "ageDays": 8,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-13T02:17:24.481Z"
+      },
+      {
+        "requestId": "2202ce72-64ba-4f4e-af69-9e9098c6fd97",
+        "transactionId": "cmwq2cv2l001473oowq548xph",
+        "quantity": 5,
+        "ageDays": 7,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-14T02:17:24.481Z"
+      },
+      {
+        "requestId": "372d1d12-7cf8-4c35-b5af-34e36dff1974",
+        "transactionId": "cmwq2cv3x001673oorwvtt0q2",
+        "quantity": 15,
+        "ageDays": 6,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-15T02:17:24.481Z"
+      },
+      {
+        "requestId": "677b7caf-89c1-426e-b633-e3b7e90460b8",
+        "transactionId": "cmwq2cv54001873oolzhj3l69",
+        "quantity": 15,
+        "ageDays": 5,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-16T02:17:24.481Z"
+      },
+      {
+        "requestId": "8be9dbad-bdff-4ed8-bef0-b21cb134c232",
+        "transactionId": "cmwq2cv69001a73oo2cqahir2",
+        "quantity": 15,
+        "ageDays": 4,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-17T02:17:24.481Z"
+      },
+      {
+        "requestId": "73d8b47c-7a5a-4c78-926d-059ae394572f",
+        "transactionId": "cmwq2cv7h001c73oofze127t8",
+        "quantity": 15,
+        "ageDays": 3,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-18T02:17:24.481Z"
+      },
+      {
+        "requestId": "44fdcebf-5ed1-4492-92e7-8e0932e6de06",
+        "transactionId": "cmwq2cv8p001e73oooujwkgck",
+        "quantity": 15,
+        "ageDays": 2,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-19T02:17:24.481Z"
+      },
+      {
+        "requestId": "2f2fb3e4-71e9-44a1-ab47-08dd4023a055",
+        "transactionId": "cmwq2cv9m001g73oo70g5tclx",
+        "quantity": 15,
+        "ageDays": 1,
+        "source": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "fixtureOrigin": "APPEND_ONLY_DB_HISTORY_FIXTURE",
+        "createdAt": "2026-11-20T02:17:24.481Z"
+      },
+      {
+        "requestId": "2a274241-8340-4d0a-b539-4d777827242b",
+        "transactionId": "cmwq2cvbs000f736wo4c50f2l",
+        "quantity": 15,
+        "ageDays": 0,
+        "source": "REAL_INTERNAL_USE_API",
+        "fixtureOrigin": "REAL_INTERNAL_USE_API",
+        "createdAt": "2026-11-21T07:05:25.144Z"
+      }
+    ],
+    "openingStock": 10000,
+    "risk": {
+      "asOf": "2026-11-21T07:05:25.197Z",
+      "model": "DETERMINISTIC_LEDGER_BASELINE",
+      "evidenceWindowDays": 30,
+      "observedMovements": 14,
+      "observedConsumptionDays": 14,
+      "dailyRate": 15,
+      "recentSevenDays": 105,
+      "previousSevenDays": 35,
+      "confidence": "HIGH",
+      "anomalousDailySpikes": 0,
+      "trend": "RISING",
+      "codes": [
+        "SUPPLIER_LEAD_TIME_UNVERIFIED"
+      ],
+      "stockoutEstimateDays": 657.333,
+      "availableBase": 9860,
+      "writesPerformed": false,
+      "purchasingDecision": "HOLD_FOR_AUTHORIZED_REVIEW",
+      "responseFields": [
+        "asOf",
+        "availableBase",
+        "baseUnit",
+        "codes",
+        "demand",
+        "inboundOutstandingBase",
+        "incoming",
+        "ingredientId",
+        "leadTimeEstimateDays",
+        "minThresholdBase",
+        "movementCursor",
+        "nearExpiryBase",
+        "openPurchaseRequests",
+        "openPurchaseRequestsTruncated",
+        "pendingPurchaseRequestItems",
+        "pendingStockCountItems",
+        "policyVersionApproved",
+        "potentialExpirySurplusBase",
+        "providerDeliveryVerified",
+        "purchasingDecision",
+        "reservedBase",
+        "rowVersion",
+        "stockoutEstimateDays",
+        "supplyTiming",
+        "writesPerformed"
+      ]
+    },
+    "sku": "EXPFOR-02-804EC47E",
+    "ingredientId": "cmwq2cuqn0009736w0lp7neyv",
+    "forecastAt": "2026-11-21T07:05:25.197Z",
+    "readback": {
+      "actualMovements": 14,
+      "movementIds": [
+        "cmwq2cuu8000s73ooxqn6akmi",
+        "cmwq2cuw5000u73ookf6i0but",
+        "cmwq2cuxd000w73ooowjtwl1g",
+        "cmwq2cuyq000y73ooaerxtkv5",
+        "cmwq2cv0h001073ooufi7keqc",
+        "cmwq2cv1m001273oofumyjoc0",
+        "cmwq2cv2l001473oowq548xph",
+        "cmwq2cv3x001673oorwvtt0q2",
+        "cmwq2cv54001873oolzhj3l69",
+        "cmwq2cv69001a73oo2cqahir2",
+        "cmwq2cv7h001c73oofze127t8",
+        "cmwq2cv8p001e73oooujwkgck",
+        "cmwq2cv9m001g73oo70g5tclx",
+        "cmwq2cvbs000f736wo4c50f2l"
+      ],
+      "committedRows": [
+        {
+          "id": "cmwq2cuu8000s73ooxqn6akmi",
+          "quantity": "-5",
+          "createdAt": "2026-11-08T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "a1d31a4d-2719-4d49-b739-7bf2ea2192df",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cuw5000u73ookf6i0but",
+          "quantity": "-5",
+          "createdAt": "2026-11-09T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "f025bfda-9b45-4726-8806-8d883a3b0e02",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cuxd000w73ooowjtwl1g",
+          "quantity": "-5",
+          "createdAt": "2026-11-10T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "f89f481c-1225-40e4-8dbc-2f4825434037",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cuyq000y73ooaerxtkv5",
+          "quantity": "-5",
+          "createdAt": "2026-11-11T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "2ccc25e7-f7b7-40e7-8e60-afd37d33f61d",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cv0h001073ooufi7keqc",
+          "quantity": "-5",
+          "createdAt": "2026-11-12T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "bdd3cd4d-876d-4929-b1f7-e4f7eceb1bd9",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cv1m001273oofumyjoc0",
+          "quantity": "-5",
+          "createdAt": "2026-11-13T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "5dec6369-f72d-4b68-97f5-b28d0ce4ec2e",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cv2l001473oowq548xph",
+          "quantity": "-5",
+          "createdAt": "2026-11-14T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "2202ce72-64ba-4f4e-af69-9e9098c6fd97",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cv3x001673oorwvtt0q2",
+          "quantity": "-15",
+          "createdAt": "2026-11-15T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "372d1d12-7cf8-4c35-b5af-34e36dff1974",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cv54001873oolzhj3l69",
+          "quantity": "-15",
+          "createdAt": "2026-11-16T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "677b7caf-89c1-426e-b633-e3b7e90460b8",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cv69001a73oo2cqahir2",
+          "quantity": "-15",
+          "createdAt": "2026-11-17T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "8be9dbad-bdff-4ed8-bef0-b21cb134c232",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cv7h001c73oofze127t8",
+          "quantity": "-15",
+          "createdAt": "2026-11-18T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "73d8b47c-7a5a-4c78-926d-059ae394572f",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cv8p001e73oooujwkgck",
+          "quantity": "-15",
+          "createdAt": "2026-11-19T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "44fdcebf-5ed1-4492-92e7-8e0932e6de06",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cv9m001g73oo70g5tclx",
+          "quantity": "-15",
+          "createdAt": "2026-11-20T02:17:24.481Z",
+          "referenceType": "ExpForHistoricalFixture",
+          "referenceId": "2f2fb3e4-71e9-44a1-ab47-08dd4023a055",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        },
+        {
+          "id": "cmwq2cvbs000f736wo4c50f2l",
+          "quantity": "-15",
+          "createdAt": "2026-11-21T07:05:25.144Z",
+          "referenceType": "InternalUsage",
+          "referenceId": "2a274241-8340-4d0a-b539-4d777827242b",
+          "batchId": "cmwq2cus6000b736wwgjjgl5o",
+          "performedBy": "cmwq2cs0h000073oo2kwq34td"
+        }
+      ],
+      "independentOracle": {
+        "observedMovements": 14,
+        "activeDays": 14,
+        "rawRecentSevenDays": 105,
+        "rawPreviousSevenDays": 35,
+        "medianPositiveDay": 5,
+        "dailyOutlierCap": 15,
+        "expectedAnomalousDailySpikes": 0,
+        "recentSevenDays": 105,
+        "previousSevenDays": 35,
+        "dailyRate": 15
+      },
+      "physical": 9860,
+      "batchTotal": 9860
+    }
+  },
+  "observed_steps": [
+    {
+      "at": "2026-11-21T07:05:24.413Z",
+      "action": "REAL_BACKEND_INGREDIENT_CREATED",
+      "data": {
+        "ingredientId": "cmwq2cuqn0009736w0lp7neyv"
+      }
+    },
+    {
+      "at": "2026-11-21T07:05:24.480Z",
+      "action": "REAL_BACKEND_IMPORT",
+      "data": {
+        "openingStock": 10000
+      }
+    },
+    {
+      "at": "2026-11-21T07:05:24.566Z",
+      "action": "HISTORICAL_LEDGER_COMMITTED",
+      "data": {
+        "ageDays": 13,
+        "transactionId": "cmwq2cuu8000s73ooxqn6akmi",
+        "quantity": 5
+      }
+    },
+    {
+      "at": "2026-11-21T07:05:24.843Z",
+      "action": "HISTORICAL_LEDGER_COMMITTED",
+      "data": {
+        "ageDays": 7,
+        "transactionId": "cmwq2cv2l001473oowq548xph",
+        "quantity": 5
+      }
+    },
+    {
+      "at": "2026-11-21T07:05:25.182Z",
+      "action": "HISTORICAL_LEDGER_COMMITTED",
+      "data": {
+        "ageDays": 0,
+        "transactionId": "cmwq2cvbs000f736wo4c50f2l",
+        "quantity": 15
+      }
+    },
+    {
+      "at": "2026-11-21T07:05:25.183Z",
+      "action": "REAL_CONSUME_MOVEMENTS_COMMITTED",
+      "data": {
+        "count": 14,
+        "totalBase": 140,
+        "fixtureDateControl": "APPEND_ONLY_CREATED_AT_IN_TEST_DB"
+      }
+    },
+    {
+      "at": "2026-11-21T07:05:25.234Z",
+      "action": "REAL_JWT_FORECAST_READ",
+      "data": {
+        "asOf": "2026-11-21T07:05:25.197Z",
+        "model": "DETERMINISTIC_LEDGER_BASELINE",
+        "evidenceWindowDays": 30,
+        "observedMovements": 14,
+        "observedConsumptionDays": 14,
+        "dailyRate": 15,
+        "recentSevenDays": 105,
+        "previousSevenDays": 35,
+        "confidence": "HIGH",
+        "anomalousDailySpikes": 0,
+        "trend": "RISING",
+        "codes": [
+          "SUPPLIER_LEAD_TIME_UNVERIFIED"
+        ],
+        "stockoutEstimateDays": 657.333,
+        "availableBase": 9860,
+        "writesPerformed": false,
+        "purchasingDecision": "HOLD_FOR_AUTHORIZED_REVIEW",
+        "responseFields": [
+          "asOf",
+          "availableBase",
+          "baseUnit",
+          "codes",
+          "demand",
+          "inboundOutstandingBase",
+          "incoming",
+          "ingredientId",
+          "leadTimeEstimateDays",
+          "minThresholdBase",
+          "movementCursor",
+          "nearExpiryBase",
+          "openPurchaseRequests",
+          "openPurchaseRequestsTruncated",
+          "pendingPurchaseRequestItems",
+          "pendingStockCountItems",
+          "policyVersionApproved",
+          "potentialExpirySurplusBase",
+          "providerDeliveryVerified",
+          "purchasingDecision",
+          "reservedBase",
+          "rowVersion",
+          "stockoutEstimateDays",
+          "supplyTiming",
+          "writesPerformed"
+        ]
+      }
+    },
+    {
+      "at": "2026-11-21T07:05:31.056Z",
+      "action": "FRESH_PROCESS_PG_READBACK_AND_ORACLE",
+      "data": {
+        "oid": "16384",
+        "observed": {
+          "observedMovements": 14,
+          "activeDays": 14,
+          "rawRecentSevenDays": 105,
+          "rawPreviousSevenDays": 35,
+          "medianPositiveDay": 5,
+          "dailyOutlierCap": 15,
+          "expectedAnomalousDailySpikes": 0,
+          "recentSevenDays": 105,
+          "previousSevenDays": 35,
+          "dailyRate": 15
+        },
+        "verdict": "PASS"
+      }
+    }
+  ],
+  "runner_or_case_commands": [],
+  "expected": null,
+  "actual": null,
+  "database_identity": {
+    "from_report": {
+      "name": "expfor_56efa3fea895",
+      "container": "expfor-pg-06f2482e5c53",
+      "oid": "16384",
+      "source": "SCHEMA_ONLY_FROM_SHARED_CAFEDB",
+      "sharedCafedbWrites": false,
+      "owner": "expfor",
+      "dockerContainerId": "9fb40b6bd760019dacd787caeb70a0647e44d767005f1294e009d45112ac549e",
+      "nameOidGuardVerifiedBeforeAnyWrite": true,
+      "tables": 56
+    },
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": null,
+  "policy": null,
+  "database_before": null,
+  "database_after": null,
+  "blocker": null,
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE"
+  ]
+}

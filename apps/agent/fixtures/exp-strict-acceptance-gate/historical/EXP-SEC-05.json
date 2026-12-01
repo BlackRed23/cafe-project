@@ -1,0 +1,101 @@
+{
+  "scenario_id": "EXP-SEC-05",
+  "catalog_description": "Người phê duyệt không có quyền",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 4,
+  "verdict": "BLOCKED_REQUIREMENT",
+  "technical_execution_level": "BACKEND_JWT_RBAC_DENIAL_VERIFIED",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch4\\batch4-results.json",
+  "raw_runner_sha256": "bee4f257f6ecb15cf51df82f2d3bf62d93b34aeed21609685ada77567be6d0e4",
+  "source_case": {
+    "scenario_id": "EXP-SEC-05",
+    "description": "Người phê duyệt không có quyền",
+    "description_source": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-full\\canonical-122-scenarios.json",
+    "original_acceptance_requirement": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+    "verdict": "BLOCKED_REQUIREMENT",
+    "technical_status": "BACKEND_JWT_RBAC_DENIAL_VERIFIED",
+    "actually_executed": true,
+    "evidence_level": "REAL_ISOLATED_BACKEND_HTTP_POSTGRESQL",
+    "expected": "STAFF approval forbidden",
+    "actual": {
+      "http": 403,
+      "approvedVersions": 0
+    },
+    "blocker": "Exact original acceptance expectation not independently verified",
+    "source_file": "apps/agent/tests/exp-sec-rel-batch4-e2e.cjs",
+    "evidence_record": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch4\\batch4-results.json",
+    "db_name": "exp_b4_4ca714ef9d",
+    "db_oid": "16384",
+    "observed_steps": [
+      {
+        "at": "2026-11-21T08:42:50.080Z",
+        "command": "HTTP POST /api/agent/purchase-proposals/b4-acf9ea63-9987-4e63-acc6-df79c025ef16/approve",
+        "exitCode": 0,
+        "expected": {
+          "status": 403
+        },
+        "actual": {
+          "status": 403,
+          "sessionStatus": null
+        }
+      }
+    ],
+    "validated_at": "2026-11-21T08:42:51.294Z"
+  },
+  "observed_steps": [
+    {
+      "at": "2026-11-21T08:42:50.080Z",
+      "command": "HTTP POST /api/agent/purchase-proposals/b4-acf9ea63-9987-4e63-acc6-df79c025ef16/approve",
+      "exitCode": 0,
+      "expected": {
+        "status": 403
+      },
+      "actual": {
+        "status": 403,
+        "sessionStatus": null
+      }
+    }
+  ],
+  "runner_or_case_commands": [
+    {
+      "at": "2026-11-21T08:42:50.080Z",
+      "command": "HTTP POST /api/agent/purchase-proposals/b4-acf9ea63-9987-4e63-acc6-df79c025ef16/approve",
+      "exitCode": 0,
+      "expected": {
+        "status": 403
+      },
+      "actual": {
+        "status": 403,
+        "sessionStatus": null
+      }
+    }
+  ],
+  "expected": "STAFF approval forbidden",
+  "actual": {
+    "http": 403,
+    "approvedVersions": 0
+  },
+  "database_identity": {
+    "from_report": {
+      "name": "exp_b4_4ca714ef9d",
+      "role": "exp_b4_owner",
+      "container": "exp-b4-pg-9bc92d35a0",
+      "oid": "16384"
+    },
+    "case_db_name": "exp_b4_4ca714ef9d",
+    "case_db_oid": "16384"
+  },
+  "graph_reference": null,
+  "policy": null,
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Exact original acceptance expectation not independently verified",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+    "Blocked classification is NOT an executed full business E2E."
+  ]
+}

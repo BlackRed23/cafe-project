@@ -1,0 +1,261 @@
+{
+  "scenario_id": "EXP-INV-02",
+  "catalog_description": "Tồn thấp hơn ngưỡng",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 1,
+  "verdict": "E2E_PASS",
+  "technical_execution_level": "GRAPH_AND_BACKEND_WITH_REPORTED_LIMITS",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": true,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-inv-for\\raw\\exp-inv-worker3-6b0811db-90e8-4b1b-a8e2-57a7c4a0fcc0.json",
+  "raw_runner_sha256": "e07202af1389cef4d46c67d2231773227eb18c0ddc49266c9cf4800260b452ee",
+  "source_case": {
+    "id": "EXP-INV-02",
+    "title": "Tồn thấp hơn ngưỡng",
+    "verdict": "E2E_PASS",
+    "durationMs": 9432,
+    "graph": {
+      "graphId": "445c20a19cb0e7f5a2a6b7895442ee1d6c8fdb430ee6cd06fa4f104f0420c950",
+      "status": "SUCCEEDED",
+      "reason": null,
+      "classes": [
+        "LOW_STOCK",
+        "SPARSE_HISTORY_FALLBACK",
+        "TREND_UNCERTAIN",
+        "SUPPLIER_LEAD_TIME_UNVERIFIED",
+        "DEMAND_RATE_UNCERTAIN",
+        "DEMAND_LOW_CONFIDENCE",
+        "FEFO_EXPIRY_ORDER_OBSERVED"
+      ],
+      "registeredBackendReads": 2,
+      "checkpointVerified": true,
+      "traceTail": [
+        {
+          "node": "observation_validation",
+          "status": "OBSERVATIONS_ACCEPTED"
+        },
+        {
+          "node": "human_approval",
+          "status": "READ_ONLY_EXECUTION"
+        },
+        {
+          "node": "backend_execution",
+          "status": "SUCCEEDED"
+        },
+        {
+          "node": "evaluation",
+          "status": "OUTCOME_VERIFIED"
+        },
+        {
+          "node": "audit",
+          "status": "CHECKPOINTED"
+        }
+      ]
+    },
+    "postgres": {
+      "quantity": "5.000",
+      "reserved": "0.000",
+      "threshold": "20.000",
+      "version": 1,
+      "cursor": "1",
+      "batchSum": "5.000",
+      "usable": "5.000",
+      "lotCount": 1,
+      "expiredLots": 0,
+      "heldLots": 0,
+      "reservationRows": 0
+    }
+  },
+  "observed_steps": [
+    {
+      "time": "2026-11-21T07:03:31.180Z",
+      "scenarioId": "EXP-INV-02",
+      "action": "POST /api/ingredients",
+      "expected": {
+        "http": 201,
+        "minThreshold": 20
+      },
+      "actual": {
+        "http": 201,
+        "ingredientId": "cmwq2afck001473vg1z3in6tq"
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:03:31.276Z",
+      "scenarioId": "EXP-INV-02",
+      "action": "POST /api/ingredients/:id/import lot 0",
+      "expected": {
+        "http": 200,
+        "qty": 5
+      },
+      "actual": {
+        "http": 200,
+        "qty": 5
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:03:31.737Z",
+      "scenarioId": "EXP-INV-02",
+      "action": "Independent PostgreSQL readback",
+      "expected": {
+        "quantity": 5,
+        "usable": 5,
+        "threshold": 20
+      },
+      "actual": {
+        "quantity": "5.000",
+        "reserved": "0.000",
+        "threshold": "20.000",
+        "version": 1,
+        "cursor": "1",
+        "batchSum": "5.000",
+        "usable": "5.000",
+        "lotCount": 1,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 0
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:03:32.265Z",
+      "scenarioId": "EXP-INV-02",
+      "action": "JWT GET /api/ingredients/:id/reconciliation",
+      "expected": {
+        "physicalVsBatch": "0"
+      },
+      "actual": {
+        "physicalVsBatch": "0",
+        "consistent": true
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:03:40.063Z",
+      "scenarioId": "EXP-INV-02",
+      "action": "JWT POST /api/agent/scan-inventory",
+      "expected": {
+        "http": 200,
+        "graph": "durable-or-safe-hold"
+      },
+      "actual": {
+        "http": 200,
+        "status": "GRAPH_READONLY_VERIFIED",
+        "graph": "445c20a19cb0e7f5a2a6b7895442ee1d6c8fdb430ee6cd06fa4f104f0420c950",
+        "warning": "LangGraph READ_ONLY: purchasing WRITE/approval is not authorized by this analysis; no purchase created."
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:03:40.092Z",
+      "scenarioId": "EXP-INV-02",
+      "action": "Durable Graph checkpoint + independent AgentLog",
+      "expected": {
+        "match": true,
+        "noPurchaseOrApproval": true
+      },
+      "actual": {
+        "match": true,
+        "graphId": "445c20a19cb0e7f5a2a6b7895442ee1d6c8fdb430ee6cd06fa4f104f0420c950",
+        "status": "SUCCEEDED",
+        "logId": "6449a9cc-5ea9-407f-bfe1-06efd520b05e",
+        "traceLength": 30,
+        "registeredBackendReads": 2
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:03:40.539Z",
+      "scenarioId": "EXP-INV-02",
+      "action": "Post-Graph immutable stock snapshot",
+      "expected": {
+        "quantity": "5.000",
+        "reserved": "0.000",
+        "threshold": "20.000",
+        "version": 1,
+        "cursor": "1",
+        "batchSum": "5.000",
+        "usable": "5.000",
+        "lotCount": 1,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 0
+      },
+      "actual": {
+        "quantity": "5.000",
+        "reserved": "0.000",
+        "threshold": "20.000",
+        "version": 1,
+        "cursor": "1",
+        "batchSum": "5.000",
+        "usable": "5.000",
+        "lotCount": 1,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 0
+      },
+      "verdict": "PASS"
+    }
+  ],
+  "runner_or_case_commands": [],
+  "expected": null,
+  "actual": null,
+  "database_identity": {
+    "from_report": {
+      "name": "exp_inv_worker3_20261121",
+      "oid": "62416",
+      "role": "cafedb"
+    },
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": {
+    "graphId": "445c20a19cb0e7f5a2a6b7895442ee1d6c8fdb430ee6cd06fa4f104f0420c950",
+    "status": "SUCCEEDED",
+    "reason": null,
+    "classes": [
+      "LOW_STOCK",
+      "SPARSE_HISTORY_FALLBACK",
+      "TREND_UNCERTAIN",
+      "SUPPLIER_LEAD_TIME_UNVERIFIED",
+      "DEMAND_RATE_UNCERTAIN",
+      "DEMAND_LOW_CONFIDENCE",
+      "FEFO_EXPIRY_ORDER_OBSERVED"
+    ],
+    "registeredBackendReads": 2,
+    "checkpointVerified": true,
+    "traceTail": [
+      {
+        "node": "observation_validation",
+        "status": "OBSERVATIONS_ACCEPTED"
+      },
+      {
+        "node": "human_approval",
+        "status": "READ_ONLY_EXECUTION"
+      },
+      {
+        "node": "backend_execution",
+        "status": "SUCCEEDED"
+      },
+      {
+        "node": "evaluation",
+        "status": "OUTCOME_VERIFIED"
+      },
+      {
+        "node": "audit",
+        "status": "CHECKPOINTED"
+      }
+    ]
+  },
+  "policy": null,
+  "database_before": null,
+  "database_after": null,
+  "blocker": null,
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE"
+  ]
+}

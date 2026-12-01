@@ -1,0 +1,57 @@
+{
+  "scenario_id": "EXP-INV-09",
+  "contract_version": "strict-v01",
+  "source_gate": "SOURCE_NOT_RECOVERED",
+  "original_requirements": {
+    "original_scenario_id": "SOURCE_NOT_RECOVERED",
+    "original_exact_wording": "SOURCE_NOT_RECOVERED",
+    "original_document_title": "SOURCE_NOT_RECOVERED",
+    "original_source_revision": "SOURCE_NOT_RECOVERED",
+    "original_source_location": "SOURCE_NOT_RECOVERED",
+    "business_objective": "SOURCE_NOT_RECOVERED",
+    "trigger": "SOURCE_NOT_RECOVERED",
+    "preconditions": "SOURCE_NOT_RECOVERED",
+    "controlled_input_fixture": "SOURCE_NOT_RECOVERED",
+    "actor_and_authorization": "SOURCE_NOT_RECOVERED",
+    "required_graph_phases": "SOURCE_NOT_RECOVERED",
+    "required_registry_tools": "SOURCE_NOT_RECOVERED",
+    "required_backend_contracts": "SOURCE_NOT_RECOVERED",
+    "business_rules": "SOURCE_NOT_RECOVERED",
+    "expected_observation": "SOURCE_NOT_RECOVERED",
+    "expected_decision": "SOURCE_NOT_RECOVERED",
+    "expected_permitted_writes_or_hold": "SOURCE_NOT_RECOVERED",
+    "expected_checkpoint_audit": "SOURCE_NOT_RECOVERED",
+    "expected_postgresql_before_after": "SOURCE_NOT_RECOVERED",
+    "negative_assertions": "SOURCE_NOT_RECOVERED",
+    "exact_acceptance_conditions": "SOURCE_NOT_RECOVERED"
+  },
+  "discovery_only": {
+    "preliminary_label": "Có biến động tồn trong quá trình phân tích",
+    "source": "run-20261121-full/canonical-122-scenarios.json",
+    "provenance": "CURRENT_CONVERSATION_ASSISTANT_CASE_CATALOG; NOT ORIGINAL AUTHORITY",
+    "preliminary_catalog_id": "EXP-INV-09"
+  },
+  "derived_test_design_not_business_requirement": {
+    "status": "TEST_ASSUMPTION_NOT_ACCEPTANCE",
+    "historical_technical_coverage": "GRAPH_AND_BACKEND_WITH_REPORTED_LIMITS",
+    "proposed_followup": "Recover original approved contract then execute exact required events on isolated PostgreSQL."
+  },
+  "historical_verdict_preserved": "PARTIAL",
+  "historical_case_evidence_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\raw\\cases\\EXP-INV-09.json",
+  "historical_case_evidence_sha256": "24c8f2e16f049dbaece48b549391e9e54fdfee91767a8cab569aca18b9020724",
+  "historical_case_runner": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-inv-for\\raw\\exp-inv-worker3-6b0811db-90e8-4b1b-a8e2-57a7c4a0fcc0.json",
+  "historical_observed_step_count": 6,
+  "historical_technical_substeps": true,
+  "strict_original_acceptance": "NOT_CERTIFIED",
+  "strict_technical_run": "SCOPED_GRAPH_CHECKPOINT_VERIFIED_AUDIT_GAP",
+  "strict_logs": [
+    "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-strict-source-fidelity-v01\\technical-replanning\\technical-replanning-results.json"
+  ],
+  "created_at": "2026-11-21T09:15:07.096249+00:00",
+  "strict_technical_evidence_level": "HTTP_GRAPH_POSTGRES",
+  "strict_last_execution_timestamp": "2026-11-21T09:26:31.757Z",
+  "strict_technical_limitations": [
+    "Original source unavailable. Actual business E2E remains uncertified. Real HTTP stock import between Registry READ and Graph source revalidation, stale context observed; audit correlation gap is tracked."
+  ],
+  "strict_source_gate_remains": "SOURCE_NOT_RECOVERED"
+}

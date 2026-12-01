@@ -1,0 +1,426 @@
+{
+  "scenario_id": "EXP-PLN-03",
+  "catalog_description": "Nhiều nguyên liệu cùng thiếu",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 2,
+  "verdict": "BLOCKED_CAPABILITY",
+  "technical_execution_level": "GRAPH_CHECKPOINT_BEFORE_REGISTRY_EXECUTION",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch2-results.json",
+  "raw_runner_sha256": "31ef2006e5549cebe2442b8674fb90b5df0c845d1cf957016149f2b49f704a98",
+  "source_case": {
+    "id": "EXP-PLN-03",
+    "description": "Nhiều nguyên liệu cùng thiếu",
+    "source": "CURRENT_CONVERSATION_ASSISTANT_CASE_CATALOG",
+    "startedAt": "2026-11-21T08:38:40.653Z",
+    "expected": "Multiple-ingredient scope and planning completeness",
+    "status": "BLOCKED_CAPABILITY",
+    "evidence": [
+      "TEST_OWNED_PG_IDENTITY_VERIFIED",
+      "AUTHENTICATED_BACKEND_HTTP",
+      "INDEPENDENT_READBACK_PENDING",
+      "ZERO_PURCHASE_SIDE_EFFECTS"
+    ],
+    "actual": {
+      "id": "EXP-PLN-03",
+      "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+      "graphId": "33a0677b9b79465b321c24bfd66fa17e8a0f0f7965c2d8080a9010529c42cdee",
+      "status": 200,
+      "sessionStatus": "GRAPH_READONLY_HELD",
+      "graphStatus": "HELD_POLICY",
+      "graphEvents": [
+        {
+          "node": "intake",
+          "status": "AUTHORIZED",
+          "tool": null,
+          "reasonCode": null
+        },
+        {
+          "node": "data_collector",
+          "status": "READ_VERIFIED",
+          "tool": null,
+          "reasonCode": null
+        },
+        {
+          "node": "perception_collection",
+          "status": "LOT_AWARE_READ_VERIFIED",
+          "tool": null,
+          "reasonCode": null
+        },
+        {
+          "node": "inventory_analysis",
+          "status": "ANALYSIS_VERIFIED",
+          "tool": null,
+          "reasonCode": null
+        },
+        {
+          "node": "backend_demand_risk",
+          "status": "BACKEND_READ_REVIEW_ONLY",
+          "tool": null,
+          "reasonCode": "SPARSE_HISTORY_FALLBACK"
+        },
+        {
+          "node": "backend_demand_risk",
+          "status": "BACKEND_READ_REVIEW_ONLY",
+          "tool": null,
+          "reasonCode": "TREND_UNCERTAIN"
+        },
+        {
+          "node": "backend_demand_risk",
+          "status": "BACKEND_READ_REVIEW_ONLY",
+          "tool": null,
+          "reasonCode": "SUPPLIER_LEAD_TIME_UNVERIFIED"
+        },
+        {
+          "node": "backend_demand_risk",
+          "status": "BACKEND_READ_REVIEW_ONLY",
+          "tool": null,
+          "reasonCode": "DEMAND_RATE_UNCERTAIN"
+        },
+        {
+          "node": "backend_demand_risk",
+          "status": "BACKEND_READ_REVIEW_ONLY",
+          "tool": null,
+          "reasonCode": "DEMAND_LOW_CONFIDENCE"
+        },
+        {
+          "node": "d4_planning",
+          "status": "PLANNING_HELD",
+          "tool": null,
+          "reasonCode": "DATA_UNAVAILABLE"
+        },
+        {
+          "node": "audit",
+          "status": "CHECKPOINTED",
+          "tool": null,
+          "reasonCode": null
+        }
+      ],
+      "registryReadCount": 0,
+      "before": [
+        {
+          "quantity": "100",
+          "reserved": "0",
+          "minThreshold": "200",
+          "rowVersion": 1,
+          "movementCursor": "1"
+        },
+        {
+          "quantity": "90",
+          "reserved": "0",
+          "minThreshold": "190",
+          "rowVersion": 1,
+          "movementCursor": "1"
+        }
+      ],
+      "after": [
+        {
+          "quantity": "100",
+          "reserved": "0",
+          "minThreshold": "200",
+          "rowVersion": 1,
+          "movementCursor": "1"
+        },
+        {
+          "quantity": "90",
+          "reserved": "0",
+          "minThreshold": "190",
+          "rowVersion": 1,
+          "movementCursor": "1"
+        }
+      ],
+      "purchasingBefore": {
+        "pr": 0,
+        "po": 0,
+        "proposals": 0,
+        "receipts": 0
+      },
+      "purchasingAfter": {
+        "pr": 0,
+        "po": 0,
+        "proposals": 0,
+        "receipts": 0
+      }
+    },
+    "missingAcceptance": "Original concise label lacks numerical target, business policy, supplier terms and terminal acceptance; record actual graph and independent proof only.",
+    "runtime": "GRAPH_CHECKPOINT_BEFORE_REGISTRY_EXECUTION",
+    "expectedApproval": "NONE",
+    "caseSource": [
+      "apps/agent/src/workflows/agent-langgraph.ts",
+      "apps/agent/src/workflows/agent-live-backend-registry.ts",
+      "apps/api/src/modules/agent/agent.route.ts"
+    ],
+    "finishedAt": "2026-11-21T08:38:42.690Z",
+    "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+    "graphId": "33a0677b9b79465b321c24bfd66fa17e8a0f0f7965c2d8080a9010529c42cdee",
+    "independentDbReadback": {
+      "id": "EXP-PLN-03",
+      "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+      "graphId": "33a0677b9b79465b321c24bfd66fa17e8a0f0f7965c2d8080a9010529c42cdee",
+      "verified": true,
+      "reason": null,
+      "ingredient": {
+        "quantity": "100",
+        "reserved": "0",
+        "rowVersion": 1,
+        "movementCursor": "1"
+      },
+      "graphStatus": "HELD_POLICY",
+      "traceCount": 11,
+      "toolEvents": []
+    }
+  },
+  "observed_steps": [
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "intake",
+        "status": "AUTHORIZED",
+        "tool": null,
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "data_collector",
+        "status": "READ_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "perception_collection",
+        "status": "LOT_AWARE_READ_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "inventory_analysis",
+        "status": "ANALYSIS_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "SPARSE_HISTORY_FALLBACK"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "TREND_UNCERTAIN"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "SUPPLIER_LEAD_TIME_UNVERIFIED"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "DEMAND_RATE_UNCERTAIN"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "DEMAND_LOW_CONFIDENCE"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_planning",
+        "status": "PLANNING_HELD",
+        "tool": null,
+        "reasonCode": "DATA_UNAVAILABLE"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "audit",
+        "status": "CHECKPOINTED",
+        "tool": null,
+        "reasonCode": null
+      }
+    }
+  ],
+  "runner_or_case_commands": [],
+  "expected": "Multiple-ingredient scope and planning completeness",
+  "actual": {
+    "id": "EXP-PLN-03",
+    "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+    "graphId": "33a0677b9b79465b321c24bfd66fa17e8a0f0f7965c2d8080a9010529c42cdee",
+    "status": 200,
+    "sessionStatus": "GRAPH_READONLY_HELD",
+    "graphStatus": "HELD_POLICY",
+    "graphEvents": [
+      {
+        "node": "intake",
+        "status": "AUTHORIZED",
+        "tool": null,
+        "reasonCode": null
+      },
+      {
+        "node": "data_collector",
+        "status": "READ_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      },
+      {
+        "node": "perception_collection",
+        "status": "LOT_AWARE_READ_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      },
+      {
+        "node": "inventory_analysis",
+        "status": "ANALYSIS_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      },
+      {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "SPARSE_HISTORY_FALLBACK"
+      },
+      {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "TREND_UNCERTAIN"
+      },
+      {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "SUPPLIER_LEAD_TIME_UNVERIFIED"
+      },
+      {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "DEMAND_RATE_UNCERTAIN"
+      },
+      {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "DEMAND_LOW_CONFIDENCE"
+      },
+      {
+        "node": "d4_planning",
+        "status": "PLANNING_HELD",
+        "tool": null,
+        "reasonCode": "DATA_UNAVAILABLE"
+      },
+      {
+        "node": "audit",
+        "status": "CHECKPOINTED",
+        "tool": null,
+        "reasonCode": null
+      }
+    ],
+    "registryReadCount": 0,
+    "before": [
+      {
+        "quantity": "100",
+        "reserved": "0",
+        "minThreshold": "200",
+        "rowVersion": 1,
+        "movementCursor": "1"
+      },
+      {
+        "quantity": "90",
+        "reserved": "0",
+        "minThreshold": "190",
+        "rowVersion": 1,
+        "movementCursor": "1"
+      }
+    ],
+    "after": [
+      {
+        "quantity": "100",
+        "reserved": "0",
+        "minThreshold": "200",
+        "rowVersion": 1,
+        "movementCursor": "1"
+      },
+      {
+        "quantity": "90",
+        "reserved": "0",
+        "minThreshold": "190",
+        "rowVersion": 1,
+        "movementCursor": "1"
+      }
+    ],
+    "purchasingBefore": {
+      "pr": 0,
+      "po": 0,
+      "proposals": 0,
+      "receipts": 0
+    },
+    "purchasingAfter": {
+      "pr": 0,
+      "po": 0,
+      "proposals": 0,
+      "receipts": 0
+    }
+  },
+  "database_identity": {
+    "from_report": null,
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": null,
+  "policy": null,
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Original concise label lacks numerical target, business policy, supplier terms and terminal acceptance; record actual graph and independent proof only.",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+    "Blocked classification is NOT an executed full business E2E."
+  ],
+  "observed_steps_note": "Graph node events directly copied from runner proof; not asserted to be separately timestamped shell commands."
+}

@@ -1,0 +1,86 @@
+{
+  "scenario_id": "EXP-REP-05",
+  "catalog_description": "PO mới xuất hiện",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 3,
+  "verdict": "BLOCKED_REQUIREMENT",
+  "technical_execution_level": "NO_PO_CREATED",
+  "observed_technical_steps_executed": false,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch3-20-verdicts.json",
+  "raw_runner_sha256": "4a8b8065fe108192c501ed96af837c916a5319aa6c89ac06c246c66aa90bc6bf",
+  "source_case": {
+    "caseId": "EXP-REP-05",
+    "description": "PO mới xuất hiện",
+    "requirementSource": "CURRENT_CONVERSATION_ASSISTANT_CASE_CATALOG",
+    "startedAt": "2026-11-21T08:33:36.246Z",
+    "completedAt": "2026-11-21T08:33:36.246Z",
+    "verdict": "BLOCKED_REQUIREMENT",
+    "requirementReason": "Original acceptance criteria, input/expected decision, and thresholds not independently retrieved",
+    "technicalStatus": "NO_PO_CREATED",
+    "expected": "Original requirements plus signed PLAN/OBS/ANM authority and actual event needed",
+    "actual": {
+      "dbName": "exp_b3_44790c54e8",
+      "oid": "16384",
+      "independentReadback": true,
+      "counts": {
+        "ingredient": 1,
+        "pr": 0,
+        "po": 0,
+        "approval": 0,
+        "receipts": 0,
+        "audit": 10
+      },
+      "observedTechnicalMode": "NO_PO_CREATED",
+      "capabilityEvidence": null,
+      "injected": false,
+      "signedReplanning": false,
+      "limitation": "No purchasing/supplier fixtures or PO writes authorized"
+    },
+    "graph": "NOT_REPLANNED",
+    "backend": "NOT_RUN",
+    "database": "INDEPENDENT_PROCESS_VERIFIED",
+    "checkpoint": "READBACK_ONLY",
+    "policy": "NO_WRITE",
+    "toolAudit": "NOT_RUN",
+    "requiresSignedAuthority": true,
+    "traceRef": null
+  },
+  "observed_steps": [],
+  "runner_or_case_commands": [],
+  "expected": "Original requirements plus signed PLAN/OBS/ANM authority and actual event needed",
+  "actual": {
+    "dbName": "exp_b3_44790c54e8",
+    "oid": "16384",
+    "independentReadback": true,
+    "counts": {
+      "ingredient": 1,
+      "pr": 0,
+      "po": 0,
+      "approval": 0,
+      "receipts": 0,
+      "audit": 10
+    },
+    "observedTechnicalMode": "NO_PO_CREATED",
+    "capabilityEvidence": null,
+    "injected": false,
+    "signedReplanning": false,
+    "limitation": "No purchasing/supplier fixtures or PO writes authorized"
+  },
+  "database_identity": {
+    "from_report": null,
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": "NOT_REPLANNED",
+  "policy": "NO_WRITE",
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Original acceptance criteria, input/expected decision, and thresholds not independently retrieved",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+    "Blocked classification is NOT an executed full business E2E."
+  ]
+}
