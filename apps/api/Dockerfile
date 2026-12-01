@@ -34,7 +34,7 @@ RUN npm run generate -w @cafe-project/database
 
 FROM node:24-alpine AS runner
 WORKDIR /app
-COPY --from=production-deps --chown=node:node /app/node_modules /app/node_modules
+COPY --from=builder --chown=node:node /app/node_modules /app/node_modules
 COPY --from=builder --chown=node:node /app/package.json /app/package.json
 COPY --from=builder --chown=node:node /app/apps/api/package.json /app/apps/api/package.json
 COPY --from=builder --chown=node:node /app/apps/agent/package.json /app/apps/agent/package.json
