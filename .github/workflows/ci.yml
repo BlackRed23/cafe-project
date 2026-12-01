@@ -328,3 +328,21 @@ jobs:
           CI_DEPLOY_BRANCH: ${{ vars.CI_DEPLOY_BRANCH }}
           GH_TOKEN: ${{ github.token }}
         run: python3 deploy/deploy-render.py
+
+  deploy:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Deploy to Azure VPS via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -euo pipefail
+            cd /opt/coffee-app/cafe-project
+            git fetch origin main
+            git reset --hard origin/main
+            docker compose up -d --build web api agent
+            docker image prune -f
