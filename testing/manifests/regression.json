@@ -356,7 +356,7 @@
     },
     {
       "file": "apps/api/tests/auth-registration.test.cjs",
-      "sha256": "4f35a410fca614b063d4090f5484b0b82ab45824be9a495bdbf037983efb867a",
+      "sha256": "27c5a99cbd5e85dbbd04dc7dadc7ccf9113fe7fc0d9c88810c9d3414f6f23ae6",
       "tiers": [
         "smoke",
         "core",
@@ -593,7 +593,7 @@
     },
     {
       "file": "apps/api/tests/dynamic-agent-executor.test.cjs",
-      "sha256": "f27a7e6b33917a28cb46d73118abefc96bea7f08037ade7585d146a1e7b360ed",
+      "sha256": "daf52af89731e53718ce3d90b34d77f504f0d56defbfddb3b5c883ce6dc1c7d7",
       "tiers": [
         "core",
         "module",
@@ -699,7 +699,7 @@
     },
     {
       "file": "apps/api/tests/ingredient-policy.test.cjs",
-      "sha256": "0abe385714b1536bf2da1588aaebe74f7b441400b6f036b191a07d8b10987efa",
+      "sha256": "ae6ace9d54336cf7b911913324cc228c9f7149b3cd7080490213e4a49392c83e",
       "tiers": [
         "module",
         "full"
@@ -757,7 +757,7 @@
     },
     {
       "file": "apps/api/tests/inventory-consistency.test.cjs",
-      "sha256": "459949d042e4c0c8a0fc8e0ddef23e2b18f238c39a16b9361cd859507008fad5",
+      "sha256": "2d28cb3ab91887717626605f075d60d1fe4e5fbb4ee3e46a4d5b434cb5974230",
       "tiers": [
         "core",
         "module",
@@ -985,7 +985,7 @@
     },
     {
       "file": "apps/api/tests/inventory-core.test.cjs",
-      "sha256": "5ee8d989163da691015496defc5d38df4c3489394a87636b745c8a1a6ebf1daa",
+      "sha256": "ea5f5547788fa8d6c1202e697498051a281941cd027be8a610cd10676d6c131e",
       "tiers": [
         "smoke",
         "core",
@@ -1348,7 +1348,7 @@
     },
     {
       "file": "apps/api/tests/mock-http.test.cjs",
-      "sha256": "93b917250ccf884177ff0ce7a1debe064e6b67885f102c4c5936be65f9773231",
+      "sha256": "53d0ba8ff08c4ef11584645853d4f96e830e7dea15aba4be64cf0935a1352a70",
       "tiers": [
         "core",
         "module",
@@ -1532,7 +1532,7 @@
     },
     {
       "file": "apps/api/tests/mock-phase3.test.cjs",
-      "sha256": "8f0207f8e1a7da1c72c3f6fa8d3684500e0e5539816168c7d4d8eb08dbbf99ff",
+      "sha256": "2438e91f7969733adbb0531815896a4fd5371197ab2067e18af086335262a230",
       "tiers": [
         "core",
         "module",
@@ -1686,7 +1686,7 @@
     },
     {
       "file": "apps/api/tests/mock-process.test.cjs",
-      "sha256": "ff55ef2c3e23c4dd32a5c17e73124d453cbcb42c563ec634df04dc29b2298633",
+      "sha256": "19f26a42b808bc8fd934aa5e3bf27f5c4902f3d9917ee75049a89e983a2f860d",
       "tiers": [
         "module",
         "full"
@@ -1713,7 +1713,7 @@
     },
     {
       "file": "apps/api/tests/mock-recovery.test.cjs",
-      "sha256": "aeddfd53d08668d04feb49233887f29921ba450ead628db489f3dec130e8da42",
+      "sha256": "e6833448ed06568ea9a8067e95bfb0184cb1e124d87182ebe7961421f8cc8bb2",
       "tiers": [
         "core",
         "module",
@@ -1797,7 +1797,7 @@
     },
     {
       "file": "apps/api/tests/mock-workflows.test.cjs",
-      "sha256": "5726d6ead6c6a8588f968f9c5543f66e3422e86a2977d72560ce7ec7a8ee89c4",
+      "sha256": "386562f20178c4d0e7a85b1cc210b72ab156589342ef1351ba707b12049f3f5c",
       "tiers": [
         "core",
         "module",
@@ -2011,7 +2011,7 @@
     },
     {
       "file": "apps/api/tests/order-after-commit.test.cjs",
-      "sha256": "41548c25b2cd05ee52abb092afabde94d5c014ea86f86b36a150d902acf4e773",
+      "sha256": "ae2380aa219450dd8c6764a08dd8538d02565b8bceccdc1aaa7b63208dfe9c31",
       "tiers": [
         "core",
         "module",
@@ -2104,7 +2104,7 @@
     },
     {
       "file": "apps/api/tests/p1-tool-registry.test.cjs",
-      "sha256": "8c8cebfea40aa7bc33961a935782b016342bba79371e81bf7205375e837a918b",
+      "sha256": "863ef2a4c51ab748b67a5f9ba62dc2dd24aa7a0fa8a0fda70fa818b690306428",
       "tiers": [
         "core",
         "module",
@@ -2212,7 +2212,7 @@
     },
     {
       "file": "apps/api/tests/p15-integration.test.cjs",
-      "sha256": "468ac248be8b29e68d705d1d9d8448b9226877aafb4b534daa5e56c01cea21f3",
+      "sha256": "79dd0fd3504cd20633cf13ed55f3449576a702caeaf2c343a62546dcc520181c",
       "tiers": [
         "core",
         "module",
@@ -2375,7 +2375,7 @@
     },
     {
       "file": "apps/api/tests/purchase-proposal.test.cjs",
-      "sha256": "9cf8b2e7a2b9441c9f04982c417bdfd8d220afcbce2238804dac8f48e9f68e72",
+      "sha256": "f0a4542e3a36081d7311221c03092b811d3caa254d6b87dcd776c43521e2aae5",
       "tiers": [
         "core",
         "module",
@@ -2623,7 +2623,7 @@
     },
     {
       "file": "apps/api/tests/purchase-receipt-validation.test.cjs",
-      "sha256": "e615e69b95e8138eadf7bd86d85fbbc012f20b809ad9ef7f56d78f6ab4471496",
+      "sha256": "62980eed09d66b09358fd2762470b6df592e2339545a5a73cc782ffe990c5275",
       "tiers": [
         "smoke",
         "core",
@@ -2850,7 +2850,7 @@
     },
     {
       "file": "apps/api/tests/sales-reorder-tools.test.cjs",
-      "sha256": "62b17055a4ab421e2ce20555ebdab5eb26c524b8675abe9dfe918877c479a41a",
+      "sha256": "fdcbec28ac5e1ee9e12a47ea7ac3799f3a9546b7731721d7a7a797d9b378a5b4",
       "tiers": [
         "core",
         "module",
@@ -3018,7 +3018,7 @@
     },
     {
       "file": "apps/api/tests/staff-po-receipt-context.test.cjs",
-      "sha256": "4bc47e56373cec744cf726198d6ad238b3f3147879216043937c1de9e50cd709",
+      "sha256": "834dcd132a9a15f6de3159d5a00802c40a812bb8b69aa32fcaa401643f0e43c0",
       "tiers": [
         "module",
         "full"
@@ -3143,7 +3143,7 @@
     },
     {
       "file": "apps/api/tests/test-db-security.test.cjs",
-      "sha256": "e8a530614103ad5f28ab99b267d2221de1fd04860005f65754a75656441bf3cf",
+      "sha256": "da53051f8aa6744eee622e135ee2b97cab00c34532009d14fbfa435c3547cf83",
       "tiers": [
         "core",
         "module",
@@ -3171,7 +3171,7 @@
     },
     {
       "file": "apps/agent/tests/act-01-act-10-read-execution.test.cjs",
-      "sha256": "af73637d8a0a6268f056c9e9f3cedd67a59da66540d39522ad40ae44f01d549f",
+      "sha256": "bb2632b603d42d7ae8fad3e0aa15306804566d704606da96fcab4f6d1053a8c3",
       "tiers": [
         "smoke",
         "core",
@@ -3290,7 +3290,7 @@
     },
     {
       "file": "apps/agent/tests/act-real-graph-registry.test.cjs",
-      "sha256": "a2ad90a1fbe731aacbba30f6841ee1a4e4115f23a2f84ca02e5738a1fcf0e89e",
+      "sha256": "dd50488ec573efd8af5383467710fb36ef3c66b0258c7f538f0e52126b77f6e6",
       "tiers": [
         "core",
         "module",
@@ -3368,7 +3368,7 @@
     },
     {
       "file": "apps/agent/tests/ai-ln-cross-business.test.cjs",
-      "sha256": "18f0b7cfebe6170faa0e479d663fc934607a34c818eaa04fd00bb03e2846bc84",
+      "sha256": "673a934991c5f821b0a63d706c0970d68347d2b12c59b863735d415a7b46be6e",
       "tiers": [
         "module",
         "full"
@@ -3525,7 +3525,7 @@
     },
     {
       "file": "apps/agent/tests/ai-ln-graph-bridge.test.cjs",
-      "sha256": "053a7a94d111416b88efebc09c2a9dea1162fcbf469c0e14c7f47d5c037e75da",
+      "sha256": "553c7f331b5d6c38ddb50a6c7cd2cdcff3c1f0a142d2433c70dd656ec813d715",
       "tiers": [
         "module",
         "full"
@@ -3562,7 +3562,7 @@
     },
     {
       "file": "apps/agent/tests/ai18-backend-proposal-http-adversarial.test.cjs",
-      "sha256": "0605f69e85a6ccfc9a2b213c5288edc27defc8b5ccc18fe5fd7e034aac1ba308",
+      "sha256": "2d3f0fba5faf0872e3c55ee20f76b0b36891b348b41589d316916caea1224222",
       "tiers": [
         "core",
         "module",
@@ -3640,7 +3640,7 @@
     },
     {
       "file": "apps/agent/tests/anomaly-anm01-anm10.test.cjs",
-      "sha256": "27c6db9a60af4d13f35d45b61023a1e1d958d0efec9635ecb027030baa5f836c",
+      "sha256": "7556e7378589c8a71c95f5e47237ac2668dadf497d4ae30dd88aa9e590aba76a",
       "tiers": [
         "module",
         "full"
@@ -3797,7 +3797,7 @@
     },
     {
       "file": "apps/agent/tests/anomaly-obs-handoff.test.cjs",
-      "sha256": "23d78519dfb59622509bed69d0aef285a83fd7f3673187e3d74837b239f3d45d",
+      "sha256": "a1e59fd7b1cb5ff7876ea8fd21841653fc533cce362a6a131ed88a0609a99a52",
       "tiers": [
         "core",
         "module",
@@ -3965,7 +3965,7 @@
     },
     {
       "file": "apps/agent/tests/artifact-path.test.cjs",
-      "sha256": "cc35ca44f9ae77e071c40a1aad6027b8a3684045a009c225acb92b517583cf41",
+      "sha256": "9591930ae9f6d90b7a487726158c12daaeb5b0e298e2b78ef6d9c300d8ae3a36",
       "tiers": [
         "module",
         "full"
@@ -3992,7 +3992,7 @@
     },
     {
       "file": "apps/agent/tests/d4-backend-supplier-read-allowlist.test.cjs",
-      "sha256": "582578be0e47a8560885d91a1f01fc42c4e24ac34ecb18df12b339c7159bed50",
+      "sha256": "54437fd9884e6d3e420f26c730576ccfb06f9cd4d58883724488567c2e890e26",
       "tiers": [
         "module",
         "full"
@@ -4020,7 +4020,7 @@
     },
     {
       "file": "apps/agent/tests/d4-live-bindings.test.cjs",
-      "sha256": "3ac6f19ce4ef474dd2f5be9523ce7ec72edd9aa125a3d50d72a492424f3295c4",
+      "sha256": "ad00ad00ec90763087f9ea65681172c54a0d14a53019c6c1a484b0e31e73c1ad",
       "tiers": [
         "module",
         "full"
@@ -4117,7 +4117,7 @@
     },
     {
       "file": "apps/agent/tests/d4-live-planning-evidence-policy-guard.test.cjs",
-      "sha256": "98bd4a2fc3d4abd2273a18244ffde257cf81b04934a54fe6c53552fb8bd982fa",
+      "sha256": "69a0bb1dc9490ffdf247e3b296148689cb41327f51b73b586818b93efc93e83d",
       "tiers": [
         "core",
         "module",
@@ -4241,7 +4241,7 @@
     },
     {
       "file": "apps/agent/tests/d4-live-planning-supplier-shelf-life.test.cjs",
-      "sha256": "1abdb3d60f9378b98dbf6caeaf54c74dfe6b8777928628ef4061b5166032cb7b",
+      "sha256": "010854b0cc8993f9bd8a6db804d77060e7ca610a1b5069301b2a8dd77df0c4c4",
       "tiers": [
         "module",
         "full"
@@ -4269,7 +4269,7 @@
     },
     {
       "file": "apps/agent/tests/d4-purchasing-intelligence.test.cjs",
-      "sha256": "bae44d0ef0eed23254098b73160dccd1bf1ac33052f1607a6a410ffb2a4e50b4",
+      "sha256": "2dc609ec360e33ed20b4ec9e4fdb7fe5488c5343b149823bd3945c964ab5f97f",
       "tiers": [
         "core",
         "module",
@@ -4408,7 +4408,7 @@
     },
     {
       "file": "apps/agent/tests/d4-real-graph-planning.test.cjs",
-      "sha256": "52dfeb24ced9d05c833dff809d431862837b76ee9017987cc073f47f46efa633",
+      "sha256": "3486b86b6d929b92a80f47c4fc7e586c62b15a57c0f598e76290f7fa538c3da2",
       "tiers": [
         "module",
         "full"
@@ -4622,7 +4622,7 @@
     },
     {
       "file": "apps/agent/tests/explainability-exp01-exp10.test.cjs",
-      "sha256": "1226920ce28ea5c4fc82647c06a4cf5557f934a4142707b5da107fe922a4456b",
+      "sha256": "4bbf011babfe08f1f8361813e8d33a8e5915f8f8c252a4bbec3e01b5675ce789",
       "tiers": [
         "module",
         "full"
@@ -4769,7 +4769,7 @@
     },
     {
       "file": "apps/agent/tests/explainability-h2-adapter.test.cjs",
-      "sha256": "fb97177bd9763fc07520599d927ae2a919022480fe7337f75f753ee0f6eb8e30",
+      "sha256": "a9e7c078dc5c7b363ef93caa9ad21fc9443a4601ed72bd316660031581886190",
       "tiers": [
         "module",
         "full"
@@ -4926,7 +4926,7 @@
     },
     {
       "file": "apps/agent/tests/explainability-h2-schema.test.cjs",
-      "sha256": "d9b71070da743fd8bafcfac2737b70f6637112ed6b2d903995a1a3139579d040",
+      "sha256": "3c1659616121ad4a18d11138ad1db110b792e8cd782da100b8da82b378476b25",
       "tiers": [
         "module",
         "full"
@@ -5060,7 +5060,7 @@
     },
     {
       "file": "apps/agent/tests/ingredient-agent-scan.test.cjs",
-      "sha256": "09dfacac0fa359222e50069b48dc428c87a27af7435bb697fa8a1c1ec8f3a956",
+      "sha256": "cb43c1582a2f72019392626ba1161797757ead5df5b4a9c673a6519a85ef47f6",
       "tiers": [
         "module",
         "full"
@@ -5139,7 +5139,7 @@
     },
     {
       "file": "apps/agent/tests/internal-auth.test.cjs",
-      "sha256": "7fd33320235f0deb5169c22a0fd97abc9efa9e2a4c45af1d5fb0ef914856bba7",
+      "sha256": "9550043ad50a6842b05d1ac20967fb53d2c3cbc52317610e45afb15e59bae7b2",
       "tiers": [
         "core",
         "module",
@@ -5258,7 +5258,7 @@
     },
     {
       "file": "apps/agent/tests/langgraph-agent-workflow.test.cjs",
-      "sha256": "0dfb17f4020a3973c994e106893b5161acc3f3d2398e88de9a9c2c8fe4e81e94",
+      "sha256": "a9b97336f9c8840bea4c0576be1f5e9e398c8b3f74ff57106c7afbdaee5c62a0",
       "tiers": [
         "module",
         "full"
@@ -5405,7 +5405,7 @@
     },
     {
       "file": "apps/agent/tests/langgraph-ai18-backend-review.test.cjs",
-      "sha256": "e3666a5792577de1eb62e2a987d74e5310abc354961875f0d4b14fe3ccbb174d",
+      "sha256": "d5bb87169461d913a44aab25fb24d9907b41ffb3e3c1b34f698aed71215db472",
       "tiers": [
         "module",
         "full"
@@ -5522,7 +5522,7 @@
     },
     {
       "file": "apps/agent/tests/langgraph-backend-risk-safety.test.cjs",
-      "sha256": "9e649b6c6adcd7cd2721a8ba4aa335ef22c96bd6e229141fa34dc540067f7782",
+      "sha256": "2c36ff23fe131392f1de3a56232f8fd7bb2a88739e15aab753c32b10a62b7110",
       "tiers": [
         "core",
         "module",
@@ -5630,7 +5630,7 @@
     },
     {
       "file": "apps/agent/tests/langgraph-joint-readonly.test.cjs",
-      "sha256": "58db0da557dee2f86b02c1484ed20b06d792f64725b49463e883b8db14ccb008",
+      "sha256": "80eb2e3b02439e67be9bd5f7debb29e4022ac4da2c23b88f3b3e25d05d498334",
       "tiers": [
         "module",
         "full"
@@ -5707,7 +5707,7 @@
     },
     {
       "file": "apps/agent/tests/llm-multi-provider-config.test.cjs",
-      "sha256": "ee848489f1df01759d18bff651af9ae0ce00d93884d5c94aa6498d95ad5f02a8",
+      "sha256": "846c8b082b7135a58c2aac0a54845d00d9a8c0d7ad3921d472e1acecf5ac96cc",
       "tiers": [
         "module",
         "full"
@@ -5804,7 +5804,7 @@
     },
     {
       "file": "apps/agent/tests/llm-planner-contract.test.cjs",
-      "sha256": "620ca0f5486bf1236b21f75b504bc970c29e24f51f5d7e68d621b6788b1da7ec",
+      "sha256": "3425f3fc578057ba3bb5490c52fc4f9bc4d4a6fa1901f7c7251399a5f8a7fb3e",
       "tiers": [
         "module",
         "full"
@@ -5901,7 +5901,7 @@
     },
     {
       "file": "apps/agent/tests/llm-recommendation-output.test.cjs",
-      "sha256": "6394f3febd3df6749844ecd609a9eb633085a00daafd2e9e7024fc396f8aee8f",
+      "sha256": "77fd873b4778f3b46b96f6f34feaa84a4f8d3bf1a10c9650d0f8e0a204c3cc5d",
       "tiers": [
         "module",
         "full"
@@ -5998,7 +5998,7 @@
     },
     {
       "file": "apps/agent/tests/memory-learning.test.cjs",
-      "sha256": "3dd2b432a6981b77c506ac1386fcbe01c3983d90f9fb91c13b6d8864c177702f",
+      "sha256": "8804f7e0fe33121c802db2156bf0684d0f46d03c5f0e228d00215384285516da",
       "tiers": [
         "module",
         "full"
@@ -6205,7 +6205,7 @@
     },
     {
       "file": "apps/agent/tests/mock-agent-workflow.test.cjs",
-      "sha256": "b889997ce84991ebb82cbc58bb581241490c0dcba6ac0dbf47ce4f596bec5bfd",
+      "sha256": "8172a4abc8ac449e8160a24fc289dd263e0fa86340174f4162d572e00cb02289",
       "tiers": [
         "core",
         "module",
@@ -6359,7 +6359,7 @@
     },
     {
       "file": "apps/agent/tests/native-tool-planner.test.cjs",
-      "sha256": "0e868c333059227d9525bc63b959d1181e354aa11c65e85a10b75e1e4d1e1962",
+      "sha256": "9b6a089404382c79260d40b156885ac7851cf3da3af8c3a6394185c82a2cacdd",
       "tiers": [
         "module",
         "full"
@@ -6556,7 +6556,7 @@
     },
     {
       "file": "apps/agent/tests/observation-act-handoff.test.cjs",
-      "sha256": "d448cf7a1cd37eb79caf399e04980ada42b217c886e64b5de739db79136e81aa",
+      "sha256": "5dad66891b18008306e64b438d99af2afef2f1b00683fb2f2e3b5435e90cdc7d",
       "tiers": [
         "core",
         "module",
@@ -6684,7 +6684,7 @@
     },
     {
       "file": "apps/agent/tests/observation-obs01-obs08.test.cjs",
-      "sha256": "02070494c297cafc690d5f40fcec6bd0844d2339cd46af523019c55a2978386a",
+      "sha256": "137548fe4a57f20365ea60169df691fcf8306a07856cff243a8c0bf661e1a82a",
       "tiers": [
         "module",
         "full"
@@ -6811,7 +6811,7 @@
     },
     {
       "file": "apps/agent/tests/openai-planner.test.cjs",
-      "sha256": "b9eeaced05cd99ad8c0738faf128aa3a47e21d2f2b4c74835a722d4fe62ff5d5",
+      "sha256": "02ed69679e100aee61d19dc91c088604b020ccf88a5ceb7873833ae93342643b",
       "tiers": [
         "module",
         "full"
@@ -7103,7 +7103,7 @@
     },
     {
       "file": "apps/agent/tests/perception-api-recovery.test.cjs",
-      "sha256": "759142037be4cb5639de36dde72ab0d89738d8146fce0b413b9d02a523f10a2e",
+      "sha256": "b7328f26282e97f3d2fb244f49d2432b6cafe1a18f8c6ab0a1453a655d0c9741",
       "tiers": [
         "core",
         "module",
@@ -7172,7 +7172,7 @@
     },
     {
       "file": "apps/agent/tests/perception-graph-safety.test.cjs",
-      "sha256": "b736bb109c38b8da9ad1edbab791c5ca4d97e9faedbb50f78f41d73eac82677f",
+      "sha256": "8f66b9d8525bb7d6b6765f9520e6c5f6f832b53d4151688efc558379da982cbe",
       "tiers": [
         "core",
         "module",
@@ -7280,7 +7280,7 @@
     },
     {
       "file": "apps/agent/tests/perception-hold-reason.test.cjs",
-      "sha256": "5544d86f2207773214af4c4f8d1f243e9a72a7bcff33997962dca2691ee1af61",
+      "sha256": "d51141f2fc7e63f7e372faa31e08035bb53a5f1210b574e6cff8098ac3bbbdbc",
       "tiers": [
         "module",
         "full"
@@ -7337,7 +7337,7 @@
     },
     {
       "file": "apps/agent/tests/perception-per01-per03-per04-per07-per10.test.cjs",
-      "sha256": "280a3c92f7ef014e6f3bae18cd80c12024e37036509d5a245b661b6a2140b41c",
+      "sha256": "ec07fd623b03d26cc79e6b54bd876cfa89fa3b150500323dca25173af162661e",
       "tiers": [
         "module",
         "full"
@@ -7414,7 +7414,7 @@
     },
     {
       "file": "apps/agent/tests/planning-pln01-pln10.test.cjs",
-      "sha256": "57a13699eddd1506a2fe130fedeefb847202d0c03367951fb5c12646ccca46e3",
+      "sha256": "108338adc57bd4761df518719cd315484599c579b20dfeb7ad104769d1c7bce9",
       "tiers": [
         "module",
         "full"
@@ -7541,7 +7541,7 @@
     },
     {
       "file": "apps/agent/tests/postgres-agent-checkpoint.test.cjs",
-      "sha256": "77109a5b845172d02370aa7a4df2775015ba3eb2c4c36d3447be90c71cda507b",
+      "sha256": "35d5ea9954c759a5b6b8bdbdd45d7203f4a5c64f53e265401fa61d01ef8dd14f",
       "tiers": [
         "core",
         "module",
@@ -7600,7 +7600,7 @@
     },
     {
       "file": "apps/agent/tests/principal-guards.test.cjs",
-      "sha256": "ee2c5509b174dc37036bd0fda709dfc290a3b5c553e2f525398d5cee8cc8cc61",
+      "sha256": "f72cbedf64f9687cb7dd1cc97d9941e18c88b01cb88b3b6da988bd7b6b99f70d",
       "tiers": [
         "smoke",
         "core",
@@ -7670,7 +7670,7 @@
     },
     {
       "file": "apps/agent/tests/purchasing-pur-http-read.test.cjs",
-      "sha256": "9f552f3bc8730f2fec87af054bacb83309c899eb682d18e22ac345923f801436",
+      "sha256": "94c99fdd51b816984d13d3e3e43e746b24c9a4519171cecbf8fddf10d84db621",
       "tiers": [
         "core",
         "module",
@@ -7769,7 +7769,7 @@
     },
     {
       "file": "apps/agent/tests/purchasing-pur01-pur12.test.cjs",
-      "sha256": "e8d7daa6704eeb675057a338b8f56e863e3a122565972b1838e2d3879e12f770",
+      "sha256": "bdb7a093899b149e604feeb82c5bf648e5ec1948e52e0b4365009711f1211c5f",
       "tiers": [
         "core",
         "module",
@@ -8008,7 +8008,7 @@
     },
     {
       "file": "apps/agent/tests/replanning-existing-contracts.test.cjs",
-      "sha256": "c69a1839ddcfa24cf56d5c2148633d47ba7bdf81ec7055c75f87bbf7c2c8e5bd",
+      "sha256": "fd570ec908d494997bfe657886a78190f0696d8c2e680a16797be7fe9d1738ed",
       "tiers": [
         "core",
         "module",
@@ -8036,7 +8036,7 @@
     },
     {
       "file": "apps/agent/tests/replanning-rep01-rep10.test.cjs",
-      "sha256": "d6352b72a306c9cc7900bab96548da24b78720320b8485be665016e796d5ae19",
+      "sha256": "3a2b60531135d2bd04dc45e45499f73966b2affcf10f732f832d2ad26905ad39",
       "tiers": [
         "module",
         "full"
@@ -8243,7 +8243,7 @@
     },
     {
       "file": "apps/agent/tests/replenishment.test.cjs",
-      "sha256": "ce7739408e7317f50992324d4ab19789908817801fe549a0e257636419d296eb",
+      "sha256": "f8c06e25e2fc6239d70a63c9c192018fb141de237d1aa35c80ef12dd22566666",
       "tiers": [
         "module",
         "full"
@@ -8381,7 +8381,7 @@
     },
     {
       "file": "apps/agent/tests/rule-based-regression.test.cjs",
-      "sha256": "8eb5c23021baa02b2181c50b2c43ba7acbbc2943bb7e649555dfd967b5879e0e",
+      "sha256": "c136a8ed41d0ce65a1b17bcb3b99bdfce89f757e5b7354d524b11b3a19602506",
       "tiers": [
         "module",
         "full"
@@ -8776,7 +8776,7 @@
     },
     {
       "file": "apps/agent/tests/security-tool-boundaries.test.cjs",
-      "sha256": "ac3254912f265ebf1b8a79a0d6dc8cf4e32276eca61841277b587d78cce62561",
+      "sha256": "5801997270f8950c345a010ad8eb7d7a1944ab48f7f818f51b4bf4f7e4d10ae1",
       "tiers": [
         "core",
         "module",
@@ -8955,7 +8955,7 @@
     },
     {
       "file": "apps/agent/tests/session-d-d1-act-observation-graph.test.cjs",
-      "sha256": "84937cf88382c778d2cff1594963cff93a1f75cab9b72a292dec40c8a07aa8dc",
+      "sha256": "679a746c940cbdc08ed92c83a4c9921037975c2eb6dc33acb5fca77fa988f6c8",
       "tiers": [
         "module",
         "full"
@@ -9052,7 +9052,7 @@
     },
     {
       "file": "apps/agent/tests/session-d-d2d3-handoff.test.cjs",
-      "sha256": "e55a2c847ef5fcee9b37562ebeca0ff1e2bc767e427ca212c8b1ed52dc4886e7",
+      "sha256": "d2844ac1a9b24b45f594bf0fa27bd8139bf3adf5c1be5c0438658595f2529c01",
       "tiers": [
         "module",
         "full"
@@ -9179,7 +9179,7 @@
     },
     {
       "file": "apps/agent/tests/session-d-graph-anm-replanning.test.cjs",
-      "sha256": "30e68e0822484eaece8d6a205ad071988cd92d87d7954f7e3795166c6a42a2af",
+      "sha256": "4ab14e5614d544d7a3a667aee954c550c065fa323d8cd8efcedf200971aef55c",
       "tiers": [
         "module",
         "full"
@@ -9246,7 +9246,7 @@
     },
     {
       "file": "apps/agent/tests/session-d4-live-authority.test.cjs",
-      "sha256": "24438b8a55f2d6eb4e11de4059e155aa27cc3cb339c96919436e6293f6acd1bd",
+      "sha256": "6c6febbf181ee903d2286c89dbe0a5b116ad438cefce147137a19ab27dc9bd85",
       "tiers": [
         "core",
         "module",
@@ -9385,7 +9385,7 @@
     },
     {
       "file": "apps/agent/tests/stocktake-scenario-continuation.test.cjs",
-      "sha256": "d0571ecb6ccd5fca29a6648890faad73e7678aa8254063b41de65fc32cc9102e",
+      "sha256": "6a3ab7b45a71466ec35a86b63d2ec3aa7784b3b754ef9833e51b605ffe983b60",
       "tiers": [
         "module",
         "full"
@@ -9433,7 +9433,7 @@
     },
     {
       "file": "apps/agent/tests/tool-selection-business-read.test.cjs",
-      "sha256": "31b283ccab4a517f14d2a97d94ea9ef96ba9077e367e9769900fe0eaa782fdf5",
+      "sha256": "6fda66feac5ab1991486a98287a821ce8302b7f51a05a3f512600668f1753425",
       "tiers": [
         "module",
         "full"
@@ -9560,7 +9560,7 @@
     },
     {
       "file": "apps/agent/tests/tool-selection-graph-bridge.test.cjs",
-      "sha256": "c5571646539c92bf156d36308f70c729d5345a3d10ec30f620267f344ed6d35e",
+      "sha256": "765b4043055249af9baf5e47cf33f88ab7a5792b32f179044f341d08c9798af9",
       "tiers": [
         "module",
         "full"
@@ -9607,7 +9607,7 @@
     },
     {
       "file": "apps/agent/tests/tool-selection-tool01-tool10.test.cjs",
-      "sha256": "2afe7c9b2a707206547dfc47a0a4e7f295d04bf3b949636bc4ce4dbce079dbd5",
+      "sha256": "8c4bf68344055c9ecd19850967fdd5395136a9c9d279eba72a1c82c6320b8402",
       "tiers": [
         "module",
         "full"
@@ -10260,7 +10260,7 @@
     },
     {
       "file": "apps/web/tests/mock-client.test.cjs",
-      "sha256": "09c9f1c1f5c3147e03dd16aa1df2a5a357a6ae7defb9ff562724c40aeaf78f49",
+      "sha256": "76071e8cb457f9b6bec3f9a49cb728035ceab9fa6a7f04c91f25f4ad706797b1",
       "tiers": [
         "module",
         "full"
@@ -10337,7 +10337,7 @@
     },
     {
       "file": "apps/web/tests/mock-ui.test.cjs",
-      "sha256": "02790c423c384e00f8e2f8dc208f08c276c1797f00566b3571bd3df2640b125d",
+      "sha256": "d6698ea3e8bf9adddb2e5029fd4b7828624d08532012d5a4136b86548b05cee0",
       "tiers": [
         "module",
         "full"
@@ -10827,7 +10827,7 @@
     },
     {
       "file": "apps/web/tests/staff-po-receipt-ui-contract.test.cjs",
-      "sha256": "f26713b205c34ea7c31bac26f9cd27c37b34f9efae6510624ba196a9b6500aa2",
+      "sha256": "4b102b910d9362f55eb6208aaec1c5269b24ea2459bec56dcb47d64f779e4129",
       "tiers": [
         "module",
         "full"
