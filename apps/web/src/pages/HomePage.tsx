@@ -85,11 +85,11 @@ export const HomePage: React.FC = () => {
       <HomeHero />
       <BrandStory />
 
-      <section className="mx-auto w-[calc(100%-2.25rem)] max-w-6xl py-16 md:w-[calc(100%-3rem)] md:py-20 xl:w-[calc(100%-4rem)] xl:py-28" aria-labelledby="home-products-title">
+      <section className="mx-auto w-[calc(100%-2.25rem)] max-w-[1200px] py-16 md:w-[calc(100%-3rem)] md:py-20 xl:w-[calc(100%-4rem)] xl:py-28" aria-labelledby="home-products-title">
         <div className="mb-9 grid items-end gap-5 md:grid-cols-[1fr_.55fr] md:gap-10">
           <div>
-            <p className="text-xs font-bold uppercase tracking-widest text-[var(--sf-green)]">02 / CHỌN MÓN</p>
-            <h2 id="home-products-title" className="mt-4 max-w-md text-3xl leading-snug font-semibold tracking-tight md:text-4xl">Một vài món <em className="font-['Playfair_Display',Georgia,serif] font-normal text-[var(--sf-green)]">để bắt đầu.</em></h2>
+            <p className="text-xs font-bold uppercase tracking-widest text-[var(--sf-green)]">CHỌN MÓN</p>
+            <h2 id="home-products-title" className="max-w-md text-3xl leading-snug font-semibold tracking-tight md:text-4xl">Một vài món <em className="font-['Playfair_Display',Georgia,serif] font-normal text-[var(--sf-green)]">để bắt đầu.</em></h2>
           </div>
           <p className="max-w-sm text-sm leading-7 text-[var(--sf-muted)]">Thực đơn được cập nhật từ cửa hàng. Xem món còn bán, giá hiện tại và chọn thứ bạn muốn thưởng thức.</p>
         </div>
@@ -105,9 +105,9 @@ export const HomePage: React.FC = () => {
         ) : products.length === 0 ? (
           <p className="flex min-h-40 items-center justify-center border-y border-[var(--sf-line)] p-8 text-center text-[var(--sf-muted)]" role="status">Chưa có sản phẩm nào trong menu.</p>
         ) : (
-          <div className="grid min-w-0 grid-cols-1 gap-10 md:grid-cols-3 md:gap-5 lg:gap-9">
+          <div className="grid min-w-0 grid-cols-1 gap-10 md:grid-cols-3 md:gap-5 lg:gap-6">
             {products.map((product) => (
-              <div key={product.id} className="min-w-0 [&>div]:min-w-0 [&>div]:rounded-none [&>div]:border-0 [&>div]:bg-transparent [&>div]:shadow-none [&>div>a]:aspect-square [&>div>a]:overflow-hidden [&>div>a]:bg-[var(--sf-soft)] [&>div>div]:px-0 [&>div>div]:pt-4 [&_h3]:font-['Be_Vietnam_Pro',sans-serif] [&_h3]:text-[var(--sf-ink)] [&_[data-ds=button]]:rounded-none">
+              <div key={product.id} className="min-w-0 [&>div]:min-w-0 [&>div]:rounded-none [&>div]:border-0 [&>div]:bg-transparent [&>div]:shadow-none [&>div>a]:overflow-hidden [&>div>a]:bg-[var(--sf-soft)] [&>div>div]:px-5 [&>div>div]:pt-4 [&_h3]:font-['Be_Vietnam_Pro',sans-serif] [&_h3]:text-[var(--sf-ink)] [&_[data-ds=button]]:rounded-none">
                 <ProductCard product={product} onAddToCart={handleAddToCart} />
               </div>
             ))}

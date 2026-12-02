@@ -6,7 +6,7 @@ import { useCart } from "../contexts/CartContext";
 import { formatCurrency } from "../utils/formatCurrency";
 import { Button } from "../components/common/Button";
 import { Loading } from "../components/common/Loading";
-import { ArrowLeft, ShoppingCart, ShieldCheck, AlertCircle, Sparkles, BookOpen, Clock, Globe, Award } from "lucide-react";
+import { ArrowLeft, ShoppingCart, ShieldCheck, AlertCircle, Sparkles, BookOpen, Clock, Globe, Award, ImageIcon } from "lucide-react";
 import { useToast } from "../contexts/ToastContext";
 import { useAuth } from "../contexts/AuthContext";
 
@@ -20,6 +20,7 @@ export const ProductDetailPage: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<string>("");
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
   const { addToCart, items } = useCart();
   const toast = useToast();
 
@@ -40,9 +41,6 @@ export const ProductDetailPage: React.FC = () => {
     fetchProduct();
   }, [id]);
 
-  const handleImageError = (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
-    e.currentTarget.src = "/images/product-fallback.jpg";
-  };
 
   const handleQtyChange = (val: number) => {
     let num = val;
@@ -90,7 +88,7 @@ export const ProductDetailPage: React.FC = () => {
     );
   }
 
-  const imgUrl = product.imageUrl || product.image_url || "/images/product-fallback.jpg";
+  const imgUrl = [product.imageUrl, product.image_url].find((url) => typeof url === "string" && url.trim())?.trim();
   const stockCount = product.inventory?.quantity;
   const isOutOfStock = stockCount !== undefined && stockCount <= 0;
   const cartQuantity = items.find(item => item.product.id === product.id)?.quantity || 0;
@@ -101,6 +99,10 @@ export const ProductDetailPage: React.FC = () => {
   const expiry = product.expiryInfo || product.expiry_info;
   const origin = product.origin;
   const certs = product.certifications;
+  const rawCategoryName = product.category?.name?.trim();
+  const hasReadableCategory = Boolean(rawCategoryName && rawCategoryName.toLowerCase() !== "unknown" &&
+    !/(?:^|[-_])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawCategoryName));
+  const categoryDisplayName = hasReadableCategory ? rawCategoryName : "Tên danh mục đang được cập nhật";
 
   const availableTabs: { id: string; label: string; icon: React.ReactNode }[] = [];
   if (nutrition && nutrition.trim()) {
@@ -121,12 +123,12 @@ export const ProductDetailPage: React.FC = () => {
     : (availableTabs[0]?.id || "");
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 flex flex-col gap-8 pb-24">
+    <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-10 px-5 pb-20 pt-8 sm:px-8 sm:pt-12 lg:pb-28">
       {/* Back button */}
       <div>
         <Link
           to="/products"
-          className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-amber-800 transition-colors uppercase tracking-wider font-semibold"
+          className="inline-flex items-center gap-1.5 text-sm text-[var(--sf-muted)] hover:text-[var(--sf-caramel)] transition-colors uppercase tracking-wider font-semibold"
         >
           <ArrowLeft size={16} />
           <span>Quay lại cửa hàng</span>
@@ -134,80 +136,102 @@ export const ProductDetailPage: React.FC = () => {
       </div>
 
       {/* Detail grid */}
-      <div className="bg-white rounded-3xl border border-amber-900/5 p-6 sm:p-10 grid md:grid-cols-2 gap-8 sm:gap-14 shadow-xl">
+      <div className="grid items-start gap-9 sm:gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.94fr)] lg:gap-16">
         {/* Left: Product Image */}
-        <div className="aspect-[4/3] w-full rounded-2xl bg-amber-50/20 border border-amber-900/5 overflow-hidden shadow-inner flex items-center justify-center">
-          <img
-            src={imgUrl}
-            alt={product.name}
-            onError={handleImageError}
-            className="w-full h-full object-cover hover:scale-102 transition-transform duration-500"
-          />
+        <div className="aspect-[5/4] sm:aspect-[4/3] lg:aspect-square w-full rounded-xl bg-[var(--sf-soft)] overflow-hidden flex items-center justify-center">
+          {imgUrl && failedImageUrl !== imgUrl ? (
+            <img
+              src={imgUrl}
+              alt={product.name}
+              onError={() => setFailedImageUrl(imgUrl)}
+              className="w-full h-full object-cover hover:scale-102 transition-transform duration-500"
+            />
+          ) : (
+            <div role="img" aria-label={"Chưa có ảnh cho " + product.name} className="flex h-full w-full flex-col items-center justify-center gap-2 p-5 text-center text-[var(--sf-muted)]">
+              <ImageIcon size={32} aria-hidden="true" />
+              <span className="text-sm">Chưa có ảnh sản phẩm</span>
+            </div>
+          )}
         </div>
 
         {/* Right: Info */}
-        <div className="flex flex-col justify-between py-2 gap-6">
+        <div className="flex min-w-0 flex-col gap-7 lg:pt-2">
           <div className="flex flex-col gap-4">
             <div>
-              {product.category && (
-                <span className="text-xs font-bold text-amber-800 uppercase tracking-widest block mb-2">
-                  {product.category.name}
+              {hasReadableCategory && (
+                <span className="text-xs font-bold text-[var(--sf-caramel)] uppercase tracking-widest block mb-2 break-words [overflow-wrap:anywhere]">
+                  {categoryDisplayName}
                 </span>
               )}
-              <h1 className="text-3xl font-black text-slate-900 font-serif leading-tight">
+              <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-[var(--sf-ink)] font-serif leading-tight break-words [overflow-wrap:anywhere]">
                 {product.name}
               </h1>
             </div>
 
             <div className="flex items-baseline gap-2">
-              <span className="text-3xl font-black text-amber-850">
+              <span className="text-3xl font-semibold text-[var(--sf-green)]">
                 {formatCurrency(product.price)}
               </span>
-              <span className="text-xs text-slate-400">/ {product.unit || "hộp"}</span>
+              <span className="text-xs text-[var(--sf-muted)]">/ {product.unit || "hộp"}</span>
             </div>
 
             {/* Stock indicator */}
             <div className="flex items-center gap-2">
               {stockCount !== undefined ? (
                 isOutOfStock ? (
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700 bg-rose-50 px-3 py-1 rounded-xl">
+                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-rose-700 dark:text-rose-300">
                     <AlertCircle size={14} /> Hết hàng
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-800 bg-emerald-50 px-3 py-1 rounded-xl">
+                  <span className="inline-flex flex-wrap items-center gap-2 text-sm font-medium text-[var(--sf-ink)]">
                     <ShieldCheck size={14} /> Còn lại {stockCount} {product.unit || "hộp"}
                     {cartQuantity > 0 && (
-                      <span className="text-emerald-600/70 font-normal"> (đã có {cartQuantity} trong giỏ)</span>
+                      <span className="text-[var(--sf-muted)] font-normal"> (đã có {cartQuantity} trong giỏ)</span>
                     )}
                   </span>
                 )
               ) : (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-800 bg-amber-50 px-3 py-1 rounded-xl">
-                  Sẵn sàng phục vụ
+                <span className="inline-flex items-center gap-2 text-sm text-[var(--sf-muted)]">
+                  Tồn kho đang được cập nhật
                 </span>
               )}
             </div>
 
-            {product.description && (
-              <div className="border-t border-amber-900/5 pt-5 mt-2">
-                <h4 className="text-sm font-bold text-slate-800 uppercase tracking-wider mb-2">Mô tả sản phẩm</h4>
-                <p className="text-slate-500 text-sm leading-relaxed font-light">
+            <section aria-label="Mô tả sản phẩm" className="border-t border-[var(--sf-line)] pt-5 mt-2">
+              <h2 className="text-sm font-bold text-[var(--sf-ink)] uppercase tracking-wider mb-2">Mô tả sản phẩm</h2>
+              {product.description?.trim() ? (
+                <p className="text-[var(--sf-muted)] text-sm leading-relaxed whitespace-pre-line break-words [overflow-wrap:anywhere]">
                   {product.description}
                 </p>
-              </div>
+              ) : (
+                <p className="text-[var(--sf-muted)] text-sm leading-relaxed">
+                  Cửa hàng chưa cung cấp mô tả chi tiết cho sản phẩm này.
+                </p>
+              )}
+            </section>
+
+            {product.sku?.trim() && product.sku.trim() !== product.name.trim() && (
+              <p className="text-xs leading-relaxed text-[var(--sf-muted)] break-words [overflow-wrap:anywhere]">
+                Mã sản phẩm: {product.sku}
+              </p>
             )}
           </div>
 
+          <div aria-live="polite" className="flex flex-wrap items-baseline justify-between gap-3 border-t border-[var(--sf-line)] pt-5">
+            <span className="text-sm text-[var(--sf-muted)]">Tạm tính ({quantity} {product.unit || "sản phẩm"})</span>
+            <strong className="text-lg text-[var(--sf-ink)]">{formatCurrency(product.price * quantity)}</strong>
+          </div>
+
           {/* Action form */}
-          <div className="border-t border-amber-900/5 pt-6 mt-4 flex flex-col gap-4 sm:flex-row sm:items-end">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
             <div className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Số lượng mua</span>
-              <div className="flex items-center border border-amber-900/10 rounded-xl overflow-hidden bg-white max-w-[140px]">
+              <span className="text-xs font-bold text-[var(--sf-muted)] uppercase tracking-wider">Số lượng mua</span>
+              <div className="flex items-center border border-[var(--sf-line)] rounded-xl overflow-hidden bg-[var(--sf-panel)] max-w-[140px]">
                 <button
                   type="button"
                   onClick={() => handleQtyChange(quantity - 1)}
                   disabled={quantity <= 1 || isOutOfStock}
-                  className="px-4 py-2.5 text-slate-500 hover:bg-slate-50 hover:text-slate-850 disabled:opacity-30 disabled:pointer-events-none text-sm font-bold"
+                  className="px-4 py-2.5 text-[var(--sf-muted)] hover:bg-[var(--sf-soft)] hover:text-[var(--sf-ink)] disabled:opacity-30 disabled:pointer-events-none text-sm font-bold"
                 >
                   -
                 </button>
@@ -216,13 +240,13 @@ export const ProductDetailPage: React.FC = () => {
                   value={quantity}
                   onChange={(e) => handleQtyChange(parseInt(e.target.value))}
                   disabled={isOutOfStock}
-                  className="w-12 text-center border-none text-sm font-bold text-slate-850 focus:outline-none focus:ring-0 p-0"
+                  min={1} aria-label="Số lượng mua" className="w-12 text-center border-none bg-transparent text-sm font-bold text-[var(--sf-ink)] focus:outline-none focus:ring-0 p-0"
                 />
                 <button
                   type="button"
                   onClick={() => handleQtyChange(quantity + 1)}
                   disabled={isOutOfStock}
-                  className="px-4 py-2.5 text-slate-500 hover:bg-slate-50 hover:text-slate-850 disabled:opacity-30 disabled:pointer-events-none text-sm font-bold"
+                  className="px-4 py-2.5 text-[var(--sf-muted)] hover:bg-[var(--sf-soft)] hover:text-[var(--sf-ink)] disabled:opacity-30 disabled:pointer-events-none text-sm font-bold"
                 >
                   +
                 </button>
@@ -258,9 +282,13 @@ export const ProductDetailPage: React.FC = () => {
 
       {/* Product Detail Tabs */}
       {availableTabs.length > 0 && (
-        <div className="bg-white rounded-3xl border border-amber-900/5 p-6 sm:p-10 shadow-xl flex flex-col gap-6">
+        <div className="border-t border-[var(--sf-line)] pt-8 sm:pt-10 flex flex-col gap-6">
+          <div>
+            <h2 className="text-xl font-semibold font-serif text-[var(--sf-ink)]">Thông tin bổ sung</h2>
+            <p className="mt-1 text-sm text-[var(--sf-muted)]">Thông tin do cửa hàng cung cấp cho sản phẩm này.</p>
+          </div>
           {/* Tab buttons */}
-          <div className="border-b border-amber-900/10 flex items-center gap-2 sm:gap-4 overflow-x-auto pb-3 scrollbar-none">
+          <div className="border-b border-[var(--sf-line)] flex items-center gap-3 sm:gap-6 overflow-x-auto pb-3 scrollbar-none">
             {availableTabs.map((tab) => {
               const isActive = currentActiveTab === tab.id;
               return (
@@ -268,10 +296,10 @@ export const ProductDetailPage: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-2 px-5 py-3 rounded-2xl font-bold text-sm transition-all whitespace-nowrap ${
+                  className={`inline-flex items-center gap-2 py-2 font-semibold text-sm transition-colors whitespace-nowrap ${
                     isActive
-                      ? "bg-amber-800 text-white shadow-lg shadow-amber-900/15 scale-[1.02]"
-                      : "text-slate-600 hover:text-amber-900 hover:bg-amber-50/60"
+                      ? "text-[var(--sf-ink)] underline underline-offset-8 decoration-[var(--sf-green)]"
+                      : "text-[var(--sf-muted)] hover:text-[var(--sf-ink)]"
                   }`}
                 >
                   {tab.icon}
@@ -285,11 +313,11 @@ export const ProductDetailPage: React.FC = () => {
           <div className="pt-2">
             {currentActiveTab === "nutrition" && nutrition && (
               <div className="space-y-3">
-                <h3 className="text-lg font-bold text-slate-900 font-serif flex items-center gap-2">
+                <h3 className="text-lg font-semibold text-[var(--sf-ink)] font-serif flex items-center gap-2">
                   <Sparkles size={18} className="text-amber-700" />
                   Thành phần dinh dưỡng
                 </h3>
-                <div className="bg-amber-50/30 p-5 rounded-2xl border border-amber-900/5 text-slate-700 text-sm leading-relaxed whitespace-pre-line">
+                <div className="text-[var(--sf-muted)] text-sm leading-7 whitespace-pre-line break-words [overflow-wrap:anywhere]">
                   {nutrition}
                 </div>
               </div>
@@ -297,11 +325,11 @@ export const ProductDetailPage: React.FC = () => {
 
             {currentActiveTab === "usage" && usage && (
               <div className="space-y-3">
-                <h3 className="text-lg font-bold text-slate-900 font-serif flex items-center gap-2">
+                <h3 className="text-lg font-semibold text-[var(--sf-ink)] font-serif flex items-center gap-2">
                   <BookOpen size={18} className="text-amber-700" />
                   Hướng dẫn sử dụng
                 </h3>
-                <div className="bg-amber-50/30 p-5 rounded-2xl border border-amber-900/5 text-slate-700 text-sm leading-relaxed whitespace-pre-line">
+                <div className="text-[var(--sf-muted)] text-sm leading-7 whitespace-pre-line break-words [overflow-wrap:anywhere]">
                   {usage}
                 </div>
               </div>
@@ -309,25 +337,25 @@ export const ProductDetailPage: React.FC = () => {
 
             {currentActiveTab === "storage" && (
               <div className="space-y-4">
-                <h3 className="text-lg font-bold text-slate-900 font-serif flex items-center gap-2">
+                <h3 className="text-lg font-semibold text-[var(--sf-ink)] font-serif flex items-center gap-2">
                   <Clock size={18} className="text-amber-700" />
                   Bảo quản & Hạn sử dụng
                 </h3>
                 <div className="grid md:grid-cols-2 gap-4">
                   {storage && (
-                    <div className="bg-amber-50/30 p-5 rounded-2xl border border-amber-900/5 space-y-1.5">
+                    <div className="border-b border-[var(--sf-line)] pb-5 space-y-1.5">
                       <span className="text-xs font-bold text-amber-850 uppercase tracking-wider block">
                         Hướng dẫn bảo quản
                       </span>
-                      <p className="text-slate-700 text-sm leading-relaxed">{storage}</p>
+                      <p className="text-[var(--sf-muted)] text-sm leading-relaxed break-words [overflow-wrap:anywhere]">{storage}</p>
                     </div>
                   )}
                   {expiry && (
-                    <div className="bg-amber-50/30 p-5 rounded-2xl border border-amber-900/5 space-y-1.5">
+                    <div className="border-b border-[var(--sf-line)] pb-5 space-y-1.5">
                       <span className="text-xs font-bold text-amber-850 uppercase tracking-wider block">
                         Hạn sử dụng & Khuyên dùng
                       </span>
-                      <p className="text-slate-700 text-sm leading-relaxed">{expiry}</p>
+                      <p className="text-[var(--sf-muted)] text-sm leading-relaxed break-words [overflow-wrap:anywhere]">{expiry}</p>
                     </div>
                   )}
                 </div>
@@ -336,25 +364,25 @@ export const ProductDetailPage: React.FC = () => {
 
             {currentActiveTab === "origin" && (
               <div className="space-y-4">
-                <h3 className="text-lg font-bold text-slate-900 font-serif flex items-center gap-2">
+                <h3 className="text-lg font-semibold text-[var(--sf-ink)] font-serif flex items-center gap-2">
                   <Globe size={18} className="text-amber-700" />
                   Xuất xứ & Chứng nhận chất lượng
                 </h3>
                 <div className="grid md:grid-cols-2 gap-4">
                   {origin && (
-                    <div className="bg-amber-50/30 p-5 rounded-2xl border border-amber-900/5 space-y-1.5">
+                    <div className="border-b border-[var(--sf-line)] pb-5 space-y-1.5">
                       <span className="text-xs font-bold text-amber-850 uppercase tracking-wider block flex items-center gap-1.5">
                         <Globe size={14} /> Nguồn gốc & Xuất xứ
                       </span>
-                      <p className="text-slate-800 font-medium text-sm leading-relaxed">{origin}</p>
+                      <p className="text-[var(--sf-ink)] font-medium text-sm leading-relaxed break-words [overflow-wrap:anywhere]">{origin}</p>
                     </div>
                   )}
                   {certs && (
-                    <div className="bg-amber-50/30 p-5 rounded-2xl border border-amber-900/5 space-y-1.5">
+                    <div className="border-b border-[var(--sf-line)] pb-5 space-y-1.5">
                       <span className="text-xs font-bold text-amber-850 uppercase tracking-wider block flex items-center gap-1.5">
                         <Award size={14} /> Tiêu chuẩn & Chứng nhận
                       </span>
-                      <p className="text-slate-800 font-medium text-sm leading-relaxed">{certs}</p>
+                      <p className="text-[var(--sf-ink)] font-medium text-sm leading-relaxed break-words [overflow-wrap:anywhere]">{certs}</p>
                     </div>
                   )}
                 </div>

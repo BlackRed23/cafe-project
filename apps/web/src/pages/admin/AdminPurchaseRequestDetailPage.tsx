@@ -578,21 +578,21 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
             <strong className="mt-1 block truncate text-sm text-slate-800">{getPrimaryProductName(pr)}</strong>
           </div>
 
-          <div className="rounded-xl border border-amber-100 bg-amber-50/50 p-4">
-            <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-800">
+          <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)] p-4 transition-colors duration-200 hover:border-[var(--admin-accent)] hover:bg-[var(--admin-panel)] motion-reduce:transition-none">
+            <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--admin-accent)]">
               Số lượng đề xuất nhập
             </span>
             {hasPurchaseConversion ? (
               <>
-                <strong className="mt-0.5 block text-lg text-amber-900">
+                <strong className="mt-0.5 block text-lg font-semibold text-[var(--admin-ink)]">
                   {pr.purchaseQuantity} {pr.purchaseUnit}
                 </strong>
-                <span className="mt-0.5 block text-xs font-semibold text-slate-500">
+                <span className="mt-0.5 block text-xs font-medium text-[var(--admin-muted)]">
                   = {pr.convertedQuantity ?? suggestedQty} {invUnit}
                 </span>
               </>
             ) : (
-              <strong className="mt-0.5 block text-lg text-amber-900">{getQuantityDisplay(pr)}</strong>
+              <strong className="mt-0.5 block text-lg font-semibold text-[var(--admin-ink)]">{getQuantityDisplay(pr)}</strong>
             )}
           </div>
 
@@ -686,11 +686,11 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="space-y-2 rounded-2xl border border-amber-700/10 bg-amber-50/40 p-5">
-          <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-800">
-            <Sparkles size={14} className="text-amber-800" /> Giải thích lý do từ AI Agent
+        <div className="space-y-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)] p-5 transition-colors duration-200 hover:border-[var(--admin-accent)] hover:bg-[var(--admin-panel)] motion-reduce:transition-none">
+          <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--admin-accent)]">
+            <Sparkles size={14} className="text-[var(--admin-accent)]" /> Giải thích lý do từ AI Agent
           </h4>
-          <p className="whitespace-pre-line text-xs leading-relaxed text-slate-600 sm:text-sm">{aiReasonText}</p>
+          <p className="whitespace-pre-line break-words [overflow-wrap:anywhere] text-sm leading-relaxed text-[var(--admin-ink)]">{aiReasonText}</p>
         </div>
 
 

@@ -1,10 +1,10 @@
-import React from "react";
+import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import type { Product } from "../../types/product.types";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { isProductOutOfStock } from "../../utils/productStock";
 import { Button } from "../../components/common/Button";
-import { ShoppingCart, Eye } from "lucide-react";
+import { ShoppingCart, Eye, ImageIcon } from "lucide-react";
 
 interface ProductCardProps {
   product: Product;
@@ -12,27 +12,31 @@ interface ProductCardProps {
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }) => {
-  const imgUrl = product.imageUrl || product.image_url || "/images/product-fallback.jpg";
+  const imgUrl = [product.imageUrl, product.image_url].find((url) => typeof url === "string" && url.trim())?.trim();
+  const [failedImage, setFailedImage] = useState<string | undefined>();
   const isActive = product.isActive !== false && product.is_active !== false;
   const isOutOfStock = isProductOutOfStock(product);
 
-  const handleImageError = (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
-    e.currentTarget.src = "/images/product-fallback.jpg";
-  };
-
   return (
-    <div className="bg-white rounded-3xl border border-amber-900/5 hover:shadow-2xl hover:shadow-amber-950/5 transition-all duration-300 overflow-hidden flex flex-col group h-full">
+    <div className="bg-[var(--sf-soft)] rounded-3xl border border-[var(--sf-line)] hover:shadow-lg hover:shadow-black/15 transition-all duration-300 overflow-hidden flex flex-col group h-full">
       {/* Product Image Wrapper — hover shows quick details */}
       <Link
         to={`/products/${product.id}`}
-        className="relative aspect-[4/3] w-full bg-[#faf6f0] overflow-hidden block"
+        className="relative aspect-[4/3] w-full bg-[var(--sf-panel)] overflow-hidden block"
       >
-        <img
-          src={imgUrl}
-          alt={product.name}
-          onError={handleImageError}
-          className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-        />
+        {imgUrl && failedImage !== imgUrl ? (
+          <img
+            src={imgUrl}
+            alt={product.name}
+            onError={() => setFailedImage(imgUrl)}
+            className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+          />
+        ) : (
+          <span className="flex h-full w-full flex-col items-center justify-center gap-2 text-[var(--sf-muted)]" role="img" aria-label={`Chưa có ảnh cho ${product.name}`}>
+            <ImageIcon size={32} aria-hidden="true" />
+            <span className="text-xs">Chưa có ảnh sản phẩm</span>
+          </span>
+        )}
         {isOutOfStock && (
           <div className="absolute inset-0 z-10 bg-[#150d0a]/65 backdrop-blur-xs flex items-center justify-center pointer-events-none">
             <span className="bg-rose-600 text-white text-[10px] font-bold uppercase tracking-widest px-3.5 py-1.5 rounded-full shadow-md">
@@ -41,9 +45,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }
           </div>
         )}
         <div className="absolute inset-0 z-20 bg-[#150d0a]/80 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col items-center justify-center p-5 text-center text-white pointer-events-none">
-          <h4 className="font-bold font-serif text-base sm:text-lg mb-2 line-clamp-1">{product.name}</h4>
+          <h4 className="font-bold font-serif text-base sm:text-lg mb-2 line-clamp-2 break-words [overflow-wrap:anywhere]">{product.name}</h4>
           {product.description && (
-            <p className="text-[11px] sm:text-xs text-white/90 line-clamp-4 leading-relaxed font-light max-w-[90%]">
+            <p className="text-[11px] sm:text-xs text-white/90 line-clamp-4 break-words [overflow-wrap:anywhere] leading-relaxed font-light max-w-[90%]">
               {product.description}
             </p>
           )}
@@ -59,32 +63,32 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }
       </Link>
 
       {/* Product Info */}
-      <div className="p-6 flex-1 flex flex-col gap-4">
-        <div className="flex flex-col gap-1 flex-grow">
-          <Link to={`/products/${product.id}`}>
-            <h3 className="font-bold text-slate-800 text-base line-clamp-1 group-hover:text-amber-800 transition-colors font-serif cursor-pointer hover:underline">
+      <div className="p-6 flex-1 min-w-0 flex flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <Link to={`/products/${product.id}`} title={product.name} className="min-w-0">
+            <h3 className="font-bold text-[var(--sf-ink)] text-base line-clamp-2 min-h-12 break-words [overflow-wrap:anywhere] group-hover:text-[var(--sf-caramel)] transition-colors font-serif cursor-pointer hover:underline">
               {product.name}
             </h3>
           </Link>
-          <div className="flex items-baseline gap-1.5 mt-1">
+          <div className="flex flex-wrap items-baseline gap-x-1.5 mt-1 min-w-0">
             <span className="text-lg font-black text-amber-850">
               {formatCurrency(product.price)}
             </span>
-            <span className="text-xs text-slate-400 font-light">
+            <span className="text-xs text-[var(--sf-muted)] font-light">
               / {product.unit || "hộp"}
             </span>
           </div>
         </div>
 
         {product.description && (
-          <p className="text-slate-400 text-xs line-clamp-2 leading-relaxed font-light mb-1">
+          <p className="text-[var(--sf-muted)] text-xs line-clamp-2 break-words [overflow-wrap:anywhere] leading-relaxed font-light mb-1">
             {product.description}
           </p>
         )}
 
         {/* Action buttons */}
-        <div className="mt-auto pt-2 flex items-center gap-2">
-          <Link to={`/products/${product.id}`} className="flex-1">
+        <div className="mt-auto pt-2 flex flex-col lg:flex-row items-stretch gap-2">
+          <Link to={`/products/${product.id}`} className="min-w-0 flex-1">
             <Button
               variant="outline"
               size="sm"
@@ -98,7 +102,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }
             onClick={() => onAddToCart(product)}
             size="sm"
             disabled={!isActive || isOutOfStock}
-            className="flex-1 flex items-center justify-center gap-1.5 bg-amber-850 hover:bg-amber-950 text-white border-none rounded-xl"
+            className="min-w-0 flex-1 flex items-center justify-center gap-1.5 bg-amber-850 hover:bg-amber-950 text-white border-none rounded-xl"
           >
             <ShoppingCart size={13} />
             Thêm vào giỏ
