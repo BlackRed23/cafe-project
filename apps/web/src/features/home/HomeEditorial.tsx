@@ -22,9 +22,6 @@ export function HomeHero() {
           <Link to="/products" className={button}>Xem thực đơn <ArrowRight size={18} aria-hidden="true" /></Link>
           <a href="#about" className={link}>Chuyện bên tách cà phê <ArrowDownRight size={16} aria-hidden="true" /></a>
         </div>
-        <div className="mt-10 flex max-w-md justify-between gap-4 border-t border-[var(--sf-line)] pt-4 text-xs text-[var(--sf-muted)] lg:mt-20" aria-hidden="true">
-          <span>01 / 03</span><span>Một chút thân quen, mỗi ngày.</span>
-        </div>
       </div>
       <figure className="m-0 min-w-0 md:translate-y-5">
         <div className="aspect-[5/4] overflow-hidden bg-[var(--sf-soft)] md:aspect-[5/6]">
@@ -43,8 +40,8 @@ export function BrandStory() {
     <section id="about" className="scroll-mt-24 bg-[var(--sf-story)] text-[#f7f2e9]" aria-labelledby="home-story-title">
       <div className={`${container} grid min-w-0 items-center gap-9 py-14 md:grid-cols-2 md:gap-12 lg:gap-20 lg:py-24`}>
         <div className="min-w-0">
-          <p className="text-xs font-bold uppercase tracking-widest text-[#e3ceb1]">01 — LỜI MỜI</p>
-          <h2 id="home-story-title" className="my-6 font-['Playfair_Display',Georgia,serif] text-[clamp(2.1rem,4vw,3.6rem)] leading-tight font-normal tracking-tight">
+          <p className="text-xs font-bold uppercase tracking-widest text-[#e3ceb1]">LỜI MỜI</p>
+          <h2 id="home-story-title" className="mb-6 font-['Playfair_Display',Georgia,serif] text-[clamp(2.1rem,4vw,3.6rem)] leading-tight font-normal tracking-tight">
             Cà phê không cần<br />một dịp <em className="font-normal text-[#e3ceb1]">đặc biệt.</em>
           </h2>
           <p className="mb-4 max-w-md text-base leading-8 text-[#e8e8df]">
@@ -72,8 +69,8 @@ export function HomeGallery() {
       <section id="gallery" className={`${container} scroll-mt-24 py-16 lg:py-24`} aria-labelledby="home-craft-title">
         <div className="mb-9 flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
           <div>
-            <p className={eyebrow}>03 — KHOẢNH KHẮC THƯỜNG NGÀY</p>
-            <h2 id="home-craft-title" className="mt-4 font-['Playfair_Display',Georgia,serif] text-[clamp(2rem,4vw,3.6rem)] leading-tight font-normal tracking-tight">
+            <p className={eyebrow}>KHOẢNH KHẮC THƯỜNG NGÀY</p>
+            <h2 id="home-craft-title" className="font-['Playfair_Display',Georgia,serif] text-[clamp(2rem,4vw,3.6rem)] leading-tight font-normal tracking-tight">
               Một chút thời gian<br /><em className="font-normal text-[var(--sf-green)]">cho hương vị.</em>
             </h2>
           </div>
@@ -85,12 +82,12 @@ export function HomeGallery() {
         <div className="grid min-w-0 grid-cols-2 items-start gap-4 md:grid-cols-[1.15fr_.75fr_.9fr] md:gap-7">
           <figure className="col-span-2 m-0 min-w-0 md:col-span-1">
             <img src="/images/gallery-1.jpg" alt="Cà phê bên góc bàn có cây xanh" width="600" height="900" loading="lazy" decoding="async" className="block aspect-[5/4] w-full bg-[var(--sf-soft)] object-cover md:aspect-[3/4]" />
-            <figcaption className="mt-3 text-xs text-[var(--sf-muted)]">01 / Một góc quen</figcaption>
+            <figcaption className="mt-3 text-xs text-[var(--sf-muted)]">Một góc quen</figcaption>
           </figure>
           <div className="min-w-0 md:pt-16">
             <figure className="m-0 min-w-0">
               <img src="/images/gallery-2.jpg" alt="Tách cà phê đen nhìn từ trên cao" width="400" height="600" loading="lazy" decoding="async" className="block aspect-[3/4] w-full bg-[var(--sf-soft)] object-cover" />
-              <figcaption className="mt-3 text-xs text-[var(--sf-muted)]">02 / Đậm đà theo sở thích</figcaption>
+              <figcaption className="mt-3 text-xs text-[var(--sf-muted)]">Đậm đà theo sở thích</figcaption>
             </figure>
             <p className="mt-5 max-w-xs border-t border-[var(--sf-line)] pt-4 text-sm leading-7 text-[var(--sf-muted)]">
               Đậm hay nhẹ, nóng hay đá — mỗi người có một cách uống cà phê của riêng mình.
@@ -98,7 +95,7 @@ export function HomeGallery() {
           </div>
           <figure className="m-0 min-w-0 md:pt-8">
             <img src="/images/gallery-3.jpg" alt="Những tách cà phê được đặt cạnh nhau trên bàn" width="400" height="600" loading="lazy" decoding="async" className="block aspect-[4/5] w-full bg-[var(--sf-soft)] object-cover" />
-            <figcaption className="mt-3 text-xs text-[var(--sf-muted)]">03 / Cùng ngồi lại</figcaption>
+            <figcaption className="mt-3 text-xs text-[var(--sf-muted)]">Cùng ngồi lại</figcaption>
           </figure>
         </div>
       </section>

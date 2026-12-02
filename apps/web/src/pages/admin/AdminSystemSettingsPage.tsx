@@ -251,13 +251,13 @@ export const AdminSystemSettingsPage: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 rounded-2xl border border-amber-900/10 bg-gradient-to-br from-white to-amber-50/60 p-5 shadow-sm">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-5 shadow-sm">
         <div>
-          <p className="text-xs font-bold uppercase tracking-[0.18em] text-amber-800/70">
+          <p className="text-xs font-bold uppercase tracking-[0.18em] text-[var(--admin-accent)]">
             Quản trị hệ thống
           </p>
-          <h1 className="mt-1 text-2xl font-black text-slate-900">Cài đặt hệ thống</h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <h1 className="mt-1 text-2xl font-black text-[var(--admin-ink)]">Cài đặt hệ thống</h1>
+          <p className="mt-1 text-sm text-[var(--admin-muted)]">
             Quản lý các giá trị cấu hình đang được backend sử dụng.
           </p>
         </div>
@@ -265,7 +265,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
           onClick={handleSaveAll}
           isLoading={savingKey === "ALL"}
           disabled={changedKeys.length === 0 || !!savingKey}
-          className="w-full lg:w-auto gap-2"
+          className="w-full lg:w-auto gap-2 focus-visible:ring-[var(--admin-accent)] disabled:opacity-60"
         >
           <Save size={16} />
           {savingKey === "ALL" ? "Đang lưu..." : "Lưu tất cả thay đổi"}

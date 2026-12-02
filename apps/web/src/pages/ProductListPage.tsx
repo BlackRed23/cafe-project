@@ -21,6 +21,11 @@ const PRICE_RANGES = [
   { id: "over-200", name: "Trên 200k" },
 ];
 
+const categoryLabel = (name: string, index: number) =>
+  !name.trim() || /(?:^|[-_])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(name.trim())
+    ? `Danh mục chưa có tên hiển thị ${index}`
+    : name;
+
 export const ProductListPage: React.FC = () => {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<{ id: string; name: string }[]>([{ id: "all", name: "Tất cả" }]);
@@ -139,13 +144,39 @@ export const ProductListPage: React.FC = () => {
   const endIndex = Math.min(startIndex + itemsPerPage, totalItems);
   const paginatedProducts = processedProducts.slice(startIndex, endIndex);
 
-  const getPageNumbers = () => {
-    const pages = [];
-    for (let i = 1; i <= totalPages; i++) {
-      pages.push(i);
+  const getPageNumbers = (radius: number): (number | "ellipsis")[] => {
+    const visible = new Set([1, totalPages]);
+    for (let page = Math.max(1, currentPage - radius); page <= Math.min(totalPages, currentPage + radius); page++) {
+      visible.add(page);
     }
-    return pages;
+    const pages = [...visible].filter((page) => page > 0).sort((a, b) => a - b);
+    return pages.flatMap((page, index) => {
+      if (index === 0) return [page];
+      const gap = page - pages[index - 1];
+      return gap === 1 ? [page] : gap === 2 ? [page - 1, page] : ["ellipsis" as const, page];
+    });
   };
+
+  const renderPageNumbers = (radius: number) => getPageNumbers(radius).map((page, index) =>
+    page === "ellipsis" ? (
+      <span key={`ellipsis-${index}`} aria-hidden="true" className="flex h-9 w-5 shrink-0 items-center justify-center text-slate-500 dark:text-slate-400">…</span>
+    ) : (
+      <button
+        key={page}
+        type="button"
+        onClick={() => setCurrentPage(page)}
+        aria-label={`Trang ${page}`}
+        aria-current={page === currentPage ? "page" : undefined}
+        className={`h-9 min-w-9 shrink-0 rounded-lg px-1 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700 ${
+          page === currentPage
+            ? "bg-amber-800 text-white shadow-sm dark:bg-amber-600 dark:text-slate-950"
+            : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+        }`}
+      >
+        {page}
+      </button>
+    )
+  );
 
   if (isLoading) {
     return (
@@ -226,28 +257,40 @@ export const ProductListPage: React.FC = () => {
           {/* Bottom row: Category Pills & Price range */}
           <div className="flex flex-col gap-3.5">
             {/* Categories */}
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
-              <span className="text-[13.5px] font-semibold text-slate-650 min-w-[130px] flex items-center gap-1.5">
+            <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+              <label htmlFor="product-category" className="flex min-w-[130px] items-center gap-1.5 text-[13.5px] font-semibold text-slate-650 dark:text-slate-200">
                 <SlidersHorizontal size={13} className="text-amber-850" /> Danh mục:
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {categories.map((cat) => {
+              </label>
+              {categories.length > 6 ? (
+                <select
+                  id="product-category"
+                  value={selectedCategory}
+                  onChange={(e) => { setSelectedCategory(e.target.value); setCurrentPage(1); }}
+                  className="min-h-9 w-full min-w-0 max-w-md rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  {categories.map((cat, index) => <option key={cat.id} value={cat.id}>{cat.id === "all" ? cat.name : categoryLabel(cat.name, index)}</option>)}
+                </select>
+              ) : (
+              <div className="flex min-w-0 flex-wrap gap-1.5">
+                {categories.map((cat, index) => {
                   const isActive = selectedCategory === cat.id;
                   return (
                     <button
                       key={cat.id}
+                      type="button"
                       onClick={() => { setSelectedCategory(cat.id); setCurrentPage(1); }}
-                      className={`px-3 py-1.5 rounded-lg text-[13px] font-medium transition-all ${
+                      className={`min-h-9 max-w-full rounded-lg px-3 py-1.5 text-[13px] font-medium break-words transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700 ${
                         isActive
-                          ? "bg-amber-800 text-white shadow-sm hover:bg-amber-900"
-                          : "bg-slate-50 text-slate-650 hover:bg-slate-100 border border-slate-100"
+                          ? "bg-amber-800 text-white shadow-sm hover:bg-amber-900 dark:bg-amber-600 dark:text-slate-950"
+                          : "border border-slate-200 bg-slate-50 text-slate-650 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
                       }`}
                     >
-                      {cat.name}
+                      {cat.id === "all" ? cat.name : categoryLabel(cat.name, index)}
                     </button>
                   );
                 })}
               </div>
+              )}
             </div>
 
             {/* Price Ranges */}
@@ -297,49 +340,36 @@ export const ProductListPage: React.FC = () => {
 
             {/* Storefront Pagination Controls */}
             {totalPages > 1 && (
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-6 border-t border-slate-200/60">
-                <div className="text-[14px] text-slate-500">
+              <div className="flex min-w-0 flex-col gap-4 border-t border-slate-200/60 pt-6 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between dark:border-slate-700">
+                <div className="min-w-0 text-[14px] text-slate-500 dark:text-slate-400">
                   Hiển thị từ <span className="font-semibold text-slate-700">{startIndex + 1}</span> đến{" "}
                   <span className="font-semibold text-slate-700">{endIndex}</span> trong số{" "}
                   <span className="font-semibold text-slate-700">{totalItems}</span> sản phẩm
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <nav aria-label="Phân trang sản phẩm" className="flex max-w-full min-w-0 items-center justify-center gap-1 self-center sm:ml-auto sm:self-auto">
                   <button
+                    type="button"
+                    aria-label="Trang trước"
                     onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
                     disabled={currentPage === 1}
-                    className="p-2.5 rounded-xl border border-slate-250 bg-white text-slate-650 hover:bg-slate-50 disabled:opacity-40 disabled:hover:bg-white transition-colors"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700 disabled:opacity-40 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
                   >
                     <ChevronLeft size={16} />
                   </button>
 
-                  <div className="flex gap-1">
-                    {getPageNumbers().map((page) => {
-                      const isCurrent = page === currentPage;
-                      return (
-                        <button
-                          key={page}
-                          onClick={() => setCurrentPage(page)}
-                          className={`min-w-10 h-10 px-3 rounded-xl text-[14.5px] font-bold transition-all ${
-                            isCurrent
-                              ? "bg-amber-800 text-white shadow-md shadow-amber-850/10"
-                              : "border border-slate-250 bg-white text-slate-650 hover:bg-slate-50"
-                          }`}
-                        >
-                          {page}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <div className="flex min-w-0 items-center gap-1">{renderPageNumbers(1)}</div>
 
                   <button
+                    type="button"
+                    aria-label="Trang sau"
                     onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
                     disabled={currentPage === totalPages}
-                    className="p-2.5 rounded-xl border border-slate-250 bg-white text-slate-650 hover:bg-slate-50 disabled:opacity-40 disabled:hover:bg-white transition-colors"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700 disabled:opacity-40 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
                   >
                     <ChevronRight size={16} />
                   </button>
-                </div>
+                </nav>
               </div>
             )}
           </div>
