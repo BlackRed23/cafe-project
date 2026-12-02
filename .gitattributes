@@ -4,3 +4,5 @@ apps/*/tests/** text=auto eol=lf
 apps/*/inline-tests/** text=auto eol=lf
 testing/ci/** text=auto eol=lf
 testing/manifests/*.json text=auto eol=lf
+# Preserve original historical evidence bytes
+apps/agent/fixtures/exp-strict-acceptance-gate/historical/** -text
