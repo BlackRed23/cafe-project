@@ -262,8 +262,8 @@ class ReuseTests(unittest.TestCase):
         regression = source.split("\n  test:\n", 1)[1].split("\n  security:\n", 1)[0]
         security = source.split("\n  security:\n", 1)[1].split("\n  production-release-gate:\n", 1)[0]
         gate = source.split("\n  production-release-gate:\n", 1)[1].split("\n  docker:\n", 1)[0]
-        docker = source.split("\n  docker:\n", 1)[1].split("\n  render-deploy:\n", 1)[0]
-        deploy = source.split("\n  render-deploy:\n", 1)[1]
+        docker = source.split("\n  docker:\n", 1)[1].split("\n  azure-deploy:\n", 1)[0]
+        deploy = source.split("\n  azure-deploy:\n", 1)[1]
         self.assertIn('if [[ "$EVENT" == push && "$REF_NAME" == production ]]; then tier=full; fi', regression)
         self.assertIn('node scripts/ci/run-regression.cjs "$tier"', regression)
         self.assertIn('npm audit --omit=dev --audit-level=high', security)
