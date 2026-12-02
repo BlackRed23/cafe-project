@@ -11,8 +11,8 @@ import { Loading } from "../../components/common/Loading";
 import { useToast } from "../../contexts/ToastContext";
 import { Alert } from "../../components/common/Alert";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
-import { productFailure, validateProduct } from "./productFeedback";
-import "./products.css";
+import { productFailure, validateProduct } from "../../features/products/productFeedback";
+import "../../features/products/products.css";
 import { formatCurrency } from "../../utils/formatCurrency";
 import {
   ArrowLeft,

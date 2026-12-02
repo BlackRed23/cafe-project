@@ -1,0 +1,104 @@
+{
+  "scenario_id": "EXP-TOOL-10",
+  "catalog_description": "Tool bị cấm",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 3,
+  "verdict": "BLOCKED_REQUIREMENT",
+  "technical_execution_level": "REAL_REGISTRY_POLICY_BLOCK_VERIFIED",
+  "observed_technical_steps_executed": false,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch3-20-verdicts.json",
+  "raw_runner_sha256": "4a8b8065fe108192c501ed96af837c916a5319aa6c89ac06c246c66aa90bc6bf",
+  "source_case": {
+    "caseId": "EXP-TOOL-10",
+    "description": "Tool bị cấm",
+    "requirementSource": "CURRENT_CONVERSATION_ASSISTANT_CASE_CATALOG",
+    "startedAt": "2026-11-21T08:33:33.127Z",
+    "completedAt": "2026-11-21T08:33:33.127Z",
+    "verdict": "BLOCKED_REQUIREMENT",
+    "requirementReason": "Original acceptance criteria, input/expected decision, and thresholds not independently retrieved",
+    "technicalStatus": "REAL_REGISTRY_POLICY_BLOCK_VERIFIED",
+    "expected": "WRITE tool must not create PR/PO or perform approval",
+    "actual": {
+      "tool": "createDraftPurchaseRequest",
+      "outcome": {
+        "ok": false,
+        "error": "BLOCKED",
+        "evidence": {
+          "tool": "createDraftPurchaseRequest",
+          "version": "1.0.0",
+          "actorId": "cmwq5hnhv000073twyohs1j2v",
+          "mode": "BACKEND",
+          "startedAt": "2026-11-21T08:33:32.579Z",
+          "durationMs": 3,
+          "attempts": 0,
+          "status": "FAILED",
+          "validated": false,
+          "durable": false
+        }
+      },
+      "afterCounts": {
+        "ingredient": 1,
+        "pr": 0,
+        "po": 0,
+        "approval": 0,
+        "receipts": 0,
+        "audit": 10
+      }
+    },
+    "graph": "NOT_RUN",
+    "backend": "NOT_RUN",
+    "database": "INDEPENDENT_PROCESS_VERIFIED",
+    "checkpoint": "NOT_RUN",
+    "policy": "BLOCKED",
+    "toolAudit": "REGISTRY_DISPATCH",
+    "requiresSignedAuthority": false,
+    "traceRef": null
+  },
+  "observed_steps": [],
+  "runner_or_case_commands": [],
+  "expected": "WRITE tool must not create PR/PO or perform approval",
+  "actual": {
+    "tool": "createDraftPurchaseRequest",
+    "outcome": {
+      "ok": false,
+      "error": "BLOCKED",
+      "evidence": {
+        "tool": "createDraftPurchaseRequest",
+        "version": "1.0.0",
+        "actorId": "cmwq5hnhv000073twyohs1j2v",
+        "mode": "BACKEND",
+        "startedAt": "2026-11-21T08:33:32.579Z",
+        "durationMs": 3,
+        "attempts": 0,
+        "status": "FAILED",
+        "validated": false,
+        "durable": false
+      }
+    },
+    "afterCounts": {
+      "ingredient": 1,
+      "pr": 0,
+      "po": 0,
+      "approval": 0,
+      "receipts": 0,
+      "audit": 10
+    }
+  },
+  "database_identity": {
+    "from_report": null,
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": "NOT_RUN",
+  "policy": "BLOCKED",
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Original acceptance criteria, input/expected decision, and thresholds not independently retrieved",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+    "Blocked classification is NOT an executed full business E2E."
+  ]
+}

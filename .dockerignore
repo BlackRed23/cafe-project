@@ -21,6 +21,10 @@ reports
 **/logs
 **/playwright-videos
 **/tests
+**/fixtures
+**/inline-tests
+/testing
+**/Dockerfile
 **/test-results
 **/playwright-report
 **/screenshots

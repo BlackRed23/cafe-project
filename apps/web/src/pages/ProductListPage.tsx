@@ -4,7 +4,7 @@ import { useNavigate, useLocation } from "react-router-dom";
 import { productsApi } from "../api/products.api";
 import type { Product } from "../types/product.types";
 import { useCart } from "../contexts/CartContext";
-import { ProductCard } from "../components/product/ProductCard";
+import { ProductCard } from "../features/storefront/ProductCard";
 import { Loading } from "../components/common/Loading";
 import { useAuth } from "../contexts/AuthContext";
 import { EmptyState } from "../components/common/EmptyState";

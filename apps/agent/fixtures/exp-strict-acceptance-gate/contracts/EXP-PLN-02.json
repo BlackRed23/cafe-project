@@ -1,0 +1,49 @@
+{
+  "scenario_id": "EXP-PLN-02",
+  "contract_version": "strict-v01",
+  "source_gate": "SOURCE_NOT_RECOVERED",
+  "original_requirements": {
+    "original_scenario_id": "SOURCE_NOT_RECOVERED",
+    "original_exact_wording": "SOURCE_NOT_RECOVERED",
+    "original_document_title": "SOURCE_NOT_RECOVERED",
+    "original_source_revision": "SOURCE_NOT_RECOVERED",
+    "original_source_location": "SOURCE_NOT_RECOVERED",
+    "business_objective": "SOURCE_NOT_RECOVERED",
+    "trigger": "SOURCE_NOT_RECOVERED",
+    "preconditions": "SOURCE_NOT_RECOVERED",
+    "controlled_input_fixture": "SOURCE_NOT_RECOVERED",
+    "actor_and_authorization": "SOURCE_NOT_RECOVERED",
+    "required_graph_phases": "SOURCE_NOT_RECOVERED",
+    "required_registry_tools": "SOURCE_NOT_RECOVERED",
+    "required_backend_contracts": "SOURCE_NOT_RECOVERED",
+    "business_rules": "SOURCE_NOT_RECOVERED",
+    "expected_observation": "SOURCE_NOT_RECOVERED",
+    "expected_decision": "SOURCE_NOT_RECOVERED",
+    "expected_permitted_writes_or_hold": "SOURCE_NOT_RECOVERED",
+    "expected_checkpoint_audit": "SOURCE_NOT_RECOVERED",
+    "expected_postgresql_before_after": "SOURCE_NOT_RECOVERED",
+    "negative_assertions": "SOURCE_NOT_RECOVERED",
+    "exact_acceptance_conditions": "SOURCE_NOT_RECOVERED"
+  },
+  "discovery_only": {
+    "preliminary_label": "Nhiệm vụ thiếu dữ liệu",
+    "source": "run-20261121-full/canonical-122-scenarios.json",
+    "provenance": "CURRENT_CONVERSATION_ASSISTANT_CASE_CATALOG; NOT ORIGINAL AUTHORITY",
+    "preliminary_catalog_id": "EXP-PLN-02"
+  },
+  "derived_test_design_not_business_requirement": {
+    "status": "TEST_ASSUMPTION_NOT_ACCEPTANCE",
+    "historical_technical_coverage": "HTTP_JWT_GRAPH_POSTGRES_CHECKPOINT",
+    "proposed_followup": "Recover original approved contract then execute exact required events on isolated PostgreSQL."
+  },
+  "historical_verdict_preserved": "PARTIAL",
+  "historical_case_evidence_file": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\raw\\cases\\EXP-PLN-02.json",
+  "historical_case_evidence_sha256": "f205176b1c77e8debc496b8b6034da4e7ee66c9b02cdfcb1a1c157af43e56dbc",
+  "historical_case_runner": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch2-results.json",
+  "historical_observed_step_count": 28,
+  "historical_technical_substeps": true,
+  "strict_original_acceptance": "NOT_CERTIFIED",
+  "strict_technical_run": "NOT_RUN",
+  "strict_logs": [],
+  "created_at": "2026-11-21T09:15:07.133695+00:00"
+}

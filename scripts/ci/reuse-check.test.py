@@ -199,12 +199,14 @@ class ReuseTests(unittest.TestCase):
         # Isolated fixture, never change the project checkout or its Git config.
         files = ("apps/api/src/service.ts", "packages/types/index.ts", "package-lock.json",
                  ".github/workflows/ci.yml", "scripts/ci/run-regression.cjs",
-                 "scripts/ci/regression-release.json", "apps/api/Dockerfile",
+                 "testing/manifests/regression.json", "apps/api/Dockerfile",
                  "packages/eslint-config/base.js")
         with tempfile.TemporaryDirectory() as directory:
             def git(*args):
                 return subprocess.check_output(["git", "-C", directory, *args], text=True,
-                                               stderr=subprocess.DEVNULL).strip()
+                                               stderr=subprocess.DEVNULL,
+                                               env={key: value for key, value in os.environ.items()
+                                                    if not key.startswith("GIT_CONFIG_")}).strip()
             git("init", "-q")
             for name in files:
                 path = Path(directory, name)

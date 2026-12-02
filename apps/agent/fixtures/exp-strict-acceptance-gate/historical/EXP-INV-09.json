@@ -1,0 +1,262 @@
+{
+  "scenario_id": "EXP-INV-09",
+  "catalog_description": "Có biến động tồn trong quá trình phân tích",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 1,
+  "verdict": "PARTIAL",
+  "technical_execution_level": "GRAPH_AND_BACKEND_WITH_REPORTED_LIMITS",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-inv-for\\raw\\exp-inv-worker3-6b0811db-90e8-4b1b-a8e2-57a7c4a0fcc0.json",
+  "raw_runner_sha256": "e07202af1389cef4d46c67d2231773227eb18c0ddc49266c9cf4800260b452ee",
+  "source_case": {
+    "id": "EXP-INV-09",
+    "title": "Có biến động tồn trong quá trình phân tích",
+    "verdict": "PARTIAL",
+    "durationMs": 9405,
+    "graph": {
+      "graphId": "b4184aa7f8d964d41c5f8f2bd7e429ecd02506e7e68bb10524343d50c3518483",
+      "status": "SUCCEEDED",
+      "reason": null,
+      "classes": [
+        "NO_SHORTAGE",
+        "SPARSE_HISTORY_FALLBACK",
+        "TREND_UNCERTAIN",
+        "SUPPLIER_LEAD_TIME_UNVERIFIED",
+        "DEMAND_RATE_UNCERTAIN",
+        "DEMAND_LOW_CONFIDENCE",
+        "FEFO_EXPIRY_ORDER_OBSERVED"
+      ],
+      "registeredBackendReads": 2,
+      "checkpointVerified": true,
+      "traceTail": [
+        {
+          "node": "observation_validation",
+          "status": "OBSERVATIONS_ACCEPTED"
+        },
+        {
+          "node": "human_approval",
+          "status": "READ_ONLY_EXECUTION"
+        },
+        {
+          "node": "backend_execution",
+          "status": "SUCCEEDED"
+        },
+        {
+          "node": "evaluation",
+          "status": "OUTCOME_VERIFIED"
+        },
+        {
+          "node": "audit",
+          "status": "CHECKPOINTED"
+        }
+      ]
+    },
+    "postgresBefore": {
+      "quantity": "20.000",
+      "reserved": "0.000",
+      "threshold": "10.000",
+      "version": 1,
+      "cursor": "1",
+      "batchSum": "20.000",
+      "usable": "20.000",
+      "lotCount": 1,
+      "expiredLots": 0,
+      "heldLots": 0,
+      "reservationRows": 0
+    },
+    "postgresAfter": {
+      "quantity": "23.000",
+      "reserved": "0.000",
+      "threshold": "10.000",
+      "version": 2,
+      "cursor": "2",
+      "batchSum": "23.000",
+      "usable": "23.000",
+      "lotCount": 2,
+      "expiredLots": 0,
+      "heldLots": 0,
+      "reservationRows": 0
+    },
+    "note": "Real import changed rowVersion; Graph rejects stale RESUME; no true simultaneous mid-analysis interleaving."
+  },
+  "observed_steps": [
+    {
+      "time": "2026-11-21T07:04:24.059Z",
+      "scenarioId": "EXP-INV-09",
+      "action": "POST /api/ingredients",
+      "expected": {
+        "http": 201,
+        "minThreshold": 10
+      },
+      "actual": {
+        "http": 201,
+        "ingredientId": "cmwq2bk4m006o73vgrr3o4gpp"
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:24.164Z",
+      "scenarioId": "EXP-INV-09",
+      "action": "POST /api/ingredients/:id/import lot 0",
+      "expected": {
+        "http": 200,
+        "qty": 20
+      },
+      "actual": {
+        "http": 200,
+        "qty": 20
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:32.595Z",
+      "scenarioId": "EXP-INV-09",
+      "action": "JWT POST /api/agent/scan-inventory",
+      "expected": {
+        "http": 200,
+        "graph": "durable-or-safe-hold"
+      },
+      "actual": {
+        "http": 200,
+        "status": "GRAPH_READONLY_VERIFIED",
+        "graph": "b4184aa7f8d964d41c5f8f2bd7e429ecd02506e7e68bb10524343d50c3518483",
+        "warning": "LangGraph READ_ONLY: purchasing WRITE/approval is not authorized by this analysis; no purchase created."
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:32.612Z",
+      "scenarioId": "EXP-INV-09",
+      "action": "Durable Graph checkpoint + independent AgentLog",
+      "expected": {
+        "match": true,
+        "noPurchaseOrApproval": true
+      },
+      "actual": {
+        "match": true,
+        "graphId": "b4184aa7f8d964d41c5f8f2bd7e429ecd02506e7e68bb10524343d50c3518483",
+        "status": "SUCCEEDED",
+        "logId": "7734e375-78a5-4a32-9e8e-20f9e5d51330",
+        "traceLength": 30,
+        "registeredBackendReads": 2
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:33.135Z",
+      "scenarioId": "EXP-INV-09",
+      "action": "Independent PostgreSQL readback",
+      "expected": {
+        "quantity": 23,
+        "batchSum": 23,
+        "usable": 23
+      },
+      "actual": {
+        "quantity": "23.000",
+        "reserved": "0.000",
+        "threshold": "10.000",
+        "version": 2,
+        "cursor": "2",
+        "batchSum": "23.000",
+        "usable": "23.000",
+        "lotCount": 2,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 0
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:33.363Z",
+      "scenarioId": "EXP-INV-09",
+      "action": "Resume pinned Graph after authorized inventory drift",
+      "expected": "STALE_CONTEXT",
+      "actual": "STALE_CONTEXT",
+      "verdict": "PASS"
+    }
+  ],
+  "runner_or_case_commands": [],
+  "expected": null,
+  "actual": null,
+  "database_identity": {
+    "from_report": {
+      "name": "exp_inv_worker3_20261121",
+      "oid": "62416",
+      "role": "cafedb"
+    },
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": {
+    "graphId": "b4184aa7f8d964d41c5f8f2bd7e429ecd02506e7e68bb10524343d50c3518483",
+    "status": "SUCCEEDED",
+    "reason": null,
+    "classes": [
+      "NO_SHORTAGE",
+      "SPARSE_HISTORY_FALLBACK",
+      "TREND_UNCERTAIN",
+      "SUPPLIER_LEAD_TIME_UNVERIFIED",
+      "DEMAND_RATE_UNCERTAIN",
+      "DEMAND_LOW_CONFIDENCE",
+      "FEFO_EXPIRY_ORDER_OBSERVED"
+    ],
+    "registeredBackendReads": 2,
+    "checkpointVerified": true,
+    "traceTail": [
+      {
+        "node": "observation_validation",
+        "status": "OBSERVATIONS_ACCEPTED"
+      },
+      {
+        "node": "human_approval",
+        "status": "READ_ONLY_EXECUTION"
+      },
+      {
+        "node": "backend_execution",
+        "status": "SUCCEEDED"
+      },
+      {
+        "node": "evaluation",
+        "status": "OUTCOME_VERIFIED"
+      },
+      {
+        "node": "audit",
+        "status": "CHECKPOINTED"
+      }
+    ]
+  },
+  "policy": null,
+  "database_before": {
+    "quantity": "20.000",
+    "reserved": "0.000",
+    "threshold": "10.000",
+    "version": 1,
+    "cursor": "1",
+    "batchSum": "20.000",
+    "usable": "20.000",
+    "lotCount": 1,
+    "expiredLots": 0,
+    "heldLots": 0,
+    "reservationRows": 0
+  },
+  "database_after": {
+    "quantity": "23.000",
+    "reserved": "0.000",
+    "threshold": "10.000",
+    "version": 2,
+    "cursor": "2",
+    "batchSum": "23.000",
+    "usable": "23.000",
+    "lotCount": 2,
+    "expiredLots": 0,
+    "heldLots": 0,
+    "reservationRows": 0
+  },
+  "blocker": "Real import changed rowVersion; Graph rejects stale RESUME; no true simultaneous mid-analysis interleaving.",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE"
+  ]
+}

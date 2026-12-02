@@ -1,0 +1,317 @@
+{
+  "scenario_id": "EXP-FOR-08",
+  "catalog_description": "Sản phẩm mới chưa có lịch sử",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 1,
+  "verdict": "E2E_PASS",
+  "technical_execution_level": "BACKEND_DEMAND_ONLY",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": true,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-inv-for\\EXP-FOR-REAL-E2E-expfor-8f3fc521-883c-468c-96f0-f802804ec47e.json",
+  "raw_runner_sha256": "703382706d5a4e17135e5b84ac7db1da36205febdd8c249cd84e30bbb8ce2e71",
+  "source_case": {
+    "id": "EXP-FOR-08",
+    "description": "Sản phẩm mới chưa có lịch sử",
+    "verdict": "PASS",
+    "steps": [
+      {
+        "at": "2026-11-21T07:05:28.952Z",
+        "action": "REAL_BACKEND_INGREDIENT_CREATED",
+        "data": {
+          "ingredientId": "cmwq2cy90001j736wlrv2oy0d"
+        }
+      },
+      {
+        "at": "2026-11-21T07:05:29.031Z",
+        "action": "REAL_BACKEND_IMPORT",
+        "data": {
+          "openingStock": 10000
+        }
+      },
+      {
+        "at": "2026-11-21T07:05:29.036Z",
+        "action": "REAL_CONSUME_MOVEMENTS_COMMITTED",
+        "data": {
+          "count": 0,
+          "totalBase": 0,
+          "fixtureDateControl": "APPEND_ONLY_CREATED_AT_IN_TEST_DB"
+        }
+      },
+      {
+        "at": "2026-11-21T07:05:29.188Z",
+        "action": "REAL_JWT_FORECAST_READ",
+        "data": {
+          "asOf": "2026-11-21T07:05:29.108Z",
+          "model": "DETERMINISTIC_LEDGER_BASELINE",
+          "evidenceWindowDays": 30,
+          "observedMovements": 0,
+          "observedConsumptionDays": 0,
+          "dailyRate": 0,
+          "recentSevenDays": 0,
+          "previousSevenDays": 0,
+          "confidence": "LOW",
+          "anomalousDailySpikes": 0,
+          "trend": "UNKNOWN",
+          "codes": [
+            "SPARSE_HISTORY_FALLBACK",
+            "TREND_UNCERTAIN",
+            "SUPPLIER_LEAD_TIME_UNVERIFIED",
+            "DEMAND_RATE_UNCERTAIN"
+          ],
+          "stockoutEstimateDays": null,
+          "availableBase": 10000,
+          "writesPerformed": false,
+          "purchasingDecision": "HOLD_FOR_AUTHORIZED_REVIEW",
+          "responseFields": [
+            "asOf",
+            "availableBase",
+            "baseUnit",
+            "codes",
+            "demand",
+            "inboundOutstandingBase",
+            "incoming",
+            "ingredientId",
+            "leadTimeEstimateDays",
+            "minThresholdBase",
+            "movementCursor",
+            "nearExpiryBase",
+            "openPurchaseRequests",
+            "openPurchaseRequestsTruncated",
+            "pendingPurchaseRequestItems",
+            "pendingStockCountItems",
+            "policyVersionApproved",
+            "potentialExpirySurplusBase",
+            "providerDeliveryVerified",
+            "purchasingDecision",
+            "reservedBase",
+            "rowVersion",
+            "stockoutEstimateDays",
+            "supplyTiming",
+            "writesPerformed"
+          ]
+        }
+      },
+      {
+        "at": "2026-11-21T07:05:31.065Z",
+        "action": "FRESH_PROCESS_PG_READBACK_AND_ORACLE",
+        "data": {
+          "oid": "16384",
+          "observed": {
+            "observedMovements": 0,
+            "activeDays": 0,
+            "rawRecentSevenDays": 0,
+            "rawPreviousSevenDays": 0,
+            "medianPositiveDay": 0,
+            "dailyOutlierCap": null,
+            "expectedAnomalousDailySpikes": 0,
+            "recentSevenDays": 0,
+            "previousSevenDays": 0,
+            "dailyRate": 0
+          },
+          "verdict": "PASS"
+        }
+      }
+    ],
+    "events": [],
+    "openingStock": 10000,
+    "risk": {
+      "asOf": "2026-11-21T07:05:29.108Z",
+      "model": "DETERMINISTIC_LEDGER_BASELINE",
+      "evidenceWindowDays": 30,
+      "observedMovements": 0,
+      "observedConsumptionDays": 0,
+      "dailyRate": 0,
+      "recentSevenDays": 0,
+      "previousSevenDays": 0,
+      "confidence": "LOW",
+      "anomalousDailySpikes": 0,
+      "trend": "UNKNOWN",
+      "codes": [
+        "SPARSE_HISTORY_FALLBACK",
+        "TREND_UNCERTAIN",
+        "SUPPLIER_LEAD_TIME_UNVERIFIED",
+        "DEMAND_RATE_UNCERTAIN"
+      ],
+      "stockoutEstimateDays": null,
+      "availableBase": 10000,
+      "writesPerformed": false,
+      "purchasingDecision": "HOLD_FOR_AUTHORIZED_REVIEW",
+      "responseFields": [
+        "asOf",
+        "availableBase",
+        "baseUnit",
+        "codes",
+        "demand",
+        "inboundOutstandingBase",
+        "incoming",
+        "ingredientId",
+        "leadTimeEstimateDays",
+        "minThresholdBase",
+        "movementCursor",
+        "nearExpiryBase",
+        "openPurchaseRequests",
+        "openPurchaseRequestsTruncated",
+        "pendingPurchaseRequestItems",
+        "pendingStockCountItems",
+        "policyVersionApproved",
+        "potentialExpirySurplusBase",
+        "providerDeliveryVerified",
+        "purchasingDecision",
+        "reservedBase",
+        "rowVersion",
+        "stockoutEstimateDays",
+        "supplyTiming",
+        "writesPerformed"
+      ]
+    },
+    "sku": "EXPFOR-08-804EC47E",
+    "ingredientId": "cmwq2cy90001j736wlrv2oy0d",
+    "forecastAt": "2026-11-21T07:05:29.108Z",
+    "readback": {
+      "actualMovements": 0,
+      "movementIds": [],
+      "committedRows": [],
+      "independentOracle": {
+        "observedMovements": 0,
+        "activeDays": 0,
+        "rawRecentSevenDays": 0,
+        "rawPreviousSevenDays": 0,
+        "medianPositiveDay": 0,
+        "dailyOutlierCap": null,
+        "expectedAnomalousDailySpikes": 0,
+        "recentSevenDays": 0,
+        "previousSevenDays": 0,
+        "dailyRate": 0
+      },
+      "physical": 10000,
+      "batchTotal": 10000
+    }
+  },
+  "observed_steps": [
+    {
+      "at": "2026-11-21T07:05:28.952Z",
+      "action": "REAL_BACKEND_INGREDIENT_CREATED",
+      "data": {
+        "ingredientId": "cmwq2cy90001j736wlrv2oy0d"
+      }
+    },
+    {
+      "at": "2026-11-21T07:05:29.031Z",
+      "action": "REAL_BACKEND_IMPORT",
+      "data": {
+        "openingStock": 10000
+      }
+    },
+    {
+      "at": "2026-11-21T07:05:29.036Z",
+      "action": "REAL_CONSUME_MOVEMENTS_COMMITTED",
+      "data": {
+        "count": 0,
+        "totalBase": 0,
+        "fixtureDateControl": "APPEND_ONLY_CREATED_AT_IN_TEST_DB"
+      }
+    },
+    {
+      "at": "2026-11-21T07:05:29.188Z",
+      "action": "REAL_JWT_FORECAST_READ",
+      "data": {
+        "asOf": "2026-11-21T07:05:29.108Z",
+        "model": "DETERMINISTIC_LEDGER_BASELINE",
+        "evidenceWindowDays": 30,
+        "observedMovements": 0,
+        "observedConsumptionDays": 0,
+        "dailyRate": 0,
+        "recentSevenDays": 0,
+        "previousSevenDays": 0,
+        "confidence": "LOW",
+        "anomalousDailySpikes": 0,
+        "trend": "UNKNOWN",
+        "codes": [
+          "SPARSE_HISTORY_FALLBACK",
+          "TREND_UNCERTAIN",
+          "SUPPLIER_LEAD_TIME_UNVERIFIED",
+          "DEMAND_RATE_UNCERTAIN"
+        ],
+        "stockoutEstimateDays": null,
+        "availableBase": 10000,
+        "writesPerformed": false,
+        "purchasingDecision": "HOLD_FOR_AUTHORIZED_REVIEW",
+        "responseFields": [
+          "asOf",
+          "availableBase",
+          "baseUnit",
+          "codes",
+          "demand",
+          "inboundOutstandingBase",
+          "incoming",
+          "ingredientId",
+          "leadTimeEstimateDays",
+          "minThresholdBase",
+          "movementCursor",
+          "nearExpiryBase",
+          "openPurchaseRequests",
+          "openPurchaseRequestsTruncated",
+          "pendingPurchaseRequestItems",
+          "pendingStockCountItems",
+          "policyVersionApproved",
+          "potentialExpirySurplusBase",
+          "providerDeliveryVerified",
+          "purchasingDecision",
+          "reservedBase",
+          "rowVersion",
+          "stockoutEstimateDays",
+          "supplyTiming",
+          "writesPerformed"
+        ]
+      }
+    },
+    {
+      "at": "2026-11-21T07:05:31.065Z",
+      "action": "FRESH_PROCESS_PG_READBACK_AND_ORACLE",
+      "data": {
+        "oid": "16384",
+        "observed": {
+          "observedMovements": 0,
+          "activeDays": 0,
+          "rawRecentSevenDays": 0,
+          "rawPreviousSevenDays": 0,
+          "medianPositiveDay": 0,
+          "dailyOutlierCap": null,
+          "expectedAnomalousDailySpikes": 0,
+          "recentSevenDays": 0,
+          "previousSevenDays": 0,
+          "dailyRate": 0
+        },
+        "verdict": "PASS"
+      }
+    }
+  ],
+  "runner_or_case_commands": [],
+  "expected": null,
+  "actual": null,
+  "database_identity": {
+    "from_report": {
+      "name": "expfor_56efa3fea895",
+      "container": "expfor-pg-06f2482e5c53",
+      "oid": "16384",
+      "source": "SCHEMA_ONLY_FROM_SHARED_CAFEDB",
+      "sharedCafedbWrites": false,
+      "owner": "expfor",
+      "dockerContainerId": "9fb40b6bd760019dacd787caeb70a0647e44d767005f1294e009d45112ac549e",
+      "nameOidGuardVerifiedBeforeAnyWrite": true,
+      "tables": 56
+    },
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": null,
+  "policy": null,
+  "database_before": null,
+  "database_after": null,
+  "blocker": null,
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE"
+  ]
+}

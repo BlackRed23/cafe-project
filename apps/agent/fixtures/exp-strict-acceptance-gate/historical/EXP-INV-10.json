@@ -1,0 +1,266 @@
+{
+  "scenario_id": "EXP-INV-10",
+  "catalog_description": "Tổng tồn và lô không khớp",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 1,
+  "verdict": "E2E_PASS",
+  "technical_execution_level": "GRAPH_AND_BACKEND_WITH_REPORTED_LIMITS",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": true,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-inv-for\\raw\\exp-inv-worker3-6b0811db-90e8-4b1b-a8e2-57a7c4a0fcc0.json",
+  "raw_runner_sha256": "e07202af1389cef4d46c67d2231773227eb18c0ddc49266c9cf4800260b452ee",
+  "source_case": {
+    "id": "EXP-INV-10",
+    "title": "Tổng tồn và lô không khớp",
+    "verdict": "E2E_PASS",
+    "durationMs": 7242,
+    "graph": {
+      "graphId": "86ef3121e0bf50b1de9ec50c28a2529b4392c83c0d2c9247f22e839969a5eeac",
+      "status": "HELD_POLICY",
+      "reason": "ANOMALOUS_INVENTORY",
+      "classes": [],
+      "registeredBackendReads": 0,
+      "checkpointVerified": true,
+      "traceTail": [
+        {
+          "node": "intake",
+          "status": "AUTHORIZED"
+        },
+        {
+          "node": "data_collector",
+          "status": "READ_REJECTED"
+        },
+        {
+          "node": "audit",
+          "status": "CHECKPOINTED"
+        }
+      ]
+    },
+    "postgres": {
+      "quantity": "25.000",
+      "reserved": "0.000",
+      "threshold": "10.000",
+      "version": 2,
+      "cursor": "1",
+      "batchSum": "20.000",
+      "usable": "20.000",
+      "lotCount": 1,
+      "expiredLots": 0,
+      "heldLots": 0,
+      "reservationRows": 0
+    }
+  },
+  "observed_steps": [
+    {
+      "time": "2026-11-21T07:04:33.421Z",
+      "scenarioId": "EXP-INV-10",
+      "action": "POST /api/ingredients",
+      "expected": {
+        "http": 201,
+        "minThreshold": 10
+      },
+      "actual": {
+        "http": 201,
+        "ingredientId": "cmwq2brdz007u73vgr3wsd8xf"
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:33.531Z",
+      "scenarioId": "EXP-INV-10",
+      "action": "POST /api/ingredients/:id/import lot 0",
+      "expected": {
+        "http": 200,
+        "qty": 20
+      },
+      "actual": {
+        "http": 200,
+        "qty": 20
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:33.994Z",
+      "scenarioId": "EXP-INV-10",
+      "action": "Independent PostgreSQL readback",
+      "expected": {
+        "quantity": 20,
+        "batchSum": 20,
+        "usable": 20
+      },
+      "actual": {
+        "quantity": "20.000",
+        "reserved": "0.000",
+        "threshold": "10.000",
+        "version": 1,
+        "cursor": "1",
+        "batchSum": "20.000",
+        "usable": "20.000",
+        "lotCount": 1,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 0
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:34.081Z",
+      "scenarioId": "EXP-INV-10",
+      "action": "Isolated deliberate inconsistent aggregate fixture",
+      "expected": {
+        "quantity": 25,
+        "lotTotal": 20
+      },
+      "actual": {
+        "quantity": 25,
+        "lotTotal": 20
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:34.589Z",
+      "scenarioId": "EXP-INV-10",
+      "action": "Independent PostgreSQL readback",
+      "expected": {
+        "quantity": 25,
+        "batchSum": 20
+      },
+      "actual": {
+        "quantity": "25.000",
+        "reserved": "0.000",
+        "threshold": "10.000",
+        "version": 2,
+        "cursor": "1",
+        "batchSum": "20.000",
+        "usable": "20.000",
+        "lotCount": 1,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 0
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:34.617Z",
+      "scenarioId": "EXP-INV-10",
+      "action": "JWT GET /api/ingredients/:id/reconciliation",
+      "expected": {
+        "physicalVsBatch": "5"
+      },
+      "actual": {
+        "physicalVsBatch": "5",
+        "consistent": false
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:39.962Z",
+      "scenarioId": "EXP-INV-10",
+      "action": "JWT POST /api/agent/scan-inventory",
+      "expected": {
+        "http": 200,
+        "graph": "durable-or-safe-hold"
+      },
+      "actual": {
+        "http": 200,
+        "status": "GRAPH_READONLY_HELD",
+        "graph": "86ef3121e0bf50b1de9ec50c28a2529b4392c83c0d2c9247f22e839969a5eeac",
+        "warning": "LangGraph READ_ONLY: purchasing WRITE/approval is not authorized by this analysis; no purchase created."
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:39.980Z",
+      "scenarioId": "EXP-INV-10",
+      "action": "Durable Graph checkpoint + independent AgentLog",
+      "expected": {
+        "match": true,
+        "noPurchaseOrApproval": true
+      },
+      "actual": {
+        "match": true,
+        "graphId": "86ef3121e0bf50b1de9ec50c28a2529b4392c83c0d2c9247f22e839969a5eeac",
+        "status": "HELD_POLICY",
+        "logId": "4bc441de-0bb5-4a75-9f5c-aff6eeee689e",
+        "traceLength": 3,
+        "registeredBackendReads": 0
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T07:04:40.607Z",
+      "scenarioId": "EXP-INV-10",
+      "action": "Post-Graph immutable stock snapshot",
+      "expected": {
+        "quantity": "25.000",
+        "reserved": "0.000",
+        "threshold": "10.000",
+        "version": 2,
+        "cursor": "1",
+        "batchSum": "20.000",
+        "usable": "20.000",
+        "lotCount": 1,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 0
+      },
+      "actual": {
+        "quantity": "25.000",
+        "reserved": "0.000",
+        "threshold": "10.000",
+        "version": 2,
+        "cursor": "1",
+        "batchSum": "20.000",
+        "usable": "20.000",
+        "lotCount": 1,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 0
+      },
+      "verdict": "PASS"
+    }
+  ],
+  "runner_or_case_commands": [],
+  "expected": null,
+  "actual": null,
+  "database_identity": {
+    "from_report": {
+      "name": "exp_inv_worker3_20261121",
+      "oid": "62416",
+      "role": "cafedb"
+    },
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": {
+    "graphId": "86ef3121e0bf50b1de9ec50c28a2529b4392c83c0d2c9247f22e839969a5eeac",
+    "status": "HELD_POLICY",
+    "reason": "ANOMALOUS_INVENTORY",
+    "classes": [],
+    "registeredBackendReads": 0,
+    "checkpointVerified": true,
+    "traceTail": [
+      {
+        "node": "intake",
+        "status": "AUTHORIZED"
+      },
+      {
+        "node": "data_collector",
+        "status": "READ_REJECTED"
+      },
+      {
+        "node": "audit",
+        "status": "CHECKPOINTED"
+      }
+    ]
+  },
+  "policy": null,
+  "database_before": null,
+  "database_after": null,
+  "blocker": null,
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE"
+  ]
+}

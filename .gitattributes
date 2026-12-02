@@ -1,0 +1,6 @@
+
+# Regression test line endings
+apps/*/tests/** text=auto eol=lf
+apps/*/inline-tests/** text=auto eol=lf
+testing/ci/** text=auto eol=lf
+testing/manifests/*.json text=auto eol=lf

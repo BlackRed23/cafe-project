@@ -1,0 +1,981 @@
+{
+  "scenario_id": "EXP-PLN-09",
+  "catalog_description": "Nhiều bước phụ thuộc lẫn nhau",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 2,
+  "verdict": "PARTIAL",
+  "technical_execution_level": "HTTP_JWT_GRAPH_POSTGRES_CHECKPOINT",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch2-results.json",
+  "raw_runner_sha256": "31ef2006e5549cebe2442b8674fb90b5df0c845d1cf957016149f2b49f704a98",
+  "source_case": {
+    "id": "EXP-PLN-09",
+    "description": "Nhiều bước phụ thuộc lẫn nhau",
+    "source": "CURRENT_CONVERSATION_ASSISTANT_CASE_CATALOG",
+    "startedAt": "2026-11-21T08:39:04.373Z",
+    "expected": "Plan dependencies and registered read tool order",
+    "status": "PARTIAL_E2E",
+    "evidence": [
+      "TEST_OWNED_PG_IDENTITY_VERIFIED",
+      "AUTHENTICATED_BACKEND_HTTP",
+      "INDEPENDENT_READBACK_PENDING",
+      "ZERO_PURCHASE_SIDE_EFFECTS"
+    ],
+    "actual": {
+      "id": "EXP-PLN-09",
+      "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+      "graphId": "a792657062c48f03d51bb055f4fd890135cd9707ee5a7e2ac03c060a87bba625",
+      "status": 200,
+      "sessionStatus": "GRAPH_READONLY_HELD",
+      "graphStatus": "HELD_POLICY",
+      "graphEvents": [
+        {
+          "node": "intake",
+          "status": "AUTHORIZED",
+          "tool": null,
+          "reasonCode": null
+        },
+        {
+          "node": "data_collector",
+          "status": "READ_VERIFIED",
+          "tool": null,
+          "reasonCode": null
+        },
+        {
+          "node": "perception_collection",
+          "status": "LOT_AWARE_READ_VERIFIED",
+          "tool": null,
+          "reasonCode": null
+        },
+        {
+          "node": "inventory_analysis",
+          "status": "ANALYSIS_VERIFIED",
+          "tool": null,
+          "reasonCode": null
+        },
+        {
+          "node": "backend_demand_risk",
+          "status": "BACKEND_READ_REVIEW_ONLY",
+          "tool": null,
+          "reasonCode": "SPARSE_HISTORY_FALLBACK"
+        },
+        {
+          "node": "backend_demand_risk",
+          "status": "BACKEND_READ_REVIEW_ONLY",
+          "tool": null,
+          "reasonCode": "TREND_UNCERTAIN"
+        },
+        {
+          "node": "backend_demand_risk",
+          "status": "BACKEND_READ_REVIEW_ONLY",
+          "tool": null,
+          "reasonCode": "SUPPLIER_LEAD_TIME_UNVERIFIED"
+        },
+        {
+          "node": "backend_demand_risk",
+          "status": "BACKEND_READ_REVIEW_ONLY",
+          "tool": null,
+          "reasonCode": "DEMAND_RATE_UNCERTAIN"
+        },
+        {
+          "node": "backend_demand_risk",
+          "status": "BACKEND_READ_REVIEW_ONLY",
+          "tool": null,
+          "reasonCode": "DEMAND_LOW_CONFIDENCE"
+        },
+        {
+          "node": "d4_planning",
+          "status": "CONTEXT_PLAN_VERIFIED",
+          "tool": null,
+          "reasonCode": null,
+          "selectedTools": [
+            "getIngredientAvailability",
+            "getIngredientBatches",
+            "findIngredientSuppliers",
+            "calculateReorderQuantity"
+          ]
+        },
+        {
+          "node": "d4_tool_selection",
+          "status": "DYNAMIC_SELECTED",
+          "tool": "getIngredientAvailability",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "tool": "getIngredientAvailability",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_tool_selection",
+          "status": "DYNAMIC_SELECTED",
+          "tool": "getIngredientBatches",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "tool": "getIngredientBatches",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_tool_selection",
+          "status": "DYNAMIC_SELECTED",
+          "tool": "findIngredientSuppliers",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "tool": "findIngredientSuppliers",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_tool_selection",
+          "status": "DYNAMIC_SELECTED",
+          "tool": "calculateReorderQuantity",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_registry_execution",
+          "status": "REGISTERED_READ_FAILED",
+          "tool": "calculateReorderQuantity",
+          "reasonCode": "NOT_FOUND"
+        },
+        {
+          "node": "d4_replanning",
+          "status": "REVISED_FOR_TOOL_FAILURE",
+          "tool": null,
+          "reasonCode": null,
+          "selectedTools": [
+            "getIngredientAvailability",
+            "getIngredientBatches",
+            "findIngredientSuppliers"
+          ]
+        },
+        {
+          "node": "d4_tool_selection",
+          "status": "DYNAMIC_SELECTED",
+          "tool": "getIngredientAvailability",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "tool": "getIngredientAvailability",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_tool_selection",
+          "status": "DYNAMIC_SELECTED",
+          "tool": "getIngredientBatches",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "tool": "getIngredientBatches",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_tool_selection",
+          "status": "DYNAMIC_SELECTED",
+          "tool": "findIngredientSuppliers",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "tool": "findIngredientSuppliers",
+          "reasonCode": null
+        },
+        {
+          "node": "d4_evaluation",
+          "status": "EVALUATED_READ_ONLY",
+          "tool": null,
+          "reasonCode": null
+        },
+        {
+          "node": "d4_recommendation",
+          "status": "HUMAN_REVIEW_REQUIRED_NO_WRITE",
+          "tool": null,
+          "reasonCode": "APPROVAL_REQUIRED"
+        },
+        {
+          "node": "audit",
+          "status": "CHECKPOINTED",
+          "tool": null,
+          "reasonCode": null
+        }
+      ],
+      "registryReadCount": 6,
+      "before": [
+        {
+          "quantity": "100",
+          "reserved": "0",
+          "minThreshold": "200",
+          "rowVersion": 1,
+          "movementCursor": "1"
+        }
+      ],
+      "after": [
+        {
+          "quantity": "100",
+          "reserved": "0",
+          "minThreshold": "200",
+          "rowVersion": 1,
+          "movementCursor": "1"
+        }
+      ],
+      "purchasingBefore": {
+        "pr": 0,
+        "po": 0,
+        "proposals": 0,
+        "receipts": 0
+      },
+      "purchasingAfter": {
+        "pr": 0,
+        "po": 0,
+        "proposals": 0,
+        "receipts": 0
+      }
+    },
+    "missingAcceptance": "Original concise label lacks numerical target, business policy, supplier terms and terminal acceptance; record actual graph and independent proof only.",
+    "runtime": "HTTP_JWT_GRAPH_POSTGRES_CHECKPOINT",
+    "expectedApproval": "NONE",
+    "caseSource": [
+      "apps/agent/src/workflows/agent-langgraph.ts",
+      "apps/agent/src/workflows/agent-live-backend-registry.ts",
+      "apps/api/src/modules/agent/agent.route.ts"
+    ],
+    "finishedAt": "2026-11-21T08:39:07.552Z",
+    "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+    "graphId": "a792657062c48f03d51bb055f4fd890135cd9707ee5a7e2ac03c060a87bba625",
+    "independentDbReadback": {
+      "id": "EXP-PLN-09",
+      "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+      "graphId": "a792657062c48f03d51bb055f4fd890135cd9707ee5a7e2ac03c060a87bba625",
+      "verified": true,
+      "reason": null,
+      "ingredient": {
+        "quantity": "100",
+        "reserved": "0",
+        "rowVersion": 1,
+        "movementCursor": "1"
+      },
+      "graphStatus": "HELD_POLICY",
+      "traceCount": 28,
+      "toolEvents": [
+        {
+          "node": "d4_registry_execution",
+          "edge": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "at": "2026-11-21T08:39:05.533Z",
+          "tool": "getIngredientAvailability",
+          "d4Step": {
+            "stepId": "d4-1",
+            "tool": "getIngredientAvailability",
+            "sanitizedInput": {
+              "ingredientId": "cmwq5o7ob000373to9hzf57xb"
+            },
+            "result": "VALIDATED",
+            "attempt": 1,
+            "evidence": {
+              "validated": true,
+              "status": "SUCCEEDED",
+              "mode": "BACKEND",
+              "version": "1.0.0",
+              "attempts": 1,
+              "durationMs": 11,
+              "durable": false
+            }
+          }
+        },
+        {
+          "node": "d4_registry_execution",
+          "edge": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "at": "2026-11-21T08:39:05.666Z",
+          "tool": "getIngredientBatches",
+          "d4Step": {
+            "stepId": "d4-2",
+            "tool": "getIngredientBatches",
+            "sanitizedInput": {
+              "ingredientId": "cmwq5o7ob000373to9hzf57xb"
+            },
+            "result": "VALIDATED",
+            "attempt": 1,
+            "evidence": {
+              "validated": true,
+              "status": "SUCCEEDED",
+              "mode": "BACKEND",
+              "version": "1.0.0",
+              "attempts": 1,
+              "durationMs": 11,
+              "durable": false
+            }
+          }
+        },
+        {
+          "node": "d4_registry_execution",
+          "edge": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "at": "2026-11-21T08:39:06.027Z",
+          "tool": "findIngredientSuppliers",
+          "d4Step": {
+            "stepId": "d4-3",
+            "tool": "findIngredientSuppliers",
+            "sanitizedInput": {
+              "ingredientId": "cmwq5o7ob000373to9hzf57xb"
+            },
+            "result": "VALIDATED",
+            "attempt": 1,
+            "evidence": {
+              "validated": true,
+              "status": "SUCCEEDED",
+              "mode": "BACKEND",
+              "version": "1.0.0",
+              "attempts": 1,
+              "durationMs": 17,
+              "durable": false
+            }
+          }
+        },
+        {
+          "node": "d4_registry_execution",
+          "edge": "d4_evaluation",
+          "status": "REGISTERED_READ_FAILED",
+          "at": "2026-11-21T08:39:06.180Z",
+          "tool": "calculateReorderQuantity",
+          "code": "NOT_FOUND",
+          "d4Step": {
+            "stepId": "d4-4",
+            "tool": "calculateReorderQuantity",
+            "sanitizedInput": {
+              "ingredientId": "cmwq5o7ob000373to9hzf57xb"
+            },
+            "result": "NOT_FOUND",
+            "attempt": 1,
+            "evidence": {
+              "validated": false,
+              "status": "FAILED",
+              "mode": "BACKEND",
+              "version": "1.0.0",
+              "attempts": 1,
+              "durationMs": 46,
+              "durable": false
+            }
+          }
+        },
+        {
+          "node": "d4_registry_execution",
+          "edge": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "at": "2026-11-21T08:39:06.546Z",
+          "tool": "getIngredientAvailability",
+          "d4Step": {
+            "stepId": "d4-1",
+            "tool": "getIngredientAvailability",
+            "sanitizedInput": {
+              "ingredientId": "cmwq5o7ob000373to9hzf57xb"
+            },
+            "result": "VALIDATED",
+            "attempt": 1,
+            "evidence": {
+              "validated": true,
+              "status": "SUCCEEDED",
+              "mode": "BACKEND",
+              "version": "1.0.0",
+              "attempts": 1,
+              "durationMs": 16,
+              "durable": false
+            }
+          }
+        },
+        {
+          "node": "d4_registry_execution",
+          "edge": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "at": "2026-11-21T08:39:06.685Z",
+          "tool": "getIngredientBatches",
+          "d4Step": {
+            "stepId": "d4-2",
+            "tool": "getIngredientBatches",
+            "sanitizedInput": {
+              "ingredientId": "cmwq5o7ob000373to9hzf57xb"
+            },
+            "result": "VALIDATED",
+            "attempt": 1,
+            "evidence": {
+              "validated": true,
+              "status": "SUCCEEDED",
+              "mode": "BACKEND",
+              "version": "1.0.0",
+              "attempts": 1,
+              "durationMs": 11,
+              "durable": false
+            }
+          }
+        },
+        {
+          "node": "d4_registry_execution",
+          "edge": "d4_registry_execution",
+          "status": "REGISTERED_READ_VERIFIED",
+          "at": "2026-11-21T08:39:06.856Z",
+          "tool": "findIngredientSuppliers",
+          "d4Step": {
+            "stepId": "d4-3",
+            "tool": "findIngredientSuppliers",
+            "sanitizedInput": {
+              "ingredientId": "cmwq5o7ob000373to9hzf57xb"
+            },
+            "result": "VALIDATED",
+            "attempt": 1,
+            "evidence": {
+              "validated": true,
+              "status": "SUCCEEDED",
+              "mode": "BACKEND",
+              "version": "1.0.0",
+              "attempts": 1,
+              "durationMs": 16,
+              "durable": false
+            }
+          }
+        }
+      ]
+    }
+  },
+  "observed_steps": [
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "intake",
+        "status": "AUTHORIZED",
+        "tool": null,
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "data_collector",
+        "status": "READ_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "perception_collection",
+        "status": "LOT_AWARE_READ_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "inventory_analysis",
+        "status": "ANALYSIS_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "SPARSE_HISTORY_FALLBACK"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "TREND_UNCERTAIN"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "SUPPLIER_LEAD_TIME_UNVERIFIED"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "DEMAND_RATE_UNCERTAIN"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "DEMAND_LOW_CONFIDENCE"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_planning",
+        "status": "CONTEXT_PLAN_VERIFIED",
+        "tool": null,
+        "reasonCode": null,
+        "selectedTools": [
+          "getIngredientAvailability",
+          "getIngredientBatches",
+          "findIngredientSuppliers",
+          "calculateReorderQuantity"
+        ]
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "getIngredientAvailability",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "getIngredientAvailability",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "getIngredientBatches",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "getIngredientBatches",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "findIngredientSuppliers",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "findIngredientSuppliers",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "calculateReorderQuantity",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_FAILED",
+        "tool": "calculateReorderQuantity",
+        "reasonCode": "NOT_FOUND"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_replanning",
+        "status": "REVISED_FOR_TOOL_FAILURE",
+        "tool": null,
+        "reasonCode": null,
+        "selectedTools": [
+          "getIngredientAvailability",
+          "getIngredientBatches",
+          "findIngredientSuppliers"
+        ]
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "getIngredientAvailability",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "getIngredientAvailability",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "getIngredientBatches",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "getIngredientBatches",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "findIngredientSuppliers",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "findIngredientSuppliers",
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_evaluation",
+        "status": "EVALUATED_READ_ONLY",
+        "tool": null,
+        "reasonCode": null
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "d4_recommendation",
+        "status": "HUMAN_REVIEW_REQUIRED_NO_WRITE",
+        "tool": null,
+        "reasonCode": "APPROVAL_REQUIRED"
+      }
+    },
+    {
+      "evidence_kind": "ACTUAL_GRAPH_NODE_EVENT_FROM_BATCH2_SOURCE",
+      "timestamp": "NOT_RECORDED_ON_NODE_EVENT",
+      "node_event": {
+        "node": "audit",
+        "status": "CHECKPOINTED",
+        "tool": null,
+        "reasonCode": null
+      }
+    }
+  ],
+  "runner_or_case_commands": [],
+  "expected": "Plan dependencies and registered read tool order",
+  "actual": {
+    "id": "EXP-PLN-09",
+    "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+    "graphId": "a792657062c48f03d51bb055f4fd890135cd9707ee5a7e2ac03c060a87bba625",
+    "status": 200,
+    "sessionStatus": "GRAPH_READONLY_HELD",
+    "graphStatus": "HELD_POLICY",
+    "graphEvents": [
+      {
+        "node": "intake",
+        "status": "AUTHORIZED",
+        "tool": null,
+        "reasonCode": null
+      },
+      {
+        "node": "data_collector",
+        "status": "READ_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      },
+      {
+        "node": "perception_collection",
+        "status": "LOT_AWARE_READ_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      },
+      {
+        "node": "inventory_analysis",
+        "status": "ANALYSIS_VERIFIED",
+        "tool": null,
+        "reasonCode": null
+      },
+      {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "SPARSE_HISTORY_FALLBACK"
+      },
+      {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "TREND_UNCERTAIN"
+      },
+      {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "SUPPLIER_LEAD_TIME_UNVERIFIED"
+      },
+      {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "DEMAND_RATE_UNCERTAIN"
+      },
+      {
+        "node": "backend_demand_risk",
+        "status": "BACKEND_READ_REVIEW_ONLY",
+        "tool": null,
+        "reasonCode": "DEMAND_LOW_CONFIDENCE"
+      },
+      {
+        "node": "d4_planning",
+        "status": "CONTEXT_PLAN_VERIFIED",
+        "tool": null,
+        "reasonCode": null,
+        "selectedTools": [
+          "getIngredientAvailability",
+          "getIngredientBatches",
+          "findIngredientSuppliers",
+          "calculateReorderQuantity"
+        ]
+      },
+      {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "getIngredientAvailability",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "getIngredientAvailability",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "getIngredientBatches",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "getIngredientBatches",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "findIngredientSuppliers",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "findIngredientSuppliers",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "calculateReorderQuantity",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_FAILED",
+        "tool": "calculateReorderQuantity",
+        "reasonCode": "NOT_FOUND"
+      },
+      {
+        "node": "d4_replanning",
+        "status": "REVISED_FOR_TOOL_FAILURE",
+        "tool": null,
+        "reasonCode": null,
+        "selectedTools": [
+          "getIngredientAvailability",
+          "getIngredientBatches",
+          "findIngredientSuppliers"
+        ]
+      },
+      {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "getIngredientAvailability",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "getIngredientAvailability",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "getIngredientBatches",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "getIngredientBatches",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_tool_selection",
+        "status": "DYNAMIC_SELECTED",
+        "tool": "findIngredientSuppliers",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_registry_execution",
+        "status": "REGISTERED_READ_VERIFIED",
+        "tool": "findIngredientSuppliers",
+        "reasonCode": null
+      },
+      {
+        "node": "d4_evaluation",
+        "status": "EVALUATED_READ_ONLY",
+        "tool": null,
+        "reasonCode": null
+      },
+      {
+        "node": "d4_recommendation",
+        "status": "HUMAN_REVIEW_REQUIRED_NO_WRITE",
+        "tool": null,
+        "reasonCode": "APPROVAL_REQUIRED"
+      },
+      {
+        "node": "audit",
+        "status": "CHECKPOINTED",
+        "tool": null,
+        "reasonCode": null
+      }
+    ],
+    "registryReadCount": 6,
+    "before": [
+      {
+        "quantity": "100",
+        "reserved": "0",
+        "minThreshold": "200",
+        "rowVersion": 1,
+        "movementCursor": "1"
+      }
+    ],
+    "after": [
+      {
+        "quantity": "100",
+        "reserved": "0",
+        "minThreshold": "200",
+        "rowVersion": 1,
+        "movementCursor": "1"
+      }
+    ],
+    "purchasingBefore": {
+      "pr": 0,
+      "po": 0,
+      "proposals": 0,
+      "receipts": 0
+    },
+    "purchasingAfter": {
+      "pr": 0,
+      "po": 0,
+      "proposals": 0,
+      "receipts": 0
+    }
+  },
+  "database_identity": {
+    "from_report": null,
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": null,
+  "policy": null,
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Original concise label lacks numerical target, business policy, supplier terms and terminal acceptance; record actual graph and independent proof only.",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE"
+  ],
+  "observed_steps_note": "Graph node events directly copied from runner proof; not asserted to be separately timestamped shell commands."
+}

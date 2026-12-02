@@ -5,10 +5,11 @@ const crypto = require('node:crypto');
 const {pathToFileURL} = require('node:url');
 const {spawnSync} = require('node:child_process');
 const source = path.resolve(__dirname,'../..');
-const root = path.resolve(process.env.CAFE_PROJECT_TEST_ROOT || path.join(source,'../../cafe-project-artifacts/testing'));
-const manifest = JSON.parse(fs.readFileSync(path.join(root,'manifests/regression.json'),'utf8'));
+const root = path.resolve(process.env.CAFE_TEST_SOURCE_ROOT || source);
+const testAssets = process.env.CAFE_TEST_SOURCE_ROOT ? root : path.join(root,'testing');
+const manifest = JSON.parse(fs.readFileSync(path.join(testAssets,'manifests/regression.json'),'utf8'));
 const tier = process.argv[2] || 'full';
-if (!['smoke','core','module','pr','full','security'].includes(tier)) throw Error('Unknown tier: '+tier);
+if (!['smoke','core','module','pr','full','security','mock'].includes(tier)) throw Error('Unknown tier: '+tier);
 const known = new Set(manifest.suites.flatMap(s=>s.modules));
 let modules = (process.env.REGRESSION_MODULES || '').split(',').filter(Boolean);
 if (modules.some(m=>!known.has(m))) throw Error('Unknown regression module');
@@ -29,7 +30,9 @@ if (tier === 'pr') {
   }
 }
 if (tier === 'module' && !modules.length) modules = [...known];
+const mockFiles = new Set(['mock-workflows.test.cjs','mock-http.test.cjs','mock-phase3.test.cjs','mock-agent-workflow.test.cjs']);
 const selected = manifest.suites.filter(s => tier==='full' ||
+  (tier==='mock' && (s.file.startsWith('apps/web/') || mockFiles.has(path.basename(s.file)))) ||
   (tier==='security' && s.modules.includes('auth')) ||
   ((tier==='module'||tier==='pr') && s.modules.some(m=>modules.includes(m))) ||
   s.tiers.includes(tier==='pr'?'core':tier) && tier!=='module');
@@ -45,7 +48,7 @@ if (process.argv.includes('--list')) {
   process.exit(0);
 }
 const started=Date.now();
-const reportDir=path.join(root,'reports','tier-runs');
+const reportDir=path.resolve(process.env.CAFE_TEST_REPORT_DIR || path.join(source,'../../cafe-project-artifacts/testing/reports/tier-runs'));
 fs.mkdirSync(reportDir,{recursive:true});
 const evidence=path.join(reportDir,`${tier}-${process.pid}.jsonl`);
 // Restart suites launch multiple TS-heavy processes inside their existing deadlines.
@@ -58,7 +61,7 @@ let exitCode=0;
 for(const [i,batch] of batches.entries()) {
   const part=evidence+'.'+i;
   const run=spawnSync(process.execPath,['--test','--test-reporter=tap','--test-reporter-destination=stdout',
-    '--test-reporter='+pathToFileURL(path.join(root,'ci/case-reporter.cjs')).href,'--test-reporter-destination='+part,
+    '--test-reporter='+pathToFileURL(path.join(testAssets,'ci/case-reporter.cjs')).href,'--test-reporter-destination='+part,
     '--test-concurrency=4','--test-timeout=180000',...batch.map(s=>path.join(root,s.file))],{
     cwd:source,stdio:'inherit',windowsHide:true,
     env:{...process.env,CAFE_PROJECT_ROOT:source,NODE_ENV:'test',DATABASE_URL:'postgresql://ci_no_write:ci_no_write@127.0.0.1:1/ci_unreachable',AGENT_GRAPH_READONLY:'YES'},

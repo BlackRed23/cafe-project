@@ -4,7 +4,7 @@ import { ArrowRight } from "lucide-react";
 import { productsApi } from "../api/products.api";
 import { useCart } from "../contexts/CartContext";
 import type { Product } from "../types/product.types";
-import { ProductCard } from "../components/product/ProductCard";
+import { ProductCard } from "../features/storefront/ProductCard";
 import { Loading } from "../components/common/Loading";
 import { useToast } from "../contexts/ToastContext";
 import { useAuth } from "../contexts/AuthContext";

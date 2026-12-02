@@ -7,14 +7,14 @@ import { formatDate } from "../../utils/formatDate";
 import { getPaymentMethodLabel } from "../../utils/payment";
 import { Alert } from "../../components/common/Alert";
 import { Loading } from "../../components/common/Loading";
-import { SalesCreateOrder } from "./SalesCreateOrder";
+import { SalesCreateOrder } from "../../features/sales/SalesCreateOrder";
 import {
   displayStatus,
   lifecycle,
   salesError,
   salesLabels,
-} from "./salesFeedback";
-import "./sales.css";
+} from "../../features/sales/salesFeedback";
+import "../../features/sales/sales.css";
 
 export const AdminOrdersPage = () =>
   <SalesOrders />;

@@ -1,4 +1,4 @@
-import { submitPurchaseProposal } from '../services/purchase-proposal.client';
+import { submitPurchaseProposal } from '../integrations/backend/purchase-proposal-client';
 import { createHash } from 'node:crypto';
 import { requireAgentUser } from '../internal-auth';
 import { prisma, PurchaseRequestStatus, OrderStatus, InventoryTransactionType, Prisma } from '@cafe-project/database';

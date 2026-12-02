@@ -1,13 +1,13 @@
 import { requireAgentUser, requireInternalSecret } from '../internal-auth';
 import { prisma, InventoryTransactionType } from '@cafe-project/database';
 import { ACTIVE_PURCHASE_REQUEST_MESSAGE, agentRepository, type AgentInventoryRecord, type AgentIngredientRecord } from '../repositories/agent.repository';
-import { recommendationService } from './recommendation.service';
+import { recommendationService } from '../workflows/planning/recommendation-service';
 import { sanitizePublicAgentLog } from './security/agent-log-redaction';
 import { AgentHttpError } from '../errors/http-error';
 import { logger } from '../utils/logger';
 import { fixAgentLogDisplayOutput, fixVietnameseMojibakeText } from '../utils/textEncoding';
 import { calculateReorderPoint, DELAY_BUFFER_DAYS, SAFETY_BUFFER_DAYS } from '../utils/inventory.utils';
-import { replenishmentPlan } from '../workflows/replenishment';
+import { replenishmentPlan } from '../workflows/planning/replenishment';
 
 export type ScanInventoryScope = 'ALL' | 'PRODUCT' | 'INGREDIENT';
 
@@ -497,7 +497,7 @@ export const agentService = {
                 // Keep the optional graph bridge out of the default legacy import path.
                 // Mocked AgentService tests intentionally do not load Prisma.Decimal,
                 // and production scans must not require LangGraph unless opted in.
-                const { runLiveReadOnlyGraph, logLiveGraphHold } = await import('../workflows/agent-live-readonly');
+                const { runLiveReadOnlyGraph, logLiveGraphHold } = await import('../workflows/orchestration/read-only-graph');
                 let graph;
                 let graphLog;
                 try {

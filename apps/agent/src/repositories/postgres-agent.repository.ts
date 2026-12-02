@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Prisma, prisma, type PrismaClient } from '@cafe-project/database';
-import type { AgentRepository, AgentState, Execution } from '../workflows/workflow-contracts';
+import type { AgentRepository, AgentState, Execution } from '../workflows/orchestration/workflow-contracts';
 
 /** Versioned graph/execution checkpoint. AgentLog remains an independent audit trail.
  * The existing AgentExecution columns cannot losslessly encode graph states and revisions.

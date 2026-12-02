@@ -9,8 +9,8 @@ import type { StocktakeCount, StocktakeCreate, StocktakeData, CountReasonCategor
 import { countReasons } from '../../types/stocktake.types';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import { labels, mayApprove, stocktakeError, errorCode, uncertainError, countIsSaved } from './stocktakeFeedback';
-import './stocktakes.css';
+import { labels, mayApprove, stocktakeError, errorCode, uncertainError, countIsSaved } from '../../features/stocktake/stocktakeFeedback';
+import '../../features/stocktake/stocktakes.css';
 
 type Intent = { kind:'CREATE'; body:StocktakeCreate } |
   { kind:'COUNT'; sessionId:string; body:StocktakeCount } |

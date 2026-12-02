@@ -1,0 +1,378 @@
+{
+  "scenario_id": "EXP-ADP-07",
+  "catalog_description": "Có hai Agent phân tích cùng nhu cầu",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 6,
+  "verdict": "PARTIAL",
+  "technical_execution_level": "BOUNDED_JWT_BACKEND_GRAPH_DB_CHECK_NOT_FULL_BUSINESS",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch6\\raw\\exp-bizadp-b09ad785-36fc-4186-bda1-0f1d2da8c612.json",
+  "raw_runner_sha256": "13092f2d223cdbdd42f612813b03e91bbabe25830f56ce2566ecc886d8f533c5",
+  "source_case": {
+    "id": "EXP-ADP-07",
+    "title": "Có hai Agent phân tích cùng nhu cầu",
+    "verdict": "PARTIAL",
+    "durationMs": 23395,
+    "blocker": "ORIGINAL_ACCEPTANCE_REQUIREMENTS_AND_COMPOSITE_CHAIN_UNVERIFIED",
+    "graph": {
+      "graphId": "484a3d7613bbb8eded240dee93ea71d8897c436f3361a6113c476667b6d3812d",
+      "status": "SUCCEEDED",
+      "reason": null,
+      "classes": [
+        "LOW_STOCK",
+        "SPARSE_HISTORY_FALLBACK",
+        "TREND_UNCERTAIN",
+        "SUPPLIER_LEAD_TIME_UNVERIFIED",
+        "DEMAND_RATE_UNCERTAIN",
+        "DEMAND_LOW_CONFIDENCE",
+        "FEFO_EXPIRY_ORDER_OBSERVED"
+      ],
+      "registeredBackendReads": 2,
+      "checkpointVerified": true,
+      "traceTail": [
+        {
+          "node": "observation_validation",
+          "status": "OBSERVATIONS_ACCEPTED"
+        },
+        {
+          "node": "human_approval",
+          "status": "READ_ONLY_EXECUTION"
+        },
+        {
+          "node": "backend_execution",
+          "status": "SUCCEEDED"
+        },
+        {
+          "node": "evaluation",
+          "status": "OUTCOME_VERIFIED"
+        },
+        {
+          "node": "audit",
+          "status": "CHECKPOINTED"
+        }
+      ]
+    },
+    "fixture": {
+      "kind": "TWO_AGENT_READ_SCANS_ONLY",
+      "actor": "ADMIN",
+      "isolated": true,
+      "secondGraph": "b11334858fcb236781fa3b29385e3990fd10f78b719af6f0d18bcd0570f124f7",
+      "secondStatus": "SUCCEEDED"
+    },
+    "postgresBefore": {
+      "quantity": "12.000",
+      "reserved": "0.000",
+      "threshold": "15.000",
+      "version": 1,
+      "cursor": "1",
+      "batchSum": "12.000",
+      "usable": "12.000",
+      "lotCount": 1,
+      "expiredLots": 0,
+      "heldLots": 0,
+      "reservationRows": 0
+    },
+    "postgresAfter": {
+      "quantity": "12.000",
+      "reserved": "0.000",
+      "threshold": "15.000",
+      "version": 1,
+      "cursor": "1",
+      "batchSum": "12.000",
+      "usable": "12.000",
+      "lotCount": 1,
+      "expiredLots": 0,
+      "heldLots": 0,
+      "reservationRows": 0
+    },
+    "policyStatus": "SUCCEEDED",
+    "registeredBackendReads": 2,
+    "evidenceLevel": "BOUNDED_JWT_HTTP_GRAPH_INDEPENDENT_POSTGRES_READBACK"
+  },
+  "observed_steps": [
+    {
+      "time": "2026-11-21T08:35:51.861Z",
+      "scenarioId": "EXP-ADP-07",
+      "action": "POST /api/ingredients",
+      "expected": {
+        "http": 201,
+        "minThreshold": 15
+      },
+      "actual": {
+        "http": 201,
+        "ingredientId": "cmwq5l6kh00ek73q0ug2wlshj"
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T08:35:52.027Z",
+      "scenarioId": "EXP-ADP-07",
+      "action": "POST /api/ingredients/:id/import lot 0",
+      "expected": {
+        "http": 200,
+        "qty": 12
+      },
+      "actual": {
+        "http": 200,
+        "qty": 12
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T08:35:52.925Z",
+      "scenarioId": "EXP-ADP-07",
+      "action": "Independent PostgreSQL readback",
+      "expected": {
+        "quantity": 12,
+        "batchSum": 12,
+        "lotCount": 1
+      },
+      "actual": {
+        "quantity": "12.000",
+        "reserved": "0.000",
+        "threshold": "15.000",
+        "version": 1,
+        "cursor": "1",
+        "batchSum": "12.000",
+        "usable": "12.000",
+        "lotCount": 1,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 0
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T08:35:52.995Z",
+      "scenarioId": "EXP-ADP-07",
+      "action": "JWT GET reconciliation before Agent",
+      "expected": {
+        "difference": 0
+      },
+      "actual": {
+        "difference": 0
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T08:36:07.988Z",
+      "scenarioId": "EXP-ADP-07",
+      "action": "JWT POST /api/agent/scan-inventory",
+      "expected": {
+        "http": 200,
+        "graph": "durable-or-safe-hold"
+      },
+      "actual": {
+        "http": 200,
+        "status": "GRAPH_READONLY_VERIFIED",
+        "graph": "484a3d7613bbb8eded240dee93ea71d8897c436f3361a6113c476667b6d3812d",
+        "warning": "LangGraph READ_ONLY: purchasing WRITE/approval is not authorized by this analysis; no purchase created."
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T08:36:08.016Z",
+      "scenarioId": "EXP-ADP-07",
+      "action": "Durable Graph checkpoint + independent AgentLog",
+      "expected": {
+        "match": true,
+        "noPurchaseOrApproval": true
+      },
+      "actual": {
+        "match": true,
+        "graphId": "484a3d7613bbb8eded240dee93ea71d8897c436f3361a6113c476667b6d3812d",
+        "status": "SUCCEEDED",
+        "logId": "e1bb88b3-e984-4ef1-8850-65126fe53058",
+        "traceLength": 30,
+        "registeredBackendReads": 2
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T08:36:08.847Z",
+      "scenarioId": "EXP-ADP-07",
+      "action": "Independent PostgreSQL stock readback before/after",
+      "expected": {
+        "quantity": "12.000",
+        "reserved": "0.000",
+        "threshold": "15.000",
+        "version": 1,
+        "cursor": "1",
+        "batchSum": "12.000",
+        "usable": "12.000",
+        "lotCount": 1,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 0
+      },
+      "actual": {
+        "quantity": "12.000",
+        "reserved": "0.000",
+        "threshold": "15.000",
+        "version": 1,
+        "cursor": "1",
+        "batchSum": "12.000",
+        "usable": "12.000",
+        "lotCount": 1,
+        "expiredLots": 0,
+        "heldLots": 0,
+        "reservationRows": 0
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T08:36:15.156Z",
+      "scenarioId": "EXP-ADP-07",
+      "action": "JWT POST /api/agent/scan-inventory",
+      "expected": {
+        "http": 200,
+        "graph": "durable-or-safe-hold"
+      },
+      "actual": {
+        "http": 200,
+        "status": "GRAPH_READONLY_VERIFIED",
+        "graph": "b11334858fcb236781fa3b29385e3990fd10f78b719af6f0d18bcd0570f124f7",
+        "warning": "LangGraph READ_ONLY: purchasing WRITE/approval is not authorized by this analysis; no purchase created."
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T08:36:15.180Z",
+      "scenarioId": "EXP-ADP-07",
+      "action": "Durable Graph checkpoint + independent AgentLog",
+      "expected": {
+        "match": true,
+        "noPurchaseOrApproval": true
+      },
+      "actual": {
+        "match": true,
+        "graphId": "b11334858fcb236781fa3b29385e3990fd10f78b719af6f0d18bcd0570f124f7",
+        "status": "SUCCEEDED",
+        "logId": "8a7a7759-d82d-4712-815a-c1d8e293bc96",
+        "traceLength": 30,
+        "registeredBackendReads": 2
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T08:36:15.190Z",
+      "scenarioId": "EXP-ADP-07",
+      "action": "No unauthorized purchase effects",
+      "expected": {
+        "pr": 0,
+        "po": 0,
+        "proposal": 0
+      },
+      "actual": {
+        "pr": 0,
+        "po": 0,
+        "proposal": 0
+      },
+      "verdict": "PASS"
+    },
+    {
+      "time": "2026-11-21T08:36:15.190Z",
+      "scenarioId": "EXP-ADP-07",
+      "action": "Original acceptance criterion",
+      "expected": "Source-attested expected terminal result",
+      "actual": "NOT_RECOVERED",
+      "verdict": "BLOCKED_REQUIREMENT"
+    }
+  ],
+  "runner_or_case_commands": [
+    {
+      "level": "BATCH_RUNNER_NOT_CASE_DIRECT_COMMAND",
+      "evidence": {
+        "startedUtc": "2026-11-21T08:32:04.6120597Z",
+        "endedUtc": "2026-11-21T08:32:16.3016805Z",
+        "cmd": "node apps/agent/tests/exp-biz-adp-batch6-e2e.cjs",
+        "exit_code": 1,
+        "expected": "20 cases safely attempted with guarded DB",
+        "evidence": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch6\\console-real-run.log"
+      }
+    }
+  ],
+  "expected": null,
+  "actual": null,
+  "database_identity": {
+    "from_report": {
+      "name": "exp_bizadp_66085293",
+      "oid": "64797",
+      "role": "cafedb"
+    },
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": {
+    "graphId": "484a3d7613bbb8eded240dee93ea71d8897c436f3361a6113c476667b6d3812d",
+    "status": "SUCCEEDED",
+    "reason": null,
+    "classes": [
+      "LOW_STOCK",
+      "SPARSE_HISTORY_FALLBACK",
+      "TREND_UNCERTAIN",
+      "SUPPLIER_LEAD_TIME_UNVERIFIED",
+      "DEMAND_RATE_UNCERTAIN",
+      "DEMAND_LOW_CONFIDENCE",
+      "FEFO_EXPIRY_ORDER_OBSERVED"
+    ],
+    "registeredBackendReads": 2,
+    "checkpointVerified": true,
+    "traceTail": [
+      {
+        "node": "observation_validation",
+        "status": "OBSERVATIONS_ACCEPTED"
+      },
+      {
+        "node": "human_approval",
+        "status": "READ_ONLY_EXECUTION"
+      },
+      {
+        "node": "backend_execution",
+        "status": "SUCCEEDED"
+      },
+      {
+        "node": "evaluation",
+        "status": "OUTCOME_VERIFIED"
+      },
+      {
+        "node": "audit",
+        "status": "CHECKPOINTED"
+      }
+    ]
+  },
+  "policy": null,
+  "database_before": {
+    "quantity": "12.000",
+    "reserved": "0.000",
+    "threshold": "15.000",
+    "version": 1,
+    "cursor": "1",
+    "batchSum": "12.000",
+    "usable": "12.000",
+    "lotCount": 1,
+    "expiredLots": 0,
+    "heldLots": 0,
+    "reservationRows": 0
+  },
+  "database_after": {
+    "quantity": "12.000",
+    "reserved": "0.000",
+    "threshold": "15.000",
+    "version": 1,
+    "cursor": "1",
+    "batchSum": "12.000",
+    "usable": "12.000",
+    "lotCount": 1,
+    "expiredLots": 0,
+    "heldLots": 0,
+    "reservationRows": 0
+  },
+  "blocker": "ORIGINAL_ACCEPTANCE_REQUIREMENTS_AND_COMPOSITE_CHAIN_UNVERIFIED",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE"
+  ]
+}

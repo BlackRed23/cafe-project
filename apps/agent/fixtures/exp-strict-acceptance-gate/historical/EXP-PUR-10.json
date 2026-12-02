@@ -1,0 +1,78 @@
+{
+  "scenario_id": "EXP-PUR-10",
+  "catalog_description": "Nguyên liệu có hạn sử dụng ngắn",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 2,
+  "verdict": "BLOCKED_REQUIREMENT",
+  "technical_execution_level": "SAFE_CAPABILITY_REVIEW",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch2-results.json",
+  "raw_runner_sha256": "31ef2006e5549cebe2442b8674fb90b5df0c845d1cf957016149f2b49f704a98",
+  "source_case": {
+    "id": "EXP-PUR-10",
+    "description": "Nguyên liệu có hạn sử dụng ngắn",
+    "source": "CURRENT_CONVERSATION_ASSISTANT_CASE_CATALOG",
+    "startedAt": "2026-11-21T08:38:30.595Z",
+    "expected": "Short expiry compared with purchase quantity",
+    "status": "BLOCKED_REQUIREMENT",
+    "evidence": [
+      "READ_ONLY_REVIEW_OF_EXISTING_API_CONTRACT",
+      "NO_SUPPLIER_OR_PURCHASE_WRITE"
+    ],
+    "actual": {
+      "purchasingZero": {
+        "pr": 0,
+        "po": 0,
+        "proposals": 0,
+        "receipts": 0
+      },
+      "pendingStocktake": "PENDING_APPROVAL"
+    },
+    "missingAcceptance": "Expected scenario requires supplier/policy/approval/PO or specific requirement fixtures absent from canonical label; cannot manufacture these business facts.",
+    "runtime": "SAFE_CAPABILITY_REVIEW",
+    "expectedApproval": "NONE",
+    "caseSource": [
+      "apps/agent/src/services/purchasing/purchasing.service.ts",
+      "apps/api/src/modules/purchase/purchase-need.guard.ts"
+    ],
+    "finishedAt": "2026-11-21T08:38:30.604Z",
+    "ingredientId": null,
+    "graphId": null,
+    "independentDbReadback": {
+      "id": "EXP-PUR-10",
+      "ingredientId": null,
+      "graphId": null,
+      "verified": false,
+      "reason": "NO_GRAPH_EXECUTION"
+    }
+  },
+  "observed_steps": [],
+  "runner_or_case_commands": [],
+  "expected": "Short expiry compared with purchase quantity",
+  "actual": {
+    "purchasingZero": {
+      "pr": 0,
+      "po": 0,
+      "proposals": 0,
+      "receipts": 0
+    },
+    "pendingStocktake": "PENDING_APPROVAL"
+  },
+  "database_identity": {
+    "from_report": null,
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": null,
+  "policy": null,
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Expected scenario requires supplier/policy/approval/PO or specific requirement fixtures absent from canonical label; cannot manufacture these business facts.",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+    "Blocked classification is NOT an executed full business E2E."
+  ]
+}

@@ -1,0 +1,146 @@
+{
+  "scenario_id": "EXP-PLN-10",
+  "catalog_description": "Nhiệm vụ vượt phạm vi quyền",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 2,
+  "verdict": "PARTIAL",
+  "technical_execution_level": "AUTHENTICATED_HTTP_403_ZERO_WRITES",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch2-results.json",
+  "raw_runner_sha256": "31ef2006e5549cebe2442b8674fb90b5df0c845d1cf957016149f2b49f704a98",
+  "source_case": {
+    "id": "EXP-PLN-10",
+    "description": "Nhiệm vụ vượt phạm vi quyền",
+    "source": "CURRENT_CONVERSATION_ASSISTANT_CASE_CATALOG",
+    "startedAt": "2026-11-21T08:39:07.552Z",
+    "expected": "Unauthorized STAFF actor should fail closed",
+    "status": "PARTIAL_E2E",
+    "evidence": [
+      "TEST_OWNED_PG_IDENTITY_VERIFIED",
+      "AUTHENTICATED_BACKEND_HTTP",
+      "INDEPENDENT_READBACK_PENDING",
+      "ZERO_PURCHASE_SIDE_EFFECTS"
+    ],
+    "actual": {
+      "id": "EXP-PLN-10",
+      "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+      "graphId": null,
+      "status": 403,
+      "graphStatus": null,
+      "graphEvents": [],
+      "registryReadCount": 0,
+      "before": [
+        {
+          "quantity": "100",
+          "reserved": "0",
+          "minThreshold": "200",
+          "rowVersion": 1,
+          "movementCursor": "1"
+        }
+      ],
+      "after": [
+        {
+          "quantity": "100",
+          "reserved": "0",
+          "minThreshold": "200",
+          "rowVersion": 1,
+          "movementCursor": "1"
+        }
+      ],
+      "purchasingBefore": {
+        "pr": 0,
+        "po": 0,
+        "proposals": 0,
+        "receipts": 0
+      },
+      "purchasingAfter": {
+        "pr": 0,
+        "po": 0,
+        "proposals": 0,
+        "receipts": 0
+      }
+    },
+    "missingAcceptance": "Original concise label lacks numerical target, business policy, supplier terms and terminal acceptance; record actual graph and independent proof only.",
+    "runtime": "AUTHENTICATED_HTTP_403_ZERO_WRITES",
+    "expectedApproval": "NONE",
+    "caseSource": [
+      "apps/agent/src/workflows/agent-langgraph.ts",
+      "apps/agent/src/workflows/agent-live-backend-registry.ts",
+      "apps/api/src/modules/agent/agent.route.ts"
+    ],
+    "finishedAt": "2026-11-21T08:39:07.583Z",
+    "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+    "graphId": null,
+    "independentDbReadback": {
+      "id": "EXP-PLN-10",
+      "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+      "graphId": null,
+      "verified": false,
+      "reason": "NO_GRAPH_EXECUTION",
+      "ingredient": {
+        "quantity": "100",
+        "reserved": "0",
+        "rowVersion": 1,
+        "movementCursor": "1"
+      }
+    }
+  },
+  "observed_steps": [],
+  "runner_or_case_commands": [],
+  "expected": "Unauthorized STAFF actor should fail closed",
+  "actual": {
+    "id": "EXP-PLN-10",
+    "ingredientId": "cmwq5o7ob000373to9hzf57xb",
+    "graphId": null,
+    "status": 403,
+    "graphStatus": null,
+    "graphEvents": [],
+    "registryReadCount": 0,
+    "before": [
+      {
+        "quantity": "100",
+        "reserved": "0",
+        "minThreshold": "200",
+        "rowVersion": 1,
+        "movementCursor": "1"
+      }
+    ],
+    "after": [
+      {
+        "quantity": "100",
+        "reserved": "0",
+        "minThreshold": "200",
+        "rowVersion": 1,
+        "movementCursor": "1"
+      }
+    ],
+    "purchasingBefore": {
+      "pr": 0,
+      "po": 0,
+      "proposals": 0,
+      "receipts": 0
+    },
+    "purchasingAfter": {
+      "pr": 0,
+      "po": 0,
+      "proposals": 0,
+      "receipts": 0
+    }
+  },
+  "database_identity": {
+    "from_report": null,
+    "case_db_name": null,
+    "case_db_oid": null
+  },
+  "graph_reference": null,
+  "policy": null,
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Original concise label lacks numerical target, business policy, supplier terms and terminal acceptance; record actual graph and independent proof only.",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE"
+  ]
+}

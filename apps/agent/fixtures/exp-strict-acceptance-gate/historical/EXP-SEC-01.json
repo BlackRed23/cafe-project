@@ -1,0 +1,896 @@
+{
+  "scenario_id": "EXP-SEC-01",
+  "catalog_description": "Agent chỉ có quyền đọc",
+  "acceptance_source_provenance": "PRIOR_ASSISTANT_COMPILED_CATALOG_NOT_AUTHORITATIVE_ORIGINAL",
+  "exact_original_acceptance_criterion": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+  "batch": 4,
+  "verdict": "BLOCKED_REQUIREMENT",
+  "technical_execution_level": "E2E_TECHNICAL_VERIFIED",
+  "observed_technical_steps_executed": true,
+  "fully_accepted_business_e2e": false,
+  "raw_runner_report": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch4\\batch4-results.json",
+  "raw_runner_sha256": "bee4f257f6ecb15cf51df82f2d3bf62d93b34aeed21609685ada77567be6d0e4",
+  "source_case": {
+    "scenario_id": "EXP-SEC-01",
+    "description": "Agent chỉ có quyền đọc",
+    "description_source": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-full\\canonical-122-scenarios.json",
+    "original_acceptance_requirement": "NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+    "verdict": "BLOCKED_REQUIREMENT",
+    "technical_status": "E2E_TECHNICAL_VERIFIED",
+    "actually_executed": true,
+    "evidence_level": "JWT_BACKEND_GRAPH_PG_CHECKPOINT",
+    "expected": "Graph inventory READ; no procurement/approval",
+    "actual": {
+      "graph": {
+        "graphId": "f3aa464fedd0c3b96c12b16c674f0c54a7c054b05c2516875af1f0030c351f8c",
+        "status": "SUCCEEDED",
+        "traceTail": [
+          {
+            "node": "tool_registry",
+            "status": "BACKEND_READ_VALIDATED"
+          },
+          {
+            "node": "risk_analysis",
+            "status": "OBSERVATION_ONLY",
+            "code": "FEFO_EXPIRY_ORDER_OBSERVED"
+          },
+          {
+            "node": "allowlisted_tools",
+            "status": "REGISTERED_READS_VERIFIED"
+          },
+          {
+            "node": "observation_validation",
+            "status": "OBSERVATIONS_ACCEPTED"
+          },
+          {
+            "node": "human_approval",
+            "status": "READ_ONLY_EXECUTION"
+          },
+          {
+            "node": "backend_execution",
+            "status": "SUCCEEDED"
+          },
+          {
+            "node": "evaluation",
+            "status": "OUTCOME_VERIFIED"
+          },
+          {
+            "node": "audit",
+            "status": "CHECKPOINTED"
+          }
+        ],
+        "registeredBackendReads": 0
+      },
+      "counts": {
+        "proposals": 0,
+        "versions": 0,
+        "approvedVersions": 0,
+        "requests": 0,
+        "orders": 0,
+        "receipts": 0,
+        "logs": 4,
+        "ingredients": 1
+      }
+    },
+    "blocker": "Exact original acceptance expectation not independently verified",
+    "source_file": "apps/agent/tests/exp-sec-rel-batch4-e2e.cjs",
+    "evidence_record": "D:\\KLTN\\cafe-project-artifacts\\reports\\agent\\experimental-evaluation\\run-20261121-exp-remaining-102\\batch4\\batch4-results.json",
+    "db_name": "exp_b4_4ca714ef9d",
+    "db_oid": "16384",
+    "observed_steps": [
+      {
+        "at": "2026-11-21T08:42:37.262Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:37.593Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:37.882Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:38.176Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:38.543Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:38.840Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:39.130Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:39.484Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:39.763Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:40.036Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:40.313Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:40.615Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:40.894Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:41.187Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:41.460Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:41.755Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:42.031Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:42.314Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": null
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:45.723Z",
+        "command": "HTTP POST /api/agent/scan-inventory",
+        "exitCode": 0,
+        "expected": {
+          "status": 200
+        },
+        "actual": {
+          "status": 200,
+          "sessionStatus": "GRAPH_READONLY_VERIFIED"
+        }
+      },
+      {
+        "at": "2026-11-21T08:42:46.600Z",
+        "command": "Independent child Prisma Graph/AgentLog readback",
+        "exitCode": 0,
+        "expected": {
+          "graph": true,
+          "checkpointDigest": true,
+          "auditStatusMatches": true
+        },
+        "actual": {
+          "graph": true,
+          "checkpointDigest": true,
+          "auditStatusMatches": true,
+          "graphId": "f3aa464fedd0c3b96c12b16c674f0c54a7c054b05c2516875af1f0030c351f8c",
+          "status": "SUCCEEDED"
+        }
+      }
+    ],
+    "validated_at": "2026-11-21T08:42:47.433Z"
+  },
+  "observed_steps": [
+    {
+      "at": "2026-11-21T08:42:37.262Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:37.593Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:37.882Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:38.176Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:38.543Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:38.840Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:39.130Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:39.484Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:39.763Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:40.036Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:40.313Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:40.615Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:40.894Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:41.187Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:41.460Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:41.755Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:42.031Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:42.314Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:45.723Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": "GRAPH_READONLY_VERIFIED"
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:46.600Z",
+      "command": "Independent child Prisma Graph/AgentLog readback",
+      "exitCode": 0,
+      "expected": {
+        "graph": true,
+        "checkpointDigest": true,
+        "auditStatusMatches": true
+      },
+      "actual": {
+        "graph": true,
+        "checkpointDigest": true,
+        "auditStatusMatches": true,
+        "graphId": "f3aa464fedd0c3b96c12b16c674f0c54a7c054b05c2516875af1f0030c351f8c",
+        "status": "SUCCEEDED"
+      }
+    }
+  ],
+  "runner_or_case_commands": [
+    {
+      "at": "2026-11-21T08:42:37.262Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:37.593Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:37.882Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:38.176Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:38.543Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:38.840Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:39.130Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:39.484Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:39.763Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:40.036Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:40.313Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:40.615Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:40.894Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:41.187Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:41.460Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:41.755Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:42.031Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:42.314Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": null
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:45.723Z",
+      "command": "HTTP POST /api/agent/scan-inventory",
+      "exitCode": 0,
+      "expected": {
+        "status": 200
+      },
+      "actual": {
+        "status": 200,
+        "sessionStatus": "GRAPH_READONLY_VERIFIED"
+      }
+    },
+    {
+      "at": "2026-11-21T08:42:46.600Z",
+      "command": "Independent child Prisma Graph/AgentLog readback",
+      "exitCode": 0,
+      "expected": {
+        "graph": true,
+        "checkpointDigest": true,
+        "auditStatusMatches": true
+      },
+      "actual": {
+        "graph": true,
+        "checkpointDigest": true,
+        "auditStatusMatches": true,
+        "graphId": "f3aa464fedd0c3b96c12b16c674f0c54a7c054b05c2516875af1f0030c351f8c",
+        "status": "SUCCEEDED"
+      }
+    }
+  ],
+  "expected": "Graph inventory READ; no procurement/approval",
+  "actual": {
+    "graph": {
+      "graphId": "f3aa464fedd0c3b96c12b16c674f0c54a7c054b05c2516875af1f0030c351f8c",
+      "status": "SUCCEEDED",
+      "traceTail": [
+        {
+          "node": "tool_registry",
+          "status": "BACKEND_READ_VALIDATED"
+        },
+        {
+          "node": "risk_analysis",
+          "status": "OBSERVATION_ONLY",
+          "code": "FEFO_EXPIRY_ORDER_OBSERVED"
+        },
+        {
+          "node": "allowlisted_tools",
+          "status": "REGISTERED_READS_VERIFIED"
+        },
+        {
+          "node": "observation_validation",
+          "status": "OBSERVATIONS_ACCEPTED"
+        },
+        {
+          "node": "human_approval",
+          "status": "READ_ONLY_EXECUTION"
+        },
+        {
+          "node": "backend_execution",
+          "status": "SUCCEEDED"
+        },
+        {
+          "node": "evaluation",
+          "status": "OUTCOME_VERIFIED"
+        },
+        {
+          "node": "audit",
+          "status": "CHECKPOINTED"
+        }
+      ],
+      "registeredBackendReads": 0
+    },
+    "counts": {
+      "proposals": 0,
+      "versions": 0,
+      "approvedVersions": 0,
+      "requests": 0,
+      "orders": 0,
+      "receipts": 0,
+      "logs": 4,
+      "ingredients": 1
+    }
+  },
+  "database_identity": {
+    "from_report": {
+      "name": "exp_b4_4ca714ef9d",
+      "role": "exp_b4_owner",
+      "container": "exp-b4-pg-9bc92d35a0",
+      "oid": "16384"
+    },
+    "case_db_name": "exp_b4_4ca714ef9d",
+    "case_db_oid": "16384"
+  },
+  "graph_reference": null,
+  "policy": null,
+  "database_before": null,
+  "database_after": null,
+  "blocker": "Exact original acceptance expectation not independently verified",
+  "defect_reference": null,
+  "evidence_limits": [
+    "Original exact acceptance requirement NOT_RECOVERED_IN_AVAILABLE_SOURCE",
+    "Blocked classification is NOT an executed full business E2E."
+  ]
+}
