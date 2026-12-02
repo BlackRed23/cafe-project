@@ -26,6 +26,7 @@ export const CustomerLayout: React.FC = () => {
   const { user, isAuthenticated, logout } = useAuth();
   const { totalItems } = useCart();
   const location = useLocation();
+  const isAuthPage = location.pathname === "/login" || location.pathname === "/register";
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -117,7 +118,7 @@ export const CustomerLayout: React.FC = () => {
             {/* Logo */}
             <Link to="/" aria-label="Coffee INV — Trang chủ" className="storefront-logo flex items-center group">
               <div>
-                <img src={logoInventory} alt="" width="48" height="48" />
+                <img src={logoInventory} alt="" width="48" height="48" className={theme.preference === "dark" ? "brightness-100" : theme.preference === "system" ? "brightness-0 [@media(prefers-color-scheme:dark)]:brightness-100" : "brightness-0"} />
               </div>
               <span>
                 COFFEE <span>INV</span>
@@ -383,33 +384,37 @@ export const CustomerLayout: React.FC = () => {
       </header>
 
       {/* Main Content */}
-      <main id="storefront-main" tabIndex={-1} className="flex-1 w-full mx-auto">
+      <main id="storefront-main" tabIndex={-1} className={`flex-1 w-full mx-auto${isAuthPage ? " flex flex-col" : ""}`}>
         <Outlet />
       </main>
 
-      <footer id="contact" className="storefront-footer">
-        <div className="storefront-footer-content">
-          <div className="storefront-footer-story">
-            <p className="storefront-eyebrow">05 / Kết nối</p>
-            <h2>Hẹn nhau bên<br />một <em>tách cà phê.</em></h2>
-            <p>Một buổi sáng cho riêng mình, hay một lần ngồi lại cùng nhau.
-              Mang hương vị bạn thích vào những khoảnh khắc thường ngày.</p>
-            <Link to="/products" className="storefront-footer-cta">Chọn cà phê cho ngày mai <ArrowRight size={18} aria-hidden="true" /></Link>
+      {!isAuthPage && <footer id="contact" className="storefront-footer">
+        <div className="grid gap-10 pb-10 md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)] md:gap-8 md:pb-12">
+          <div className="min-w-0">
+            <p className="storefront-eyebrow">Kết nối</p>
+            <Link to="/" className="storefront-wordmark text-xl font-semibold tracking-tight">COFFEE <span>INV</span></Link>
+            <p className="mt-4 max-w-sm text-sm leading-7 text-[#d1c2b1]">Một buổi sáng cho riêng mình, hay một lần ngồi lại cùng nhau. Mang hương vị bạn thích vào những khoảnh khắc thường ngày.</p>
+            <Link to="/products" className="mt-5 inline-flex min-h-11 items-center gap-2 border-b border-[#ab9780] text-sm font-medium">Xem thực đơn <ArrowRight size={16} aria-hidden="true" /></Link>
           </div>
-          <nav aria-label="Điều hướng cuối trang">
-            <p className="storefront-eyebrow">Khám phá Coffee INV</p>
+          <nav aria-label="Điều hướng cuối trang" className="flex flex-col items-start">
+            <span className="mb-3 block text-xs font-semibold uppercase tracking-widest text-[#dfb68f]">Khám phá</span>
             {navItems.map(item => {
               if (item.protected && !isAuthenticated) return null;
               return <Link key={item.path} to={item.path} onClick={e => handleNavClick(item, e)}>{item.label}</Link>;
             })}
           </nav>
+          <div>
+            <p className="mb-4 text-xs font-semibold uppercase tracking-widest text-[#dfb68f]">Hỗ trợ chọn món</p>
+            <p className="max-w-xs text-sm leading-7 text-[#d1c2b1]">Xem thực đơn để chọn món còn bán và giá hiện tại. Bạn có thể xem chi tiết từng món trước khi đặt hàng.</p>
+            <Link to="/products" className="mt-4 inline-flex min-h-11 items-center text-sm font-medium underline underline-offset-4">Khám phá sản phẩm</Link>
+          </div>
         </div>
         <div className="storefront-footer-bottom">
           <Link to="/" className="storefront-wordmark">COFFEE <span>INV</span></Link>
-          <p>© {new Date().getFullYear()} Cafe INV. Đã đăng ký bản quyền.</p>
+          <p>© {new Date().getFullYear()} COFFEE INV.</p>
           <span>Cà phê & những khoảng dừng</span>
         </div>
-      </footer>
+      </footer>}
     </div>
   );
 };

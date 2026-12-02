@@ -672,11 +672,11 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
       )}
 
       {/* Daily Summary */}
-      <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-5 space-y-4">
+      <div className="min-w-0 space-y-5 rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4 shadow-sm sm:p-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <h2 className="text-lg font-bold text-slate-800">Tóm tắt quét tồn kho hôm nay</h2>
-            <p className="text-xs text-slate-500 mt-1">
+            <h2 className="text-lg font-bold text-[var(--admin-ink)]">Tóm tắt quét tồn kho hôm nay</h2>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--admin-muted)]">
               Số lần quét được gom theo phiên quét trong log. Nếu log chưa có scanId, hệ thống gom theo trigger và thời điểm gần nhau. Tóm tắt dựa trên dữ liệu log đã tải.
             </p>
           </div>
@@ -690,34 +690,34 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
             <Loading message="Đang tải dữ liệu tóm tắt..." />
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-            <div className="p-3 rounded-xl border border-indigo-100 bg-indigo-50/50 flex flex-col">
-              <span className="text-xs font-semibold text-indigo-600 uppercase">Số lần quét hôm nay</span>
-              <div className="text-2xl font-bold text-indigo-700 mt-1">{scanSummary.scanCount}</div>
+          <div className="grid min-w-0 grid-cols-1 gap-3 min-[375px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4">
+            <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4">
+              <span className="text-xs font-semibold leading-snug text-[var(--admin-muted)]">Số lần quét hôm nay</span>
+              <div className="text-2xl font-bold leading-tight tabular-nums text-[var(--admin-primary)]">{scanSummary.scanCount}</div>
             </div>
-            <div className="p-3 rounded-xl border border-emerald-100 bg-emerald-50/50 flex flex-col">
-              <span className="text-xs font-semibold text-emerald-600 uppercase">Đã tạo yêu cầu</span>
-              <div className="text-2xl font-bold text-emerald-700 mt-1">{scanSummary.createdCount}</div>
+            <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4">
+              <span className="text-xs font-semibold leading-snug text-[var(--admin-muted)]">Đã tạo yêu cầu</span>
+              <div className="text-2xl font-bold leading-tight tabular-nums text-[light-dark(#246345,#a7dfba)]">{scanSummary.createdCount}</div>
             </div>
-            <div className="p-3 rounded-xl border border-amber-100 bg-amber-50/50 flex flex-col">
-              <span className="text-xs font-semibold text-amber-600 uppercase">Đã có yêu cầu</span>
-              <div className="text-2xl font-bold text-amber-700 mt-1">{scanSummary.duplicateCount}</div>
+            <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4">
+              <span className="text-xs font-semibold leading-snug text-[var(--admin-muted)]">Đã có yêu cầu</span>
+              <div className="text-2xl font-bold leading-tight tabular-nums text-[light-dark(#80521b,#f1cf96)]">{scanSummary.duplicateCount}</div>
             </div>
-            <div className="p-3 rounded-xl border border-orange-100 bg-orange-50/50 flex flex-col">
-              <span className="text-xs font-semibold text-orange-600 uppercase">Thiếu nhà cung cấp</span>
-              <div className="text-2xl font-bold text-orange-700 mt-1">{scanSummary.noSupplierCount}</div>
+            <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4">
+              <span className="text-xs font-semibold leading-snug text-[var(--admin-muted)]">Thiếu nhà cung cấp</span>
+              <div className="text-2xl font-bold leading-tight tabular-nums text-[light-dark(#9a4c1f,#ffbd8a)]">{scanSummary.noSupplierCount}</div>
             </div>
-            <div className="p-3 rounded-xl border border-rose-100 bg-rose-50/50 flex flex-col">
-              <span className="text-xs font-semibold text-rose-600 uppercase">Lỗi Agent</span>
-              <div className="text-2xl font-bold text-rose-700 mt-1">{scanSummary.failedCount}</div>
+            <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4">
+              <span className="text-xs font-semibold leading-snug text-[var(--admin-muted)]">Lỗi Agent</span>
+              <div className="text-2xl font-bold leading-tight tabular-nums text-[light-dark(#a12536,#ffb4be)]">{scanSummary.failedCount}</div>
             </div>
-            <div className="p-3 rounded-xl border border-slate-100 bg-slate-50 flex flex-col">
-              <span className="text-xs font-semibold text-slate-500 uppercase">Log phát sinh</span>
-              <div className="text-2xl font-bold text-slate-700 mt-1">{scanSummary.totalLogs}</div>
+            <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4">
+              <span className="text-xs font-semibold leading-snug text-[var(--admin-muted)]">Log phát sinh</span>
+              <div className="text-2xl font-bold leading-tight tabular-nums text-[var(--admin-ink)]">{scanSummary.totalLogs}</div>
             </div>
-            <div className="p-3 rounded-xl border border-slate-100 bg-slate-50 flex flex-col lg:col-span-2">
-              <span className="text-xs font-semibold text-slate-500 uppercase">Lần quét gần nhất</span>
-              <div className="text-xl font-bold text-slate-700 mt-1 flex h-full items-center">
+            <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4 min-[375px]:col-span-2 sm:col-span-1 lg:col-span-2">
+              <span className="text-xs font-semibold leading-snug text-[var(--admin-muted)]">Lần quét gần nhất</span>
+              <div className="flex min-w-0 flex-1 items-center break-words text-lg font-bold leading-tight text-[var(--admin-ink)] sm:text-xl">
                 {scanSummary.lastScanTime}
               </div>
             </div>
@@ -851,7 +851,7 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
                 {filteredLogs.map((log) => {
                   const meta = STATUS_META[log.status] || STATUS_META.SUCCESS;
                   return (
-                    <tr key={log.id} className="hover:bg-slate-50/60">
+                    <tr key={log.id} className="transition-colors duration-150 hover:bg-[var(--admin-soft)] motion-reduce:transition-none">
                       <td className="px-4 py-3 text-slate-500 whitespace-nowrap">
                         {log.createdAt ? formatDate(log.createdAt) : "-"}
                       </td>
@@ -898,7 +898,7 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
                       <td className="px-4 py-3 text-right">
                         <button
                           onClick={() => setSelectedLog(log)}
-                          className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-all"
+                          className="rounded-lg p-1.5 text-[var(--admin-muted)] transition-colors hover:bg-[var(--admin-panel)] hover:text-[var(--admin-ink)] focus-visible:text-[var(--admin-ink)] motion-reduce:transition-none"
                           title="Xem chi tiết kỹ thuật"
                         >
                           <Eye size={16} />
@@ -940,12 +940,12 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
           size="lg"
         >
           <div className="space-y-5 text-sm">
-            <div className="bg-amber-50/60 border border-amber-200 p-4 rounded-xl space-y-2">
-              <h4 className="text-xs font-bold text-amber-950 uppercase tracking-wider flex items-center gap-1.5">
-                <Info size={14} className="text-amber-800" /> Thông tin xử lý
+            <div className="space-y-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)] p-4 text-[var(--admin-ink)]">
+              <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--admin-ink)]">
+                <Info size={14} className="text-[var(--admin-accent)]" /> Thông tin xử lý
               </h4>
               <p className="text-slate-800 font-semibold">{getAgentLogDisplayDescription(selectedLog)}</p>
-              <div className="grid sm:grid-cols-2 gap-2 text-xs text-slate-600">
+              <div className="grid gap-2 text-xs text-[var(--admin-muted)] sm:grid-cols-2">
                 <span>Trạng thái kỹ thuật: <b>{selectedLog.status}</b></span>
                 <span>Action kỹ thuật: <b>{selectedLog.action}</b></span>
                 <span>Kết quả kỹ thuật: <b>{selectedLog.result || "-"}</b></span>
@@ -957,14 +957,14 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
             {selectedLog.reasoning && (
               <div className="space-y-1.5">
                 <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Lý giải kỹ thuật</span>
-                <p className="p-4 bg-slate-50 border border-slate-100 rounded-xl text-slate-700 leading-relaxed">
+                <p className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4 leading-relaxed text-[var(--admin-ink)]">
                   {selectedLog.reasoning}
                 </p>
               </div>
             )}
 
             {selectedLog.errorMessage && (
-              <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl space-y-1">
+              <div className="space-y-1 rounded-xl border border-[light-dark(#e4a5ae,#a65361)] bg-[light-dark(#fff0f2,#482b31)] p-4 text-[light-dark(#852333,#ffd0d5)]">
                 <span className="text-xs font-bold uppercase tracking-wider">Lỗi xử lý:</span>
                 <p className="font-mono text-xs">{selectedLog.errorMessage}</p>
               </div>

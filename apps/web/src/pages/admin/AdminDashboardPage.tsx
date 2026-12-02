@@ -262,10 +262,11 @@ const LegacyAdminDashboardPage: React.FC = () => {
     },
   ];
 
-  const maxDailyValue = Math.max(
-    1,
-    ...dailyProfit.map((d) => Math.max(d.revenue, d.cogs, Math.abs(d.grossProfit)))
-  );
+  const chartPoints = dailyProfit.slice(-14);
+  const chartMin = Math.min(0, ...chartPoints.flatMap((d) => [d.revenue, d.cogs, d.grossProfit]));
+  const chartMax = Math.max(0, ...chartPoints.flatMap((d) => [d.revenue, d.cogs, d.grossProfit]));
+  const chartRange = chartMax - chartMin || 1;
+  const zeroPosition = (-chartMin / chartRange) * 100;
 
   const demoFlow = [
     { icon: ShoppingCart, label: "Khách đặt hàng", desc: "Customer đặt qua Store", color: "bg-blue-100 text-blue-700" },
@@ -388,69 +389,59 @@ const LegacyAdminDashboardPage: React.FC = () => {
       {!isStaff && (
         <div className="grid lg:grid-cols-2 gap-6 items-start">
           {/* Daily Revenue vs COGS & Gross Profit */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm">
-            <div className="flex items-center justify-between mb-4">
+          <div className="bg-[var(--admin-panel)] text-[var(--admin-ink)] rounded-2xl border border-[var(--admin-line)] p-4 sm:p-6 shadow-sm min-w-0">
+            <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
               <div>
                 <h3 className="font-bold text-slate-800 flex items-center gap-2">
-                  <BarChart3 size={16} className="text-amber-800" />
+                  <BarChart3 size={16} className="text-[var(--admin-accent)]" />
                   Doanh thu, Giá vốn (COGS) & Lợi nhuận gộp (14 ngày)
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Tổng hợp từ các đơn hàng hoàn tất
                 </p>
               </div>
-              <div className="flex items-center gap-3 text-[11px] font-semibold">
-                <span className="flex items-center gap-1 text-amber-800">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-700 inline-block" /> Doanh thu
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold">
+                <span className="flex items-center gap-1 text-[light-dark(#b45309,#fcd34d)]">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-current inline-block" /> Doanh thu
                 </span>
-                <span className="flex items-center gap-1 text-rose-700">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block" /> Giá vốn
+                <span className="flex items-center gap-1 text-[light-dark(#e11d48,#fda4af)]">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-current inline-block" /> Giá vốn
                 </span>
-                <span className="flex items-center gap-1 text-emerald-700">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 inline-block" /> Lãi gộp
+                <span className="flex items-center gap-1 text-[light-dark(#059669,#6ee7b7)]">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-current inline-block" /> Lãi gộp
                 </span>
               </div>
             </div>
 
-            {dailyProfit.length === 0 ? (
-              <div className="py-12 text-center text-slate-400 text-sm">
+            {chartPoints.length === 0 ? (
+              <div className="py-12 text-center text-[var(--admin-muted)] text-sm">
                 Chưa có dữ liệu doanh thu & giá vốn trong 14 ngày qua
               </div>
             ) : (
-              <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
-                {dailyProfit.slice(-7).map((pt) => {
-                  const revPct = Math.min(100, Math.round((pt.revenue / maxDailyValue) * 100));
-                  const cogsPct = Math.min(100, Math.round((pt.cogs / maxDailyValue) * 100));
-                  const profitPct = Math.min(
-                    100,
-                    Math.round((Math.max(0, pt.grossProfit) / maxDailyValue) * 100)
-                  );
-                  return (
-                    <div key={pt.date} className="p-3 rounded-xl bg-slate-50/70 border border-slate-100 text-xs">
-                      <div className="flex items-center justify-between font-semibold text-slate-700 mb-2">
-                        <span>{pt.date}</span>
-                        <div className="flex items-center gap-3">
-                          <span className="text-amber-800">DT: {formatCurrency(pt.revenue)}</span>
-                          <span className="text-rose-700">COGS: {formatCurrency(pt.cogs)}</span>
-                          <span className="text-emerald-700 font-bold">
-                            Lãi: {formatCurrency(pt.grossProfit)}
-                          </span>
+              <div className="space-y-1" role="img" aria-label="Biểu đồ doanh thu, giá vốn và lợi nhuận gộp theo 14 ngày; mỗi thanh dùng chung thang giá trị">
+                {chartPoints.map((pt) => (
+                  <div key={pt.date} className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-2 border-b border-[var(--admin-line)] py-0.5 text-xs last:border-0 sm:grid-cols-[6.5rem_minmax(0,1fr)]">
+                    <span className="font-medium text-[var(--admin-ink)] tabular-nums">{pt.date}</span>
+                    <div className="relative grid h-6 min-w-0 grid-rows-3 gap-0.5" title={`Doanh thu: ${formatCurrency(pt.revenue)} | Giá vốn: ${formatCurrency(pt.cogs)} | Lãi gộp: ${formatCurrency(pt.grossProfit)}`}>
+                      <span className="absolute inset-y-0 w-px bg-[var(--admin-muted)] opacity-60" style={{ left: `${zeroPosition}%` }} aria-hidden="true" />
+                      {([
+                        ["Doanh thu", pt.revenue, "bg-[light-dark(#b45309,#fcd34d)]"],
+                        ["Giá vốn", pt.cogs, "bg-[light-dark(#e11d48,#fda4af)]"],
+                        ["Lãi gộp", pt.grossProfit, "bg-[light-dark(#059669,#6ee7b7)]"],
+                      ] as const).map(([label, value, color]) => (
+                        <div key={label} className="relative min-w-0" title={`${pt.date} · ${label}: ${formatCurrency(value)}`} aria-label={`${pt.date} · ${label}: ${formatCurrency(value)}`}>
+                          {value !== 0 && (
+                            <span className={`absolute inset-y-0 rounded-sm ${color}`} style={{ left: `${((Math.min(value, 0) - chartMin) / chartRange) * 100}%`, width: `${(Math.abs(value) / chartRange) * 100}%` }} />
+                          )}
                         </div>
-                      </div>
-                      <div className="space-y-1">
-                        <div className="w-full bg-slate-200/70 h-1.5 rounded-full overflow-hidden">
-                          <div className="bg-amber-700 h-full rounded-full" style={{ width: `${revPct}%` }} />
-                        </div>
-                        <div className="w-full bg-slate-200/70 h-1.5 rounded-full overflow-hidden">
-                          <div className="bg-rose-500 h-full rounded-full" style={{ width: `${cogsPct}%` }} />
-                        </div>
-                        <div className="w-full bg-slate-200/70 h-1.5 rounded-full overflow-hidden">
-                          <div className="bg-emerald-600 h-full rounded-full" style={{ width: `${profitPct}%` }} />
-                        </div>
-                      </div>
+                      ))}
                     </div>
-                  );
-                })}
+                  </div>
+                ))}
+                <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-2 text-[10px] text-[var(--admin-muted)] sm:grid-cols-[6.5rem_minmax(0,1fr)]">
+                  <span />
+                  <div className="flex justify-between tabular-nums"><span>{formatCurrency(chartMin)}</span><span>{formatCurrency(chartMax)}</span></div>
+                </div>
               </div>
             )}
           </div>
