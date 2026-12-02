@@ -299,50 +299,113 @@ jobs:
           }
           printf 'Published image `%s@%s` for source commit `%s`.\n' "$IMAGE" "$DIGEST" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
-  render-deploy:
-    name: '06 / Render deploy + smoke + rollback'
+  # render-deploy:
+  #   name: '06 / Render deploy + smoke + rollback'
+  #   needs: [build, lint, test, security, docker, production-release-gate]
+  #   if: >-
+  #     github.event_name == 'push' &&
+  #     github.ref_name == 'production' &&
+  #     vars.CI_DEPLOY_BRANCH == 'production' &&
+  #     vars.CI_ENABLE_STAGING == 'true'
+  #   runs-on: ubuntu-latest
+  #   environment: production
+  #   concurrency:
+  #     group: cafe-render-production
+  #     cancel-in-progress: false
+  #   timeout-minutes: 75
+  #   steps:
+  #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+  #       with:
+  #         persist-credentials: false
+  #         fetch-depth: 0
+  #     - name: Deploy verified source to production Render services
+  #       env:
+  #         RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+  #         RENDER_API_SERVICE_ID: ${{ vars.RENDER_API_SERVICE_ID }}
+  #         RENDER_AGENT_SERVICE_ID: ${{ vars.RENDER_AGENT_SERVICE_ID }}
+  #         RENDER_WEB_SERVICE_ID: ${{ vars.RENDER_WEB_SERVICE_ID }}
+  #         CI_PUBLIC_API_URL: ${{ vars.CI_PUBLIC_API_URL }}
+  #         CI_DEPLOY_BRANCH: ${{ vars.CI_DEPLOY_BRANCH }}
+  #         GH_TOKEN: ${{ github.token }}
+  #       run: python3 deploy/deploy-render.py
+
+  # deploy:
+  #   runs-on: ubuntu-latest
+  #   if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  #   steps:
+  #     - name: Deploy to Azure VPS via SSH
+  #       uses: appleboy/ssh-action@v1.0.3
+  #       with:
+  #         host: ${{ secrets.VPS_HOST }}
+  #         username: ${{ secrets.VPS_USERNAME }}
+  #         key: ${{ secrets.VPS_SSH_KEY }}
+  #         script: |
+  #           set -euo pipefail
+  #           cd /opt/coffee-app/cafe-project
+  #           git fetch origin main
+  #           git reset --hard origin/main
+  #           docker compose up -d --build web api agent
+  #           docker image prune -f
+  azure-deploy:
+    name: '06 / Azure VPS deploy + smoke test'
     needs: [build, lint, test, security, docker, production-release-gate]
     if: >-
       github.event_name == 'push' &&
       github.ref_name == 'production' &&
       vars.CI_DEPLOY_BRANCH == 'production' &&
       vars.CI_ENABLE_STAGING == 'true'
+
     runs-on: ubuntu-latest
     environment: production
-    concurrency:
-      group: cafe-render-production
-      cancel-in-progress: false
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Deploy verified source to production Render services
-        env:
-          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
-          RENDER_API_SERVICE_ID: ${{ vars.RENDER_API_SERVICE_ID }}
-          RENDER_AGENT_SERVICE_ID: ${{ vars.RENDER_AGENT_SERVICE_ID }}
-          RENDER_WEB_SERVICE_ID: ${{ vars.RENDER_WEB_SERVICE_ID }}
-          CI_PUBLIC_API_URL: ${{ vars.CI_PUBLIC_API_URL }}
-          CI_DEPLOY_BRANCH: ${{ vars.CI_DEPLOY_BRANCH }}
-          GH_TOKEN: ${{ github.token }}
-        run: python3 deploy/deploy-render.py
 
-  deploy:
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: cafe-azure-production
+      cancel-in-progress: false
+
+    timeout-minutes: 75
+
     steps:
-      - name: Deploy to Azure VPS via SSH
+      - name: Deploy verified source to Azure VPS
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
+          fingerprint: ${{ secrets.VPS_SSH_FINGERPRINT }}
+          port: 22
+          command_timeout: 60m
+          envs: DEPLOY_SHA
           script: |
             set -euo pipefail
+
             cd /opt/coffee-app/cafe-project
-            git fetch origin main
-            git reset --hard origin/main
+
+            echo "=== Fetch source ==="
+            git fetch origin production
+            git checkout --detach "$DEPLOY_SHA"
+
+            echo "=== Validate Docker Compose ==="
+            docker compose config --quiet
+
+            echo "=== Deploy services ==="
             docker compose up -d --build web api agent
-            docker image prune -f
+
+            echo "=== Smoke test API ==="
+            curl --fail --retry 15 --retry-connrefused \
+              --retry-delay 5 http://localhost:5000/health
+
+            echo "=== Smoke test Agent ==="
+            curl --fail --retry 15 --retry-connrefused \
+              --retry-delay 5 http://localhost:5055/health
+
+            echo "=== Smoke test Web ==="
+            curl --fail --retry 15 --retry-connrefused \
+              --retry-delay 5 http://localhost:8080/
+
+            echo "=== Container status ==="
+            docker compose ps
+
+            echo "=== Deployment successful ==="
+            git rev-parse HEAD
