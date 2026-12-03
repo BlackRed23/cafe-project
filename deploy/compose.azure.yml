@@ -1,0 +1,13 @@
+services:
+  api:
+    image: ${API_IMAGE:?API_IMAGE_required}
+    command: ['npm', 'run', 'start', '-w', '@cafe-project/api']
+    environment:
+      NODE_ENV: production
+      AGENT_BASE_URL: http://agent:5055
+  agent:
+    image: ${AGENT_IMAGE:?AGENT_IMAGE_required}
+    environment:
+      NODE_ENV: production
+  web:
+    image: ${WEB_IMAGE:?WEB_IMAGE_required}

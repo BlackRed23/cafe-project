@@ -8,4 +8,4 @@ Tests and fixtures live under `apps/api`, `apps/agent`, and `apps/web`. Shared s
 
 Set `CAFE_TEST_REPORT_DIR` to an external directory for JSONL evidence. Default: `../../cafe-project-artifacts/testing/reports/tier-runs` relative to repo. CI uses runner temporary storage and uploads logs. Production Docker context excludes tests, fixtures, and shared testing material; API and Agent runtime stages receive dependencies from a separate production-only install.
 
-CI routing: branch push Smoke; PR Core plus affected modules; main push Core plus security scan; weekly/manual/release/production push Full. Build, typecheck, lint, security, image publication and deployment gates remain in `.github/workflows/ci.yml`.
+CI routing: PR Core plus affected modules; main push, weekly schedule, manual run, and release run Full. Build, typecheck, lint, security, image publication and Azure deployment gates remain in `.github/workflows/ci.yml`.
