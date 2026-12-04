@@ -10,6 +10,9 @@ import { prisma, Prisma } from '@cafe-project/database';
 import { requireAgentUser } from '../../internal-auth';
 import { createToolRegistry } from './tool-registry';
 import { createD4LiveToolBindings } from './d4-tool-bindings';
+import { requireInternalSecret } from '../../internal-auth';
+import { backendReadBaseUrl, fetchBackendRiskJson } from '../../integrations/backend/demand-risk';
+import { TOOL_CONTRACTS } from '../contracts/tool-contracts';
 
 const bounded = (value: Prisma.Decimal | number): number => {
     const number = Number(value);
@@ -18,7 +21,8 @@ const bounded = (value: Prisma.Decimal | number): number => {
 };
 
 /** No unscoped inventory access: only ingredients from the verified scan. */
-export function createLiveBackendReadRegistry(ingredientIds: readonly string[]) {
+export function createLiveBackendReadRegistry(ingredientIds: readonly string[],
+    restrictedPrincipal?: string) {
     const scope = new Set(ingredientIds);
     if (!scope.size || scope.size > 30 || [...scope].some(id => !/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(id))) {
         throw new Error('INVALID_INVENTORY_SCOPE');
@@ -40,8 +44,33 @@ export function createLiveBackendReadRegistry(ingredientIds: readonly string[]) 
         return ingredient;
     };
     const d4Reads = createD4LiveToolBindings(ingredientIds);
+    const purchaseRead = async (id: string, actorId: string,
+        path: 'open-purchase-requests' | 'reconcile-purchase-demand') => {
+        await read(id);
+        const url = new URL(`/api/agent/internal/ingredients/${encodeURIComponent(id)}/${path}`,
+            backendReadBaseUrl());
+        url.searchParams.set('actorId', actorId);
+        const payload = await fetchBackendRiskJson(url, requireInternalSecret());
+        const data = (payload as { data?: unknown } | null)?.data;
+        const schema = path === 'open-purchase-requests'
+            ? TOOL_CONTRACTS.getOpenPurchaseRequests.output
+            : TOOL_CONTRACTS.reconcilePurchaseDemand.output;
+        const parsed = schema.safeParse(data);
+        if (!parsed.success || parsed.data.ingredientId !== id ||
+            Math.abs(Date.now() - Date.parse(parsed.data.capturedAt)) > 300000) {
+            throw new Error('BACKEND_PURCHASE_EVIDENCE_UNVERIFIED');
+        }
+        return parsed.data;
+    };
     return createToolRegistry({
         authorize: async (actorId, permission) => {
+            if (restrictedPrincipal) {
+                if (actorId !== restrictedPrincipal || !['inventory.read', 'supplier.read',
+                    'purchase.plan', 'purchase.read'].includes(permission)) {
+                    throw Object.assign(new Error('FORBIDDEN'), { statusCode: 403 });
+                }
+                return actorId;
+            }
             if (!['inventory.read', 'supplier.read', 'purchase.plan', 'purchase.read'].includes(permission)) {
                 throw Object.assign(new Error('FORBIDDEN'), { statusCode: 403 });
             }
@@ -72,6 +101,8 @@ export function createLiveBackendReadRegistry(ingredientIds: readonly string[]) 
             }));
         },
         ...d4Reads,
+        openPurchaseRequests: (id, actorId) => purchaseRead(id, actorId, 'open-purchase-requests'),
+        purchaseReconciliation: (id, actorId) => purchaseRead(id, actorId, 'reconcile-purchase-demand'),
         batches: async id => {
             const row = await read(id);
             return {

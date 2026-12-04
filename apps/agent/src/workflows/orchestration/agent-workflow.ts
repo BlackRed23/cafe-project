@@ -507,7 +507,9 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
             ...(request.d4Intelligence && this.readOnlyGraphExecution &&
                 process.env.AGENT_GRAPH_LLM_READ_PLANNER === 'YES' && this.llm.planDynamic
                 ? { selectD4LlmRead: async (actor: string,
-                    steps: import('../planning/d4-purchasing-intelligence').D4PlanStep[]): Promise<string> => {
+                    steps: import('../planning/d4-purchasing-intelligence').D4PlanStep[],
+                    objective: string): Promise<{ tool: string;
+                        proof?: NonNullable<import('./agent-langgraph').AgentGraphEvent['nativeSelection']> }> => {
                     await this.business.authorize(actor, 'agent.run');
                     await this.business.authorize(actor, 'inventory.read');
                     if (!steps.length || steps.length > 10 ||
@@ -526,19 +528,41 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                         await this.business.authorize(actor, contract.permission);
                         allowed.push({ name: step.tool as DynamicToolName, purpose: contract.purpose });
                     }
-                    const prompt = 'Select exactly ONE available READ or CALCULATION tool. ' +
+                    if (!objective || objective.length > 500) throw new Error('LLM_READ_SELECTION_DENIED');
+                    const prompt = objective + ' Select exactly ONE available READ or CALCULATION tool. ' +
                         'Do not invent business IDs or quantities; use exactly one listed tool input unchanged. ' +
                         'This is analysis only: no purchase, approval, or writes. Allowed verified inputs: ' +
                         JSON.stringify(steps.map(step => ({ tool: step.tool, input: step.input })));
+                    let diagnostic: import('../../integrations/llm/native-tool-planner').NativePlannerDiagnostic | undefined;
                     const proposal = await this.llm.planDynamic!(prompt, allowed,
-                        { toolChoicePolicy: 'REQUIRES_TOOL' });
+                        { toolChoicePolicy: 'REQUIRES_TOOL', onDiagnostic: event => { diagnostic = event; } });
                     validateDynamicPlan(proposal);
                     if (proposal.steps.length !== 1 || proposal.steps[0]!.dependsOn.length !== 0 ||
                         !steps.some(step => step.tool === proposal.steps[0]!.tool &&
                             isDeepStrictEqual(step.input, proposal.steps[0]!.input))) {
                         throw new Error('LLM_READ_SELECTION_DENIED');
                     }
-                    return proposal.steps[0]!.tool;
+                    if (!diagnostic) return { tool: proposal.steps[0]!.tool };
+                    if (diagnostic.httpStatus !== 200 ||
+                        diagnostic.finishReason !== 'tool_calls' || diagnostic.toolCallsCount !== 1 ||
+                        diagnostic.argumentsValidation !== 'PASS' ||
+                        diagnostic.dynamicPlanValidation !== 'PASS' ||
+                        diagnostic.validationStatus !== 'PASS' ||
+                        diagnostic.selectedTool !== proposal.steps[0]!.tool ||
+                        !diagnostic.model || diagnostic.model.length > 120 ||
+                        !diagnostic.nativeToolCallId || diagnostic.nativeToolCallId.length > 120 ||
+                        !/^[\w-]+$/.test(diagnostic.nativeToolCallId)) {
+                        throw new Error('LLM_READ_SELECTION_DENIED');
+                    }
+                    return { tool: proposal.steps[0]!.tool, proof: {
+                        requestId: diagnostic.requestId, model: diagnostic.model,
+                        httpStatus: diagnostic.httpStatus, finishReason: diagnostic.finishReason,
+                        toolCallsCount: diagnostic.toolCallsCount,
+                        toolsExposed: allowed.map(tool => tool.name),
+                        nativeToolCallId: diagnostic.nativeToolCallId,
+                        validatedArguments: Object.fromEntries(Object.entries(proposal.steps[0]!.input as Record<string, string>)
+                            .filter(([, value]) => typeof value === 'string')),
+                        argumentsValidation: 'PASS' } };
                 } } : {}),
             ...(request.d4Intelligence && this.readBusiness.toolRegistry
                 ? { registryCapabilities: () => this.readBusiness.toolRegistry!.capabilities() } : {}),

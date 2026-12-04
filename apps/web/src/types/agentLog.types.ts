@@ -88,6 +88,14 @@ export interface ScanInventoryResponse {
   agentWarning?: string;
   scanSessionId?: string;
   sessionStatus?: string;
+  graph?: {
+    id: string;
+    checkpointDurable?: boolean;
+    registeredBackendReads?: number;
+    proposalReference?: { proposalId: string; version: number; contentHash: string };
+    d4Recommendation?: { reasons?: string[]; reviewWarnings?: string[];
+      confirmed?: { stockBase: string; targetBase: string; shortageBase: string } | null } | null;
+  } | null;
   summary?: {
     createdCount?: number;
     duplicateCount?: number;

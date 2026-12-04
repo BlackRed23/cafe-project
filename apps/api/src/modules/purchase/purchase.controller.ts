@@ -4,6 +4,9 @@ import type { AuthenticatedRequest } from '../auth/auth.middleware';
 import { purchaseService } from './purchase.service';
 import type { CreatePurchaseRequestInput, MarkPurchaseRequestPaidInput, PurchaseRequestFiltersInput, ReceivePurchaseRequestInput, RejectPurchaseRequestInput } from './purchase.validator';
 
+
+// tiếp nhận yêu cầu từ api
+
 type PurchaseRequestDto = Awaited<ReturnType<typeof purchaseService.get>>;
 
 const staffPurchaseRequest = (request: PurchaseRequestDto) => ({

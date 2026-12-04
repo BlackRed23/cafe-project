@@ -47,7 +47,7 @@ function fixture({ failCommit = false, failLedger = false, failAgent = false } =
             };
             if (name === '../payment/payment.repository') return { appendManualPaymentAudit: () => ({}) };
             if (name === './shipping.service') return {};
-            if (name === '../agent/agent.client') return { scanInventoryViaAgentService: async (...args) => {
+            if (name === '../agent/agent.client') return { scanCommittedBusinessEvent: async (...args) => {
                 scans.push(args);
                 assert.equal(committed, true);
                 if (failAgent) throw new Error('PRIVATE_AGENT_ERROR_MARKER');
@@ -63,9 +63,7 @@ test('preparation dispatches one Agent scan after transaction commit with origin
     const f = fixture();
     assert.equal(await f.repo.updateStatus(f.order, 'PREPARING', 'admin'), f.updated);
     assert.equal(f.scans.length, 1);
-    assert.equal(f.scans[0][1], 'admin');
-    assert.equal(f.scans[0][0].sourceId, 'order-1');
-    assert.deepEqual(Array.from(f.scans[0][0].productIds), ['product-1']);
+    assert.deepEqual(Array.from(f.scans[0]), ['ORDER_STOCK_CONSUMED', 'order-1', 'admin']);
 });
 
 for (const failure of ['failLedger', 'failCommit']) test(`${failure} leaves no remote scan`, async () => {

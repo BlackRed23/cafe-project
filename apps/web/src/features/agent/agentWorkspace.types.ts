@@ -38,3 +38,40 @@ export interface AuditPage {
   logs: AgentAuditEvent[];
   pagination: { page: number; limit: number; total: number; totalPages: number } | null;
 }
+
+/** Historical, server-projected Graph audit; no raw prompts or tool payloads. */
+export interface WorkflowRunEvidence {
+  graphId: string;
+  scanSessionId: string;
+  auditId: string;
+  status: string;
+  recordedAt: string;
+  readOnly: boolean;
+  checkpointDurable: boolean;
+  replayCached: boolean;
+  ingredients: Array<{ id: string; name: string | null }>;
+  perception: Array<{ ingredientId: string; baseUnit: 'ml' | 'g' | 'piece'; physicalQuantity: string;
+    reservedQuantity: string; availableQuantity: string; thresholdQuantity: string }>;
+  reason: string | null;
+  findings: string[];
+  events: Array<{ order: number; at: string; title: string; description: string; state: 'recorded' | 'held' | 'verified';
+    tool: string | null; reason: string | null; attempt: number | null; durationMs: number | null;
+    plannedTools: string[]; verifiedRead: boolean }>;
+  selectedTool: string | null;
+  llmReadVerified: boolean;
+  registeredReads: number;
+  planVerified: boolean;
+  evaluated: boolean;
+  decisionRecorded: boolean;
+  auditRecorded: boolean;
+  recommendation: { status: 'HOLD' | 'NO_PURCHASE_NEEDED' | 'REVIEW_CANDIDATE'; reasons: string[];
+    confirmed: { stockBase: string; targetBase: string; shortageBase: string; purchaseBase: string | null } | null } | null;
+}
+
+export interface WorkflowEvidencePage { runs: WorkflowRunEvidence[]; omitted: number }
+export interface WorkflowVerificationReceipt {
+  state: 'MODE_UNAVAILABLE' | 'DISABLED' | 'BUSY' | 'COOLDOWN' | 'RECORDED' | 'NO_EVIDENCE' | 'UNCONFIRMED';
+  graphId?: string;
+  scanSessionId?: string;
+  cooldownRemainingSeconds?: number;
+}

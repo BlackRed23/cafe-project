@@ -2,21 +2,7 @@ import { createHash } from 'node:crypto';
 import { Prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
 
-/**
- * F2 / AI-LN-07. One automatic inventory shortage is a BACKEND business need,
- * not a demandSourceKey, caller-provided hash, supplier, actor or Agent run.
- *
- * Current Cafe Project is single-site. Until the business supplies a durable
- * multi-site/independent-causal-demand contract, the automated replenishment
- * category is conservatively scoped to (single site, ingredient, LOW_STOCK).
- * A changed stock cursor is a freshness fence, NOT a second need.
- *
- * This guard is only called for the automated shortage write path. Separate
- * manual ADMIN-authorized demand sources retain the legacy NH-21R semantics.
- * It uses the *same* advisory ingredient lock on the public PR and approved
- * proposal writers. No migration, app-managed unique ingredient constraint,
- * or caller-controlled source key is necessary for active-need exclusion.
- */
+// kiểm xoát việc yêu cầu nhập trùng 
 export const AI_LN_DUPLICATE_NEED = 'AI_LN_DUPLICATE_VERIFIED_SHORTAGE';
 export const AI_LN_STALE_SOURCE = 'AI_LN_SHORTAGE_SOURCE_REVIEW_REQUIRED';
 type Tx = Prisma.TransactionClient;

@@ -5,6 +5,7 @@ import { requireInternalSecret, validInternalToken, requireAgentUser } from './i
 import { agentService, type RecommendReorderInput, type ScanInventoryInput } from './services/agent.service';
 import { executeApprovedPurchaseProposal } from './integrations/backend/purchase-proposal-client';
 import { recordAgentInternalDenial } from './services/security/agent-denial-audit';
+import { backendReadBaseUrl } from './integrations/backend/demand-risk';
 import { z } from 'zod';
 
 dotenv.config();
@@ -18,6 +19,16 @@ const AGENT_PORT = Number.parseInt(
 );
 
 requireInternalSecret();
+if (process.env.AGENT_GRAPH_BACKEND_RISK === 'YES') {
+    if (!process.env.AGENT_BACKEND_READ_BASE_URL && !process.env.API_INTERNAL_BASE_URL) {
+        throw new Error('Backend risk read URL is missing: set AGENT_BACKEND_READ_BASE_URL or API_INTERNAL_BASE_URL.');
+    }
+    try {
+        backendReadBaseUrl();
+    } catch {
+        throw new Error('Backend risk read URL is invalid: use an allowed API origin without a path or credentials.');
+    }
+}
 
 const sendJson = (res: ServerResponse, statusCode: number, payload: unknown) => {
     const body = JSON.stringify(payload);
@@ -73,15 +84,61 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
         // Only the authenticated backend may assert identity; JSON is never an identity source.
         const systemLog = method === 'POST' && url.pathname === '/internal/agent/logs'
             && req.headers['x-agent-principal'] === 'system';
+        const businessEvent = method === 'POST' && url.pathname === '/internal/agent/business-event'
+            && req.headers['x-agent-principal'] === 'business-event';
         let userId: string | undefined;
         try {
             userId = systemLog ? undefined : await requireAgentUser(req.headers['x-agent-user-id'],
-                method === 'GET' && url.pathname === '/internal/agent/logs' ? ['ADMIN', 'STAFF'] : ['ADMIN']);
+                businessEvent || method === 'GET' && url.pathname === '/internal/agent/logs'
+                    ? ['ADMIN', 'STAFF'] : ['ADMIN']);
         } catch (error) {
             await recordAgentInternalDenial('INTERNAL_PRINCIPAL_FORBIDDEN', method);
             throw error;
         }
 
+        if (businessEvent) {
+            const { businessEventSchema, runCommittedBusinessEvent } = await import('./services/restricted-analysis');
+            const parsed = businessEventSchema.safeParse(await readJsonBody(req));
+            if (!parsed.success || parsed.data.actorId !== userId) {
+                await recordAgentInternalDenial('BUSINESS_EVENT_UNVERIFIED', method);
+                return sendJson(res, 403, { message: 'Business event denied.' });
+            }
+            let data;
+            try {
+                data = await runCommittedBusinessEvent(parsed.data);
+            } catch (error) {
+                if (error instanceof Error &&
+                    ['BUSINESS_EVENT_FORBIDDEN', 'BUSINESS_EVENT_UNVERIFIED'].includes(error.message)) {
+                    await recordAgentInternalDenial('BUSINESS_EVENT_UNVERIFIED', method);
+                }
+                throw error;
+            }
+            return sendJson(res, 200, { data });
+        }
+
+        // Dedicated verification entry: old servers return 404 rather than
+        // ignoring a new request flag and entering legacy purchasing logic.
+        if (method === 'POST' && url.pathname === '/internal/agent/workflow-verification') {
+            const parsed = z.strictObject({ ingredientId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/) }).safeParse(await readJsonBody(req));
+            if (!parsed.success) return sendJson(res, 400, { message: 'Invalid ingredient.' });
+            const required = ['AGENT_GRAPH_READONLY', 'AGENT_GRAPH_PG_READONLY', 'AGENT_D4_PURCHASING_INTELLIGENCE',
+                'AGENT_GRAPH_LLM_READ_PLANNER', 'AGENT_GRAPH_BACKEND_RISK', 'AGENT_ACT_READ_EXECUTION'];
+            if (required.some(key => process.env[key] !== 'YES') || process.env.AGENT_GRAPH_PURCHASING === 'YES') {
+                return sendJson(res, 200, { data: { state: 'MODE_UNAVAILABLE' } });
+            }
+            const result = await agentService.scanInventory({ scope: 'INGREDIENT', ingredientIds: [parsed.data.ingredientId],
+                triggerType: 'MANUAL_ADMIN_SCAN', sourceType: 'MANUAL', sourceId: parsed.data.ingredientId }, userId!);
+            const scan = z.object({ scanSessionId: z.string().regex(/^scan_[0-9]+_[a-z0-9]+$/).optional(),
+                graph: z.object({ id: z.string().regex(/^[a-f0-9]{64}$/) }).nullable().optional(),
+                cooldownRemainingSeconds: z.number().int().positive().optional(), activeScanSessionId: z.string().optional(),
+                results: z.array(z.object({ result: z.string().optional(), reason: z.string().nullable().optional() })).optional() }).safeParse(result);
+            if (!scan.success) return sendJson(res, 200, { data: { state: 'UNCONFIRMED' } });
+            const value = scan.data;
+            const state = value.graph ? 'RECORDED' : value.cooldownRemainingSeconds ? 'COOLDOWN' : value.activeScanSessionId ? 'BUSY' :
+                value.results?.some(log => log.result === 'SKIPPED_DISABLED' || log.reason === 'AI_DISABLED') ? 'DISABLED' : 'NO_EVIDENCE';
+            return sendJson(res, 200, { data: { state, scanSessionId: value.scanSessionId, graphId: value.graph?.id,
+                cooldownRemainingSeconds: value.cooldownRemainingSeconds } });
+        }
     //tiếp nhân và scan để agent hoạt động
         if (method === 'POST' && url.pathname === '/internal/agent/scan-inventory') {
             const body = await readJsonBody<{ input?: ScanInventoryInput }>(req);

@@ -18,7 +18,7 @@ import {
 } from '../../common/ingredient-cost.utils';
 import type { CreateOrderInput, OrderFiltersInput } from './order.validator';
 import { detectShippingZone, calculateShippingFee } from './shipping.service';
-import { scanInventoryViaAgentService } from '../agent/agent.client';
+import { scanCommittedBusinessEvent } from '../agent/agent.client';
 import { appendManualPaymentAudit } from '../payment/payment.repository';
 import { HttpError } from '../../common/http-error';
 import { submissionOrderId, submissionPaymentId } from './order-submission';
@@ -1119,15 +1119,9 @@ export const orderRepository = {
 
         // The transaction promise resolves only after commit. Do not start remote work
         // from its callback: callback success can still be followed by a commit failure.
-        if (!order.stockDeductedAt && nextStatus === OrderStatus.PREPARING) {
-            scanInventoryViaAgentService({
-                productIds: order.items.map(item => item.productId),
-                triggerType: 'ORDER_COMPLETED',
-                sourceType: 'ORDER',
-                sourceId: order.id,
-                note: 'Order completed, stock finalized'
-            }, userId ?? undefined).catch(() => {
-                console.error('[AI_AGENT] Failed to scan inventory after order completion');
+        if (!order.stockDeductedAt && nextStatus === OrderStatus.PREPARING && userId) {
+            scanCommittedBusinessEvent('ORDER_STOCK_CONSUMED', order.id, userId).catch(() => {
+                console.error('[AI_AGENT] Failed to scan inventory after order stock consumption');
             });
         }
         return updatedOrder;

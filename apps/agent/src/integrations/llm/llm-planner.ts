@@ -1,5 +1,5 @@
 import '../../config/env';
-import { generateNativeToolPlan } from './native-tool-planner';
+import { generateNativeToolPlan, type NativePlannerDiagnostic } from './native-tool-planner';
 import { validateDynamicPlan, type DynamicToolName, type DynamicToolPlan, type ToolChoicePolicy } from '../../workflows/planning/dynamic-plan';
 import { TOOL_CONTRACTS } from '../../tools/contracts/tool-contracts';
 import { z } from 'zod';
@@ -101,11 +101,12 @@ async function generateAnthropicPlan(prompt: string, tools: PlannerTool[], key: 
 
 /** The runtime must still authorize/validate each tool via Registry before execution. */
 export async function generateConfiguredLlmPlan(prompt: string, tools: PlannerTool[],
-    config: Config = process.env, policy: ToolChoicePolicy = 'REQUIRES_TOOL'): Promise<DynamicToolPlan> {
+    config: Config = process.env, policy: ToolChoicePolicy = 'REQUIRES_TOOL',
+    onDiagnostic?: (event: NativePlannerDiagnostic) => void): Promise<DynamicToolPlan> {
     const resolved = resolveLlmPlannerConfig(config);
     if (resolved.provider === 'anthropic') {
         return generateAnthropicPlan(prompt, tools, resolved.key, resolved.model, config, policy);
     }
     return generateNativeToolPlan(prompt, tools, { ...config, LLM_API_KEY: resolved.key,
-        LLM_MODEL: resolved.model, LLM_BASE_URL: resolved.baseUrl }, { policy });
+        LLM_MODEL: resolved.model, LLM_BASE_URL: resolved.baseUrl }, { policy, onDiagnostic });
 }

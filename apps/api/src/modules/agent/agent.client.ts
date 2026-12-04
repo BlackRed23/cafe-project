@@ -33,22 +33,24 @@ const authorize = async (method: string, path: string, userId?: string) => {
     if (!userId) throw new AgentServiceError('Forbidden', 403);
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, isActive: true } })
         .catch(() => { throw new AgentServiceError('Agent authorization unavailable.', 503); });
-    const roles = method === 'GET' && path === '/internal/agent/logs' ? ['ADMIN', 'STAFF'] : ['ADMIN'];
+    const roles = (method === 'GET' && path === '/internal/agent/logs') ||
+        (method === 'POST' && path === '/internal/agent/business-event')
+        ? ['ADMIN', 'STAFF'] : ['ADMIN'];
     if (!user?.isActive || !roles.includes(user.role)) throw new AgentServiceError('Forbidden', 403);
 };
 const rethrowSecurityError = (error: unknown) => {
     if (error instanceof AgentServiceError && [401, 403, 503].includes(error.statusCode || 0)) throw error;
 };
-const AGENT_SERVICE_TIMEOUT_MS = Number.parseInt(process.env.AGENT_SERVICE_TIMEOUT_MS || '5000', 10);
-// The explicitly enabled ACT READ-only Graph may spend up to two independent
-// 5s Registry deadlines plus durable PostgreSQL checkpoints and verification.
-// Do not let the default outer 5s transport return a misleading HTTP 200
-// fallback before Graph's bounded TIMEOUT/HOLD has been persisted.
+const configuredTimeout = Number(process.env.AGENT_SERVICE_TIMEOUT_MS || '5000');
+const AGENT_SERVICE_TIMEOUT_MS = Number.isSafeInteger(configuredTimeout) &&
+    configuredTimeout > 0 && configuredTimeout <= 300000 ? configuredTimeout : 5000;
+// Scan includes provider, Registry reads, source revalidation and audit.
+// The Agent process owns its workflow flags; API must not depend on copies
+// of those flags to allow sufficient time for a bounded scan response.
 const scanDeadline = (method: string, path: string) =>
-    method === 'POST' && path === '/internal/agent/scan-inventory' &&
-    process.env.AGENT_ACT_READ_EXECUTION === 'YES' &&
-    process.env.AGENT_GRAPH_PG_READONLY === 'YES'
-        ? Math.max(AGENT_SERVICE_TIMEOUT_MS, 30000) : AGENT_SERVICE_TIMEOUT_MS;
+    method === 'POST' && ['/internal/agent/scan-inventory', '/internal/agent/workflow-verification',
+        '/internal/agent/business-event'].includes(path)
+        ? Math.max(AGENT_SERVICE_TIMEOUT_MS, 180000) : AGENT_SERVICE_TIMEOUT_MS;
 
 class AgentServiceError extends Error {
     constructor(message: string, readonly statusCode?: number) {
@@ -58,6 +60,23 @@ class AgentServiceError extends Error {
 
 export const resumeGraphPurchasing = (input: { scanSessionId: string; ingredientIds: string[] }, actorId: string) =>
     requestJson<unknown>('POST', '/internal/agent/graph-purchasing-resume', input, undefined, actorId);
+
+export const scanCommittedBusinessEvent = (triggerType: 'ORDER_STOCK_CONSUMED' | 'STOCKTAKE_APPROVED' |
+    'INGREDIENT_IMPORTED' | 'INGREDIENT_WASTE' | 'INVENTORY_IMPORTED' |
+    'INVENTORY_ADJUSTED' | 'PURCHASE_RECEIVED',
+    sourceId: string, actorId: string) => requestJson<unknown>('POST', '/internal/agent/business-event',
+    { triggerType, sourceId, actorId }, undefined, actorId);
+
+export const startWorkflowVerificationViaAgentService = async (ingredientId: string, actorId: string): Promise<unknown> => {
+    try {
+        return await requestJson<unknown>('POST', '/internal/agent/workflow-verification', { ingredientId }, undefined, actorId);
+    } catch (error) {
+        rethrowSecurityError(error);
+        await agentFailureLogService.createServiceUnavailableLog({ triggerType: 'MANUAL_ADMIN_SCAN', scope: 'INGREDIENT',
+            ingredientIds: [ingredientId], sourceType: 'MANUAL', sourceId: ingredientId }, error, actorId);
+        return { state: 'UNCONFIRMED' };
+    }
+};
 
 const buildUrl = (path: string, query?: Record<string, unknown>) => {
     const url = new URL(path, AGENT_SERVICE_URL);
@@ -85,7 +104,8 @@ const requestJson = async <T>(method: 'GET' | 'POST', path: string, body?: unkno
                 timeout: deadline,
                 headers: {
                     'x-agent-internal-token': token,
-                    'x-agent-principal': userId ? 'user' : 'system',
+                    'x-agent-principal': path === '/internal/agent/business-event' ? 'business-event' :
+                        userId ? 'user' : 'system',
                     ...(userId ? { 'x-agent-user-id': userId } : {}),
                     ...(payload
                         ? {
@@ -142,7 +162,7 @@ export const scanInventoryViaAgentService = async (input: ScanInventoryInput, us
         return {
             results: [log],
             createdPurchaseRequests: [],
-            agentWarning: 'Không kết nối được AI Agent service.'
+            agentWarning: log.message
         };
     }
 };

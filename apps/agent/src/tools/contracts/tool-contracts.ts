@@ -9,6 +9,23 @@ const qty = z.number().finite().nonnegative().max(1e12);
 const unit = z.enum(['g', 'ml', 'piece']);
 const object = z.strictObject;
 const ingredient = object({ ingredientId: id });
+const decimal = z.string().regex(/^(0|[1-9]\d*)(\.\d{1,3})?$|^-[1-9]\d*(\.\d{1,3})?$/);
+const openPurchaseRequests = object({ ingredientId: id, ingredientName: z.string(), baseUnit: z.string(),
+    ingredientVersion: z.number().int().nonnegative(), capturedAt: z.iso.datetime(),
+    items: z.array(object({ requestId: id, requestItemId: id, status: z.enum(['PENDING', 'APPROVED', 'SENT']),
+        supplierId: id.nullable(), purchaseUnit: z.string().nullable(), conversionToBase: decimal.nullable(),
+        originalQuantity: qty.int(), receivedQuantity: qty.int(), outstandingBase: decimal.nullable(),
+        purpose: z.string().nullable(), proposalVersion: z.number().int().positive().nullable(),
+        contentHash: z.string().nullable(), purchaseOrderIds: z.array(id),
+        requestUpdatedAt: z.iso.datetime(), issues: z.array(z.string()) })),
+    evidenceComplete: z.boolean(), issues: z.array(z.string()) });
+const purchaseReconciliation = object({ ingredientId: id, ingredientName: z.string(), baseUnit: z.string(),
+    usableStock: qty.nullable(), targetStock: qty.nullable(), grossDemandBase: decimal.nullable(),
+    outstandingBase: decimal.nullable(), deltaBase: decimal.nullable(),
+    decision: z.enum(['INCREASE', 'DECREASE', 'KEEP', 'ADMIN_REVIEW']), reasons: z.array(z.string()),
+    purchaseRequestIds: z.array(id), purchaseOrderIds: z.array(id),
+    ingredientVersion: z.number().int().nonnegative(), capturedAt: z.iso.datetime(),
+    evidenceComplete: z.boolean(), requiresHumanReview: z.literal(true) });
 const availability = object({ ingredientId: id, baseUnit: unit, quantity: qty, reserved: qty,
     available: z.number().finite(), active: z.boolean(), rowVersion: z.number().int().nonnegative() });
 const batch = object({ id, quantityRemaining: qty, expirationDate: z.iso.datetime().nullable(), receivedAt: z.iso.datetime() });
@@ -19,6 +36,12 @@ const dates = object({ productId: id, from: z.iso.datetime(), to: z.iso.datetime
 
 /** Contract catalog only; no planner, executor, database access or write registration. */
 const definitions = {
+    getOpenPurchaseRequests: { category: 'READ', purpose: 'Read active purchase request and linked order transaction evidence.',
+        permission: 'purchase.read', service: 'Backend purchase reconciliation', status: 'IMPLEMENTED',
+        input: ingredient, output: openPurchaseRequests },
+    reconcilePurchaseDemand: { category: 'CALCULATION', purpose: 'Compare current gross demand with verified outstanding commitments; recommendation only.',
+        permission: 'purchase.plan', service: 'Backend purchase reconciliation', status: 'IMPLEMENTED',
+        input: ingredient, output: purchaseReconciliation },
     getIngredientAvailability: { category: 'READ', purpose: 'Read aggregate stock; not sellable/FEFO stock.',
         permission: 'inventory.read', service: 'ingredientService.getById', status: 'IMPLEMENTED',
         input: ingredient, output: availability },
@@ -69,6 +92,7 @@ const definitions = {
 export const TOOL_POLICY = Object.freeze({ timeoutMs: 5000, attempts: 1, idempotency: 'READ/CALCULATION: no mutation; WRITE disabled' });
 export const TOOL_ERRORS = Object.freeze(['INVALID_INPUT', 'FORBIDDEN', 'NOT_FOUND', 'INVALID_OUTPUT', 'TIMEOUT', 'BACKEND_FAILURE', 'BLOCKED', 'UNKNOWN_TOOL', 'VERSION_MISMATCH'] as const);
 const bindings = {
+    getOpenPurchaseRequests: 'openPurchaseRequests', reconcilePurchaseDemand: 'purchaseReconciliation',
     getIngredientAvailability: 'availability', getIngredientBatches: 'batches', getRecipeRequirements: 'recipe',
     findIngredientSuppliers: 'suppliers', estimatePurchaseCost: 'estimate',
     getSalesHistory: 'sales', calculateReorderQuantity: 'reorder', createDraftPurchaseRequest: null,

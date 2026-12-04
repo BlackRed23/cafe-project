@@ -143,7 +143,7 @@ export const inventoryRepository = {
         }));
     },
 
-    async importStock(inventory: InventoryRecord, quantity: number, note: string | null, userId: string, batchCode?: string, expirationDate?: string): Promise<InventoryRecord> {
+    async importStock(inventory: InventoryRecord, quantity: number, note: string | null, userId: string, batchCode?: string, expirationDate?: string, eventId?: string): Promise<InventoryRecord> {
         assertStockDelta(quantity, true);
         const expiry = expirationDate ? new Date(expirationDate) : null;
         if (!expiry || !Number.isFinite(expiry.getTime())) {
@@ -180,6 +180,8 @@ export const inventoryRepository = {
                     performedBy: userId,
                     type: InventoryTransactionType.IMPORT,
                     quantity,
+                    referenceType: 'InventoryImport',
+                    referenceId: eventId,
                     reason: note,
                     legacyBatchId: batch.id
                 }
@@ -198,7 +200,7 @@ export const inventoryRepository = {
         });
     },
 
-    async adjustStock(inventory: InventoryRecord, quantity: number, note: string | null, userId: string, batchId?: string): Promise<InventoryRecord> {
+    async adjustStock(inventory: InventoryRecord, quantity: number, note: string | null, userId: string, batchId?: string, eventId?: string): Promise<InventoryRecord> {
         assertStockDelta(quantity);
         if (!batchId) {
             throw new HttpError(409, 'Cần chọn lô để điều chỉnh; tồn kho không có lô cần được đối soát trước.');
@@ -236,6 +238,8 @@ export const inventoryRepository = {
                     performedBy: userId,
                     type: InventoryTransactionType.ADJUSTMENT,
                     quantity,
+                    referenceType: 'InventoryAdjustment',
+                    referenceId: eventId,
                     reason: note,
                     legacyBatchId: batch.id
                 }

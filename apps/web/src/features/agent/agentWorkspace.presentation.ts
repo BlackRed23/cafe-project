@@ -8,12 +8,36 @@ export const AGENT_PHASES = [
 
 export const EMPTY_EVIDENCE = 'Backend chưa công bố dữ liệu xác thực cho mục này.';
 
+const PURCHASING_CONDITIONS: Record<string, string> = {
+  EXISTING_PURCHASE_REQUEST: 'Nguyên liệu đang có yêu cầu nhập hàng. AI Agent sẽ đối chiếu nhu cầu hiện tại trước khi đề xuất điều chỉnh.',
+  EXISTING_PURCHASE_REQUEST_RECONCILED: 'Đã đối chiếu yêu cầu nhập hàng hiện có với nhu cầu hiện tại.',
+  PURCHASE_RECONCILIATION_ADMIN_REVIEW: 'Yêu cầu nhập hàng hiện có cần người quản lý kiểm tra bằng chứng giao dịch trước khi điều chỉnh.',
+  PURCHASE_RECONCILIATION_EVIDENCE_MISMATCH: 'Dữ liệu yêu cầu nhập hàng và kết quả đối chiếu chưa khớp; xem Nhật ký AI Agent.',
+  SUPPLIER_AVAILABILITY_UNKNOWN_REQUIRES_ADMIN_REVIEW: 'Đã xác định nhà cung cấp phù hợp nhưng chưa có xác nhận về khả năng cung ứng. Người quản lý cần kiểm tra trước khi đặt hàng.',
+  SUPPLIER_AVAILABILITY_UNVERIFIED: 'Chưa xác minh được khả năng cung ứng của nhà cung cấp; kiểm tra thông tin nhà cung cấp.',
+  SUPPLIER_UNAVAILABLE_REPLAN_REQUIRED: 'Nhà cung cấp hiện không đáp ứng; cần kiểm tra nhà cung cấp thay thế.',
+  SUPPLIER_EXPIRY_POLICY_UNKNOWN_REQUIRES_ADMIN_REVIEW: 'Chưa đủ thông tin để đánh giá hạn sử dụng khi nhập hàng; người quản lý cần kiểm tra trước khi đặt hàng.',
+  SUPPLIER_EXPIRY_POLICY_UNVERIFIED: 'Chưa đủ thông tin để đánh giá hạn sử dụng của nguyên liệu khi nhập hàng.',
+  REORDER_TARGET_POLICY_MISMATCH: 'Mục tiêu tồn kho từ chính sách mua hàng không khớp với kết quả phân tích; cần chạy lại sau khi kiểm tra cấu hình.',
+  INBOUND_NOT_PHYSICAL: 'Đã có hàng đang nhập; cần đối chiếu cam kết còn hiệu lực trước khi đề xuất thêm.',
+  PENDING_STOCKTAKE_HUMAN_REVIEW: 'Phiên kiểm kê chưa được duyệt; cần hoàn tất kiểm kê trước khi đề xuất nhập hàng.'
+};
+
+export function purchasingConditionText(code: string): string {
+  return PURCHASING_CONDITIONS[code] ??
+    'Điều kiện mua hàng chưa được diễn giải: ' + code + '. Xem Nhật ký AI Agent để kiểm tra bằng chứng.';
+}
+
 export function runStatusLabel(status: RunStatus | string | null): string {
   switch (status) {
     case 'RUNNING': return 'Đang xử lý';
     case 'WAITING_APPROVAL': return 'HOLD · Cần xem xét';
     case 'AWAITING_APPROVAL': return 'Chờ phê duyệt';
     case 'HELD_POLICY': return 'Tạm giữ theo chính sách';
+    case 'GRAPH_READONLY_HELD':
+    case 'GRAPH_PURCHASING_HELD': return 'Tạm dừng, cần xem xét';
+    case 'GRAPH_READONLY_VERIFIED': return 'Đã xác minh phân tích chỉ đọc';
+    case 'SUCCESS': return 'Đã ghi nhận kết quả';
     case 'DEGRADED_LLM': return 'Phân tích giới hạn';
     case 'UNKNOWN': return 'Chưa xác định';
     case 'SUCCEEDED': return 'Hoàn tất';
@@ -79,6 +103,173 @@ export function toSafeAuditEvent(value: unknown): AgentAuditEvent | null {
   };
 }
 
+// Natural-language descriptions of public, allowlisted audit codes only.
+// These explain what was recorded; they are not claims about unpublished Agent reasoning.
+const AUDIT_ACTION_TEXT: Record<string, string> = {
+  AGENT_SERVICE_UNAVAILABLE: 'Kiểm tra kết nối với dịch vụ AI Agent',
+  AGENT_LANGGRAPH_READONLY_HELD: 'Kiểm tra điều kiện cho phép Agent chạy ở chế độ chỉ đọc',
+  AI_LN_VERIFIED_READ_GATE: 'Kiểm tra dữ liệu được phép đọc và nguồn xác minh',
+  AGENT_SECURITY_DENIAL: 'Kiểm tra quyền thực hiện tác vụ Agent',
+  SCAN_INVENTORY_SESSION: 'Tổng hợp phiên kiểm tra tồn kho',
+  SCAN_INVENTORY: 'Kiểm tra tình trạng tồn kho',
+  SCAN_INVENTORY_DISABLED: 'Kiểm tra cấu hình bật hoặc tắt AI Agent',
+  SCAN_INVENTORY_SKIP: 'Kiểm tra điều kiện xử lý sản phẩm',
+  SCAN_INVENTORY_STOCK_OK: 'Đối chiếu tồn kho với ngưỡng cảnh báo',
+  SCAN_INVENTORY_WARNING: 'Phát hiện tình trạng tồn kho cần chú ý',
+  SCAN_INVENTORY_SKIP_DUPLICATE: 'Kiểm tra yêu cầu nhập hàng đã tồn tại',
+  SCAN_INVENTORY_NO_SUPPLIER: 'Kiểm tra nhà cung cấp cho hàng cần nhập',
+  SCAN_INVENTORY_INACTIVE_SUPPLIER: 'Kiểm tra trạng thái nhà cung cấp',
+  SCAN_INVENTORY_PROPOSE_PURCHASE: 'Lập đề xuất nhập hàng để người quản lý xem xét',
+  SCAN_INVENTORY_FAILED: 'Kiểm tra tồn kho bằng Agent',
+  SCAN_INGREDIENT_STOCK_OK: 'Đối chiếu tồn kho nguyên liệu với ngưỡng cảnh báo',
+  SCAN_INGREDIENT_INBOUND_REVIEW: 'Kiểm tra nguyên liệu đang có hàng trên đường nhập',
+  SCAN_INGREDIENT_SKIP_DUPLICATE: 'Kiểm tra yêu cầu nhập nguyên liệu đã tồn tại',
+  SCAN_INGREDIENT_NO_SUPPLIER: 'Kiểm tra nhà cung cấp nguyên liệu',
+  SCAN_INGREDIENT_INACTIVE_SUPPLIER: 'Kiểm tra trạng thái nhà cung cấp nguyên liệu',
+  SCAN_INGREDIENT_REVALIDATION_HOLD: 'Kiểm tra lại điều kiện trước khi đề xuất nhập nguyên liệu',
+  SCAN_INGREDIENT_PROPOSE_PURCHASE: 'Lập đề xuất nhập nguyên liệu để người quản lý xem xét',
+  SCAN_INGREDIENT_FAILED: 'Kiểm tra tồn kho nguyên liệu bằng Agent',
+  SCAN_INVENTORY_CREATE_PURCHASE_REQUEST: 'Tạo yêu cầu nhập hàng',
+  SCAN_INGREDIENT_CREATE_PURCHASE_REQUEST: 'Tạo yêu cầu nhập nguyên liệu',
+  RECOMMEND_REORDER: 'Đề xuất bổ sung hàng tồn kho',
+  RECOMMEND_REORDER_INGREDIENT: 'Đề xuất bổ sung nguyên liệu',
+  RECOMMEND_REORDER_SKIP: 'Kiểm tra điều kiện đưa ra đề xuất nhập hàng',
+  RECOMMEND_REORDER_SKIP_THRESHOLD: 'Kiểm tra ngưỡng cần nhập bổ sung',
+  RECOMMEND_REORDER_NO_SUPPLIER: 'Kiểm tra nhà cung cấp trước khi đề xuất nhập',
+  RECOMMEND_REORDER_INACTIVE_SUPPLIER: 'Kiểm tra nhà cung cấp đang hoạt động',
+  SEND_SUPPLIER_EMAIL: 'Xử lý việc gửi email tới nhà cung cấp',
+};
+
+const AUDIT_REASON_TEXT: Record<string, string> = {
+  D4_CONTEXT_UNVERIFIED: 'Ngữ cảnh nghiệp vụ chưa được xác minh đầy đủ; Agent tạm dừng để tránh quyết định thiếu căn cứ.',
+  AGENT_SERVICE_TIMEOUT: 'AI Agent chưa phản hồi trong thời gian cho phép. Chưa xác nhận được kết quả kiểm tra. Hãy xem nhật ký phiên trước khi quét lại.',
+  AGENT_SERVICE_UNAVAILABLE: 'Hiện chưa kết nối được với AI Agent. Chưa xác nhận được kết quả xử lý.',
+  PROVIDER_UNAVAILABLE: 'Dịch vụ mô hình AI tạm thời không khả dụng. Chưa thể xác nhận việc lựa chọn và sử dụng công cụ.',
+  PROVIDER_TIMEOUT: 'Mô hình AI phản hồi quá chậm. Chưa thể hoàn tất phân tích.',
+  PROVIDER_REQUEST_FAILED: 'Yêu cầu gửi đến mô hình AI chưa thành công. Cần kiểm tra kết nối dịch vụ.',
+  LLM_UNAVAILABLE_OR_INVALID: 'Chưa nhận được kết quả hợp lệ từ mô hình AI. Agent tạm dừng phân tích.',
+  INVALID_INVENTORY_SCOPE: 'Phạm vi nguyên liệu cần phân tích chưa hợp lệ. Hãy chọn lại nguyên liệu.',
+  APPROVAL_REQUIRED: 'Kết quả cần người quản lý xem xét; chưa được phép tự tạo yêu cầu mua hàng.',
+  STALE_CONTEXT: 'Dữ liệu nguồn đã thay đổi hoặc không còn đủ căn cứ. Cần đánh giá lại.',
+  TOOL_DENIED: 'Công cụ chưa đáp ứng điều kiện thực thi hoặc quyền truy cập. Agent đã dừng an toàn.',
+  TRUSTED_PROVENANCE_MISSING_OR_STALE: 'Chưa có đủ dữ liệu nguồn đáng tin cậy để xác định nhu cầu nhập hàng.',
+  AI_DISABLED: 'Chức năng AI Agent đang bị tắt trong cấu hình nên bước xử lý không được chạy.',
+  STOCK_OK: 'Tồn kho được ghi nhận ở mức không cần cảnh báo theo ngưỡng hiện có.',
+  ABOVE_THRESHOLD: 'Tồn kho hiện cao hơn ngưỡng bổ sung; không cần tạo đề xuất mới.',
+  THRESHOLD_REACHED: 'Tồn kho đạt ngưỡng cần xem xét bổ sung.',
+  RECEIVED_BUT_LOW_STOCK: 'Đã có thông tin nhập hàng, nhưng mức tồn vẫn thấp theo kiểm tra.',
+  PENDING_INBOUND_SUPPLY: 'Đã có nguồn hàng đang chờ nhập; cần đối chiếu trước khi đề xuất bổ sung.',
+  PRODUCT_PENDING_DELETE: 'Sản phẩm đang chờ xóa nên không được tiếp tục xử lý theo luồng này.',
+  ACTIVE_PR_EXISTS: 'Đã có yêu cầu nhập hàng đang xử lý nên không tạo thêm yêu cầu trùng.',
+  SKIPPED_DUPLICATE: 'Bước tạo yêu cầu mới được bỏ qua để tránh trùng yêu cầu đang có.',
+  EXISTING_PR_SUPPLIER_INACTIVE: 'Đã có yêu cầu nhập hàng nhưng nhà cung cấp gắn với yêu cầu không còn hoạt động.',
+  ACTIVE_PR_SUPPLIER_INACTIVE: 'Yêu cầu nhập hàng đang mở có nhà cung cấp không còn hoạt động.',
+  NO_SUPPLIER: 'Chưa xác định được nhà cung cấp hợp lệ cho hàng cần nhập.',
+  NO_SUPPLIERS_MAPPED: 'Nguyên liệu hoặc sản phẩm chưa được liên kết với nhà cung cấp.',
+  SUPPLIERS_INACTIVE: 'Các nhà cung cấp phù hợp hiện không ở trạng thái hoạt động.',
+  PROPOSED: 'Hệ thống đã lập đề xuất để xem xét; chưa có căn cứ xác nhận đã đặt hàng.',
+  RECOMMENDED: 'Đã ghi nhận đề xuất bổ sung; chưa đồng nghĩa yêu cầu được phê duyệt.',
+  CREATED_PURCHASE_REQUEST: 'Đã ghi nhận việc tạo yêu cầu nhập hàng; vẫn cần kiểm tra trạng thái phê duyệt.',
+  CONVERTED_TO_PR: 'Đề xuất đã được chuyển thành yêu cầu nhập hàng.',
+  SERVER_ERROR: 'Tác vụ không hoàn tất do lỗi hệ thống được ghi nhận.',
+  DATABASE_ERROR: 'Tác vụ không hoàn tất do lỗi truy cập dữ liệu được ghi nhận.',
+  INVALID_DATA: 'Dữ liệu đầu vào không hợp lệ để tiếp tục tác vụ.',
+  SMTP_ERROR: 'Gửi email cho nhà cung cấp gặp lỗi.',
+  UNVERIFIED_SOURCE: 'Nguồn dữ liệu chưa được xác minh; chưa đủ căn cứ để tiếp tục.',
+  PERSISTED_EVIDENCE_UNAVAILABLE: 'Chưa có bằng chứng đã lưu đủ để xác nhận bước tiếp theo.',
+  FIXED_READ_IDENTITY_NO_VERIFIED_PLN: 'Chưa có kế hoạch được xác minh phù hợp với nguồn dữ liệu chỉ đọc.',
+  EXPIRED: 'Đã ghi nhận lô hàng hết hạn sử dụng.',
+  CRITICAL_EXPIRY: 'Đã ghi nhận lô hàng sắp hết hạn ở mức cần ưu tiên xử lý.',
+  NEAR_EXPIRY: 'Đã ghi nhận lô hàng cận hạn sử dụng.',
+  DENIED: 'Tác vụ bị từ chối theo kiểm tra quyền hoặc chính sách.',
+  SKIPPED: 'Bước này được bỏ qua; bản ghi không nêu lý do nghiệp vụ cụ thể.',
+  FAILED: 'Bước xử lý thất bại; bản ghi không cung cấp nguyên nhân cụ thể.',
+  SUCCESS: 'Hệ thống ghi nhận bước này hoàn tất; không đồng nghĩa mọi nghiệp vụ liên quan đã hoàn thành.',
+  WARNING: 'Hệ thống đã ghi nhận cảnh báo; cần xem tình trạng nghiệp vụ liên quan.',
+  RUNNING: 'Tác vụ đang được ghi nhận là xử lý; chưa có kết quả cuối cùng.',
+};
+
+const AUDIT_RESULT_TEXT: Record<string, string> = {
+  CREATED_PURCHASE_REQUEST: 'Đã tạo yêu cầu nhập',
+  SKIPPED_DUPLICATE: 'Không tạo trùng yêu cầu',
+  NO_SUPPLIER: 'Thiếu nhà cung cấp hợp lệ',
+  RECOMMENDED: 'Đã đề xuất, chưa phê duyệt',
+  CONVERTED_TO_PR: 'Đã chuyển thành yêu cầu nhập',
+  PROPOSED: 'Đã lập đề xuất',
+  STOCK_OK: 'Mức tồn được ghi nhận an toàn',
+  WARNING: 'Có cảnh báo',
+  VALIDATED: 'Đã kiểm tra hợp lệ',
+  DENIED: 'Từ chối theo chính sách',
+  SKIPPED_DISABLED: 'Bỏ qua vì Agent đang tắt',
+  SKIPPED: 'Đã bỏ qua bước xử lý',
+  FAILED: 'Bước xử lý thất bại',
+  SUCCESS: 'Đã ghi nhận bước xử lý hoàn tất',
+};
+
+export function auditActionText(event: AgentAuditEvent): string {
+  return AUDIT_ACTION_TEXT[event.action] || 'Sự kiện AI Agent chưa có mô tả nghiệp vụ được xác minh.';
+}
+
+export function auditReasonText(event: AgentAuditEvent): string {
+  const known = knownAgentReasonText(event.reason);
+  if (known) return known;
+  if (!event.reason && event.result && AUDIT_REASON_TEXT[event.result]) return AUDIT_REASON_TEXT[event.result];
+  if (event.action === 'AGENT_SERVICE_UNAVAILABLE') {
+    return 'Bản ghi cho biết đã xảy ra lỗi kết nối dịch vụ Agent; nguyên nhân chi tiết chưa được xác minh.';
+  }
+  return event.reason
+    ? 'Chưa có diễn giải được xác minh cho mã lý do này; xem mã kỹ thuật để đối chiếu.'
+    : 'Bản ghi chưa cung cấp lý do nghiệp vụ được xác minh.';
+}
+
+export function knownAgentReasonText(code?: string | null): string | null {
+  return code && Object.prototype.hasOwnProperty.call(AUDIT_REASON_TEXT, code)
+    ? AUDIT_REASON_TEXT[code]! : null;
+}
+
+export function agentTriggerLabel(trigger?: string | null): string {
+  switch (trigger) {
+    case 'MANUAL': case 'MANUAL_SCAN': case 'MANUAL_ADMIN_SCAN': return 'Người quản lý chủ động kiểm tra';
+    case 'SCHEDULED_CRON_SCAN': return 'Kiểm tra tự động theo lịch';
+    case 'ORDER_COMPLETED': return 'Sau khi hoàn tất đơn hàng';
+    case 'PURCHASE_RECEIVED': return 'Sau khi nhận hàng';
+    case 'INGREDIENT_WASTE': return 'Sau khi ghi nhận hao hụt';
+    case 'INGREDIENT_IMPORTED': case 'INVENTORY_IMPORTED': return 'Sau khi nhập kho';
+    case 'INVENTORY_ADJUSTED': return 'Sau khi điều chỉnh tồn kho';
+    case 'GET_AGENT_LOGS': return 'Khi tải nhật ký';
+    case 'SIMULATE_SALE': return 'Khi mô phỏng bán hàng';
+    default: return 'Chưa xác định nguồn kích hoạt';
+  }
+}
+
+/** A contradictory result must not be presented as verified business success. */
+export function auditStatusConflict(event: AgentAuditEvent): boolean {
+  const result = event.result;
+  if (!result) return false;
+  if (event.status === 'SUCCESS') {
+    return result === 'FAILED' || result === 'SKIPPED' ||
+      result === 'DENIED' || result.startsWith('SKIPPED_');
+  }
+  if (event.status === 'SKIPPED') {
+    return result === 'SUCCESS' || result === 'CREATED_PURCHASE_REQUEST' || result === 'RECOMMENDED';
+  }
+  if (event.status === 'FAILED') {
+    return result === 'SUCCESS' || result === 'CREATED_PURCHASE_REQUEST';
+  }
+  return false;
+}
+
+export function auditStatusForDisplay(event: AgentAuditEvent): AuditStatus {
+  return auditStatusConflict(event) ? 'UNAVAILABLE' : event.status;
+}
+export function auditResultText(event: AgentAuditEvent): string | null {
+  if (!event.result) return null;
+  if ((event.status === 'SUCCESS' && event.result === 'SUCCESS') ||
+      (event.status === 'SKIPPED' && event.result === 'SKIPPED') ||
+      (event.status === 'FAILED' && event.result === 'FAILED') ||
+      (event.status === 'RUNNING' && event.result === 'RUNNING')) return null;
+  return AUDIT_RESULT_TEXT[event.result] || 'Kết quả chưa có diễn giải nghiệp vụ được xác minh';
+}
 export function canReadRunSummary(isAdmin: boolean): boolean { return isAdmin; }
 
 /** HTTP 200 is not a business success. Only Backend's explicit status is evidence. */
@@ -98,7 +289,8 @@ export function validateSummary(value: unknown): AgentRunSummary {
   }
   // Server already restricts toolNames. Client also never renders arbitrary labels.
   const names = new Set(['getIngredientAvailability','getIngredientBatches','getRecipeRequirements',
-    'getSalesHistory','findIngredientSuppliers','calculateReorderQuantity','estimatePurchaseCost']);
+    'getSalesHistory','findIngredientSuppliers','calculateReorderQuantity','estimatePurchaseCost',
+    'getOpenPurchaseRequests','reconcilePurchaseDemand']);
   const selectedTools = row.selectedTools.slice(0, 100).filter((v: unknown) => {
     if (!v || typeof v !== 'object') return false;
     const t = v as Record<string, unknown>;

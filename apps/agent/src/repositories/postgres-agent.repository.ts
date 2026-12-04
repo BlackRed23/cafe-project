@@ -141,10 +141,12 @@ export class PostgresAgentRepository implements AgentRepository {
                         create: {
                             goal: 'ACT_REGISTERED_READ_ONLY',
                             intent: input.executionId ? 'GRAPH:' + input.executionId : 'GRAPH_READ',
-                            triggeredBy: input.actorId, idempotencyKey: key, status: 'RUNNING'
+                            triggeredBy: input.actorId === 'SYSTEM_READ_ONLY' ? null : input.actorId,
+                            idempotencyKey: key, status: 'RUNNING'
                         }
                     });
-                    if (execution.triggeredBy !== input.actorId || execution.idempotencyKey !== key) {
+                    if (execution.triggeredBy !== (input.actorId === 'SYSTEM_READ_ONLY' ? null : input.actorId) ||
+                        execution.idempotencyKey !== key) {
                         throw new Error('INVALID_ACT_CHECKPOINT');
                     }
                     const cycle = run.actCycle ?? 0;

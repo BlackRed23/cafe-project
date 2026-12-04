@@ -46,6 +46,19 @@ const SECTIONS: SettingSection[] = [
         helper: "Mức tồn kho tối thiểu mặc định dùng khi tạo tồn kho mới. Sản phẩm đã có ngưỡng riêng sẽ không bị ghi đè.",
         type: "number",
       },
+      {
+        key: "inventory.reorderPlanningPeriod",
+        label: "Chu kỳ lập kế hoạch nhập hàng",
+        helper: "Chọn và lưu chính sách của cửa hàng để AI Agent có căn cứ xác minh nhu cầu bổ sung. Đây không phải quyền tự động mua hàng.",
+        type: "select",
+        options: [{ value: "WEEKLY", label: "Hằng tuần (7 ngày)" }, { value: "MONTHLY", label: "Hằng tháng (30 ngày)" }, { value: "CUSTOM", label: "Tùy chỉnh" }],
+      },
+      {
+        key: "inventory.reorderPlanningCustomDays",
+        label: "Số ngày lập kế hoạch tùy chỉnh",
+        helper: "Chỉ áp dụng khi chọn chu kỳ tùy chỉnh, từ 1 đến 90 ngày.",
+        type: "number",
+      },
     ],
   },
   {
@@ -85,10 +98,13 @@ export const AdminSystemSettingsPage: React.FC = () => {
   const [initialValues, setInitialValues] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(true);
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [unsavedPolicyKeys, setUnsavedPolicyKeys] = useState<string[]>([]);
 
   const changedKeys = useMemo(
-    () => ALL_KEYS.filter((key) => values[key] !== initialValues[key]),
-    [values, initialValues]
+    () => ALL_KEYS.filter((key) =>
+      (key !== "inventory.reorderPlanningCustomDays" || values["inventory.reorderPlanningPeriod"] === "CUSTOM") &&
+      (values[key] !== initialValues[key] || unsavedPolicyKeys.includes(key))),
+    [values, initialValues, unsavedPolicyKeys]
   );
 
 
@@ -100,6 +116,8 @@ export const AdminSystemSettingsPage: React.FC = () => {
         const nextValues = buildValues(settings);
         setValues(nextValues);
         setInitialValues(nextValues);
+        setUnsavedPolicyKeys(settings.filter(setting =>
+          ["inventory.reorderPlanningPeriod", "inventory.reorderPlanningCustomDays"].includes(setting.key) && !setting.updatedAt).map(setting => setting.key));
       } catch {
         toast.error("Lỗi", "Không thể tải cài đặt hệ thống.");
       } finally {
@@ -115,6 +133,8 @@ export const AdminSystemSettingsPage: React.FC = () => {
   };
 
   const validateSetting = (key: string, value: string): string | null => {
+    if (key === "inventory.reorderPlanningPeriod" && !["WEEKLY", "MONTHLY", "CUSTOM"].includes(value)) return "Vui lòng chọn chu kỳ lập kế hoạch hợp lệ.";
+    if (key === "inventory.reorderPlanningCustomDays" && (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 90)) return "Số ngày phải là số nguyên từ 1 đến 90.";
     if (key === "store.email" && value.trim()) {
       const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
       if (!EMAIL_REGEX.test(value.trim())) {
@@ -177,6 +197,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
       const updatedLocalValue = key === "ai.scanCron" ? cronToTime(updated.value) : updated.value;
       setValues((prev) => ({ ...prev, [key]: updatedLocalValue }));
       setInitialValues((prev) => ({ ...prev, [key]: updatedLocalValue }));
+      if (updated.updatedAt) setUnsavedPolicyKeys(prev => prev.filter(item => item !== key));
       toast.success(getSuccessMessage(key, updated.value, fieldLabel));
 
       window.dispatchEvent(
@@ -222,6 +243,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
       }, {});
       setValues((prev) => ({ ...prev, ...updatedValues }));
       setInitialValues((prev) => ({ ...prev, ...updatedValues }));
+      setUnsavedPolicyKeys(prev => prev.filter(key => !updatedSettings.some(setting => setting.key === key && setting.updatedAt)));
       toast.success("Đã lưu tất cả cài đặt hệ thống.");
 
       updatedSettings.forEach((setting) => {
@@ -288,7 +310,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
 
             <div className="divide-y divide-slate-100">
               {section.fields.map((field) => {
-                const isChanged = values[field.key] !== initialValues[field.key];
+                const isChanged = changedKeys.includes(field.key);
                 const isSaving = savingKey === field.key;
                 return (
                   <div key={field.key} className="grid gap-4 px-5 py-4 lg:grid-cols-[260px_1fr_auto] lg:items-start">
@@ -296,7 +318,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
                       <label htmlFor={field.key} className="text-sm font-bold text-slate-800">
                         {field.label}
                       </label>
-                      <p className="mt-1 font-mono text-[12px] text-slate-400">{field.key}</p>
+                      {unsavedPolicyKeys.includes(field.key) && <p className="mt-1 text-xs text-amber-700">Đang dùng giá trị mặc định; chưa lưu chính sách của cửa hàng.</p>}
                       {field.helper && <p className="mt-1 text-xs text-slate-500">{field.helper}</p>}
                     </div>
 
@@ -335,7 +357,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
                         value={values[field.key] || field.options?.[0]?.value || ""}
                         onChange={(event) => handleChange(field.key, event.target.value)}
                         className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-800 shadow-sm outline-none transition focus:border-amber-700 focus:ring-4 focus:ring-amber-700/10 disabled:bg-slate-50"
-                        disabled={!!savingKey}
+                        disabled={!!savingKey || (field.key === "inventory.reorderPlanningCustomDays" && values["inventory.reorderPlanningPeriod"] !== "CUSTOM")}
                       >
                         {field.options?.map((option) => (
                           <option key={option.value} value={option.value}>
@@ -353,7 +375,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
                         maxLength={5000}
                         className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-800 shadow-sm outline-none transition focus:border-amber-700 focus:ring-4 focus:ring-amber-700/10 disabled:bg-slate-50"
                         placeholder={field.placeholder || "Nhập giá trị cài đặt..."}
-                        disabled={!!savingKey}
+                        disabled={!!savingKey || (field.key === "inventory.reorderPlanningCustomDays" && values["inventory.reorderPlanningPeriod"] !== "CUSTOM")}
                       />
                     )}
 
@@ -362,7 +384,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
                       variant={isChanged ? "primary" : "outline"}
                       size="sm"
                       isLoading={isSaving}
-                      disabled={!isChanged || !!savingKey}
+                      disabled={!isChanged || !!savingKey || (field.key === "inventory.reorderPlanningCustomDays" && values["inventory.reorderPlanningPeriod"] !== "CUSTOM")}
                       onClick={() => handleSave(field.key)}
                       className="w-full lg:w-auto"
                     >

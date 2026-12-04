@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { asyncHandler } from '../../common/async-handler';
 import { validateBody } from '../../common/validate';
 import { authenticate, requireRole } from '../auth/auth.middleware';
@@ -21,6 +21,8 @@ import { z } from 'zod';
 import { createAgentFrontendSummaryRouter } from './agent-frontend-summary.route';
 import { readIngredientSupplierEligibility } from '../supplier/supplier-eligibility.read';
 import { createGraphPurchasingAdminRouter } from './graph-purchasing-admin';
+import { getOpenPurchaseRequests, reconcilePurchaseDemand } from '../purchase/purchase.service';
+import { authorizeRestrictedAgentRead } from './agent-read-attestation';
 
 const router = Router();
 router.use(createAgentFrontendSummaryRouter());
@@ -28,6 +30,32 @@ router.use(createPurchaseProposalRouter());
 router.use(createGraphPurchasingAdminRouter());
 const canView = [authenticate, requireRole(['ADMIN', 'STAFF'])];
 const adminOnly = [authenticate, requireRole(['ADMIN'])];
+const readActor = async (req: Request, actorId: string, ingredientId: string) => {
+    if (actorId === 'SYSTEM_READ_ONLY') {
+        await authorizeRestrictedAgentRead(req, ingredientId);
+        return;
+    }
+    const actor = await prisma.user.findUnique({ where: { id: actorId },
+        select: { role: true, isActive: true } });
+    if (!actor?.isActive || actor.role !== 'ADMIN') throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
+};
+const agentReadQuery = z.strictObject({ actorId: z.string().trim().min(1).max(120) });
+router.get('/internal/ingredients/:ingredientId/open-purchase-requests', requireProposalService,
+    asyncHandler(async (req, res) => {
+        const parsed = agentReadQuery.safeParse(req.query);
+        if (!parsed.success) throw new HttpError(400, 'INVALID_AGENT_READ_PRINCIPAL');
+        await readActor(req, parsed.data.actorId, req.params.ingredientId);
+        sendSuccess(res, 200, 'Verified open purchase requests.',
+            await getOpenPurchaseRequests(req.params.ingredientId));
+    }));
+router.get('/internal/ingredients/:ingredientId/reconcile-purchase-demand', requireProposalService,
+    asyncHandler(async (req, res) => {
+        const parsed = agentReadQuery.safeParse(req.query);
+        if (!parsed.success) throw new HttpError(400, 'INVALID_AGENT_READ_PRINCIPAL');
+        await readActor(req, parsed.data.actorId, req.params.ingredientId);
+        sendSuccess(res, 200, 'Read-only purchase demand reconciliation.',
+            await reconcilePurchaseDemand(req.params.ingredientId));
+    }));
 
 router.get('/logs', ...canView, asyncHandler(getLogs));
 router.post('/scan-inventory', ...adminOnly, validateBody(scanInventorySchema), asyncHandler(scanInventory));
@@ -45,11 +73,7 @@ router.get('/demand-risk/:ingredientId', ...adminOnly, asyncHandler(async (req, 
 router.get('/internal/demand-risk/:ingredientId', requireProposalService, asyncHandler(async (req, res) => {
     const parsed = z.strictObject({ actorId: z.string().trim().min(1).max(120) }).safeParse(req.query);
     if (!parsed.success) throw new HttpError(400, 'INVALID_AGENT_READ_PRINCIPAL');
-    const actor = await prisma.user.findUnique({
-        where: { id: parsed.data.actorId },
-        select: { role: true, isActive: true }
-    });
-    if (!actor?.isActive || actor.role !== 'ADMIN') throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
+    await readActor(req, parsed.data.actorId, req.params.ingredientId);
     sendSuccess(res, 200, 'Authorized service read-only demand evidence.',
         await readIngredientDemandRisk(req.params.ingredientId));
 }));
@@ -61,10 +85,7 @@ router.get('/internal/ingredients/:ingredientId/supplier-eligibility', requirePr
     asyncHandler(async (req, res) => {
         const parsed = z.strictObject({ actorId: z.string().trim().min(1).max(120) }).safeParse(req.query);
         if (!parsed.success) throw new HttpError(400, 'INVALID_AGENT_READ_PRINCIPAL');
-        const actor = await prisma.user.findUnique({
-            where: { id: parsed.data.actorId }, select: { role: true, isActive: true }
-        });
-        if (!actor?.isActive || actor.role !== 'ADMIN') throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
+        await readActor(req, parsed.data.actorId, req.params.ingredientId);
         sendSuccess(res, 200, 'Current Backend supplier catalog; no availability attestation.',
             await readIngredientSupplierEligibility(req.params.ingredientId));
     }));

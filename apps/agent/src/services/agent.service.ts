@@ -136,9 +136,19 @@ const messageFromLog = (action?: string | null, result?: string | null, reason?:
     const normalizedResult = (result || '').toUpperCase();
     const normalizedReason = (reason || '').toUpperCase();
 
+    if (normalizedReason === 'AGENT_SERVICE_TIMEOUT') return 'AI Agent chưa phản hồi trong thời gian cho phép. Hãy kiểm tra nhật ký trước khi quét lại.';
+    if (normalizedReason === 'AGENT_SERVICE_UNAVAILABLE') return 'Hiện chưa kết nối được với AI Agent. Chưa xác nhận được kết quả xử lý.';
+    if (normalizedAction.startsWith('AGENT_LANGGRAPH_')) {
+        if (normalizedReason === 'PROVIDER_UNAVAILABLE') return 'Dịch vụ mô hình AI tạm thời không khả dụng. Chưa thể xác nhận việc lựa chọn và sử dụng công cụ.';
+        if (normalizedReason === 'D4_CONTEXT_UNVERIFIED') return 'Chưa đủ căn cứ nghiệp vụ để tiếp tục phân tích. Cần kiểm tra dữ liệu nguồn.';
+        if (normalizedReason === 'INVALID_INVENTORY_SCOPE') return 'Phạm vi nguyên liệu cần phân tích chưa hợp lệ.';
+        if (normalizedResult === 'SUCCESS') return 'AI Agent đã ghi nhận kết quả phân tích. Xem bằng chứng của phiên thực thi.';
+        return 'AI Agent đã tạm dừng tại bước cần kiểm tra thêm. Chưa xác nhận được kết quả nghiệp vụ.';
+    }
     if (normalizedAction === 'SCAN_INVENTORY_SESSION') {
         if (normalizedResult === 'SUCCESS') return 'AI Agent đã quét xong tồn kho.';
         if (normalizedResult === 'FAILED') return 'AI Agent quét tồn kho thất bại.';
+        if (normalizedResult === 'SKIPPED') return 'Phiên kiểm tra đã dừng, cần xem nhật ký để biết nguyên nhân.';
         return 'AI Agent đang quét tồn kho.';
     }
     if (normalizedResult === 'CREATED_PURCHASE_REQUEST') {
@@ -160,7 +170,7 @@ const messageFromLog = (action?: string | null, result?: string | null, reason?:
     if (normalizedResult === 'SKIPPED_DISABLED' || normalizedReason === 'AI_DISABLED') {
         return 'AI Agent đang tắt nên không thực hiện phân tích tồn kho.';
     }
-    if (normalizedReason === 'ABOVE_THRESHOLD' || normalizedReason === 'STOCK_OK' || normalizedResult === 'SKIPPED') {
+    if (normalizedReason === 'ABOVE_THRESHOLD' || normalizedReason === 'STOCK_OK') {
         return 'Tồn kho vẫn an toàn, chưa cần tạo yêu cầu nhập hàng.';
     }
     if (normalizedReason === 'AGENT_LOGIC_ERROR' || normalizedResult === 'FAILED' || normalizedReason === 'SERVER_ERROR') {
@@ -184,7 +194,8 @@ const messageFromLog = (action?: string | null, result?: string | null, reason?:
     if (normalizedReason === 'SUPPLIERS_INACTIVE' || normalizedReason === 'SUPPLIER_INACTIVE') return 'Nhà cung cấp không hoạt động';
     if (normalizedReason === 'PRODUCT_PENDING_DELETE') return 'Sản phẩm đang chờ xoá nên Agent không tạo yêu cầu nhập hàng.';
     if (normalizedResult === 'SKIPPED_DISABLED' || normalizedReason === 'AI_DISABLED') return 'AI Agent đang bị tắt trong cấu hình hệ thống.';
-    if (normalizedReason === 'ABOVE_THRESHOLD' || normalizedReason === 'STOCK_OK' || normalizedResult === 'SKIPPED') return 'Tồn kho vẫn đang ở mức an toàn nên Agent không tạo yêu cầu nhập hàng.';
+    if (normalizedReason === 'ABOVE_THRESHOLD' || normalizedReason === 'STOCK_OK') return 'Tồn kho vẫn đang ở mức an toàn nên Agent không tạo yêu cầu nhập hàng.';
+    if (normalizedResult === 'SKIPPED') return 'Tác vụ chưa được thực hiện đầy đủ. Cần đối chiếu lý do trong nhật ký.';
     if (normalizedAction === 'SEND_SUPPLIER_EMAIL' && normalizedResult === 'SUCCESS') return 'Email đặt hàng đã được gửi cho nhà cung cấp.';
     if (normalizedAction === 'SEND_SUPPLIER_EMAIL' && normalizedResult === 'FAILED') return 'Gửi email nhà cung cấp thất bại.';
     return 'Agent đã ghi nhận một sự kiện xử lý.';
@@ -1068,6 +1079,7 @@ export const agentService = {
                         SAFETY_BUFFER_DAYS,
                         Math.max(1, minThreshold)
                     );
+                    //tính nhu cầu hàng cần nhập
                     const delayBufferDays = DELAY_BUFFER_DAYS;
                     const bufferDays = SAFETY_BUFFER_DAYS;
 
@@ -1092,7 +1104,7 @@ export const agentService = {
                     const targetStock = averageDailyConsumption > 0
                         ? Math.ceil(baseDailySales * (planningDays + effectiveLeadTimeDays + bufferDays))
                         : Math.max(minThreshold * 2, minThreshold + convQty);
-                    const rawDeficit = Math.max(targetStock - availableStock, minThreshold - availableStock, 1);
+                    const rawDeficit = Math.max(targetStock - availableStock, minThreshold - availableStock, 0);
                     const neededPacks = Math.max(minOrderPacks, Math.ceil(rawDeficit / convQty));
                     const recommendedBaseQty = Math.ceil(neededPacks * convQty);
 
@@ -1232,8 +1244,11 @@ export const agentService = {
                         }
                     }
 
-                    // b. Stock threshold comparison
-                    if (availableStock > reorderPoint) {
+                    // b. Stock threshold comparison, including open requests when stock is now safe.
+                    const openIngPr = agentRepository.findOpenIngredientPurchaseRequest
+                        ? await agentRepository.findOpenIngredientPurchaseRequest(ingredient.id)
+                        : null;
+                    if (availableStock > reorderPoint && !openIngPr) {
                         const log = await agentRepository.createLog({
                             action: 'SCAN_INGREDIENT_STOCK_OK',
                             input: JSON.stringify(baseInput),
@@ -1260,7 +1275,7 @@ export const agentService = {
                     // delivery or stock. Hold duplicate procurement for ADMIN review.
                     const inboundReview = typeof agentRepository.readIngredientSupplyState === 'function'
                         ? await agentRepository.readIngredientSupplyState(ingredient.id) : undefined;
-                    if (inboundReview?.inboundOutstanding) {
+                    if (inboundReview?.inboundOutstanding && !openIngPr) {
                         const log = await agentRepository.createLog({
                             action: 'SCAN_INGREDIENT_INBOUND_REVIEW', input: JSON.stringify(baseInput),
                             output: JSON.stringify({ ...baseOutput, skipped: true, reason: 'PENDING_INBOUND_SUPPLY',
@@ -1278,24 +1293,81 @@ export const agentService = {
                         continue;
                     }
 
-                    const openIngPr = agentRepository.findOpenIngredientPurchaseRequest
-                        ? await agentRepository.findOpenIngredientPurchaseRequest(ingredient.id)
-                        : null;
                     if (openIngPr) {
-                        const reasoning = `Nguyên liệu "${ingredient.name}" đã có yêu cầu nhập hàng đang chờ xử lý, Agent không tạo thêm yêu cầu mới để tránh trùng.`;
+                        const requestItems = 'items' in openIngPr ? openIngPr.items : [];
+                        let outstandingBase = 0;
+                        let requestedBase = 0;
+                        let receivedBase = 0;
+                        const reviewReasons: string[] = [];
+                        for (const item of requestItems) {
+                            const snapshot = item.snapshot && typeof item.snapshot === 'object' && !Array.isArray(item.snapshot)
+                                ? item.snapshot as Record<string, unknown> : null;
+                            const poItems = item.purchaseOrderItems.filter(po =>
+                                !['CANCELLED', 'REJECTED', 'RECEIVED', 'COMPLETED'].includes(po.purchaseOrder.status));
+                            const snapshotFactor = snapshot?.baseUnit === unit &&
+                                Number.isFinite(Number(snapshot?.unitsPerPack)) && Number(snapshot?.unitsPerPack) > 0 &&
+                                snapshot?.quantity === item.quantity
+                                ? Number(snapshot.unitsPerPack) : null;
+                            const poFactor = poItems.length > 0 && poItems.every(po =>
+                                po.unit === poItems[0].unit && Number(po.conversionToBase) === Number(poItems[0].conversionToBase))
+                                ? Number(poItems[0].conversionToBase) : null;
+                            const factor = snapshotFactor ?? poFactor;
+                            if (!factor || !Number.isFinite(factor) || factor <= 0 ||
+                                (snapshot && snapshot.baseUnit !== unit) ||
+                                (poItems.length > 0 && poItems.some(po => Number(po.conversionToBase) !== factor)) ||
+                                (poFactor && !snapshotFactor && poItems.reduce((sum, po) => sum + po.quantityOrdered, 0) !== item.quantity)) {
+                                reviewReasons.push(`Không xác minh được quy đổi giao dịch ${item.requestId}.`);
+                                continue;
+                            }
+                            const prOutstanding = Math.max(0, item.quantity - item.quantityReceived) * factor;
+                            const poOutstanding = poItems.reduce((sum, po) =>
+                                sum + Math.max(0, po.quantityOrdered - po.quantityReceived) * factor, 0);
+                            if (poItems.length > 0 && Math.abs(prOutstanding - poOutstanding) > 0.001) {
+                                reviewReasons.push(`Số lượng PR và PO ${item.requestId} chưa khớp; cần ADMIN kiểm tra.`);
+                            }
+                            requestedBase += item.quantity * factor;
+                            receivedBase += item.quantityReceived * factor;
+                            outstandingBase += prOutstanding;
+                            // Historical planning dates may be absent or differ from current policy.
+                            // An explicit incompatible purpose still requires human review.
+                            if (snapshot?.planningPolicy !== 'INGREDIENT_TARGET_STOCK_V1') {
+                                reviewReasons.push(`Chưa xác minh được mục đích mua hàng ${item.requestId} phù hợp nhu cầu hiện tại.`);
+                            }
+                        }
+                        if (requestItems.length === 0) reviewReasons.push('Thiếu chi tiết số lượng yêu cầu nhập.');
+                        const newDemandBase = Math.max(0, targetStock - availableStock);
+                        const verified = reviewReasons.length === 0;
+                        const deltaBase = verified ? newDemandBase - outstandingBase : null;
+                        const decision = verified ? deltaBase! > 0 ? 'INCREASE' : deltaBase! < 0 ? 'DECREASE' : 'KEEP' : 'ADMIN_REVIEW';
+                        const message = !verified
+                            ? `Nguyên liệu ${ingredient.name} có yêu cầu nhập đang xử lý. Cần ADMIN đối chiếu chứng cứ giao dịch và nhu cầu hiện tại trước khi điều chỉnh.`
+                            : deltaBase! > 0
+                                ? `Nguyên liệu ${ingredient.name} đang có yêu cầu nhập ${outstandingBase} ${unit}. Nhu cầu hiện tại là ${newDemandBase} ${unit}. AI Agent đề xuất bổ sung ${deltaBase} ${unit}. Cần quản lý xem xét và xác nhận.`
+                                : deltaBase! < 0
+                                    ? `Nguyên liệu ${ingredient.name} đang có yêu cầu nhập ${outstandingBase} ${unit}. Nhu cầu hiện tại giảm còn ${newDemandBase} ${unit}. AI Agent đề xuất giảm ${-deltaBase!} ${unit} để tránh nhập dư. Cần quản lý xem xét và xác nhận.`
+                                    : `Yêu cầu nhập ${outstandingBase} ${unit} ${ingredient.name} vẫn phù hợp với nhu cầu hiện tại. AI Agent đề xuất giữ nguyên yêu cầu.`;
+                        const reasoning = `${message} Agent không tự tạo hoặc sửa yêu cầu nhập. ${reviewReasons.join(' ')}`;
                         const log = await agentRepository.createLog({
-                            action: 'SCAN_INGREDIENT_SKIP_DUPLICATE',
+                            action: 'SCAN_INGREDIENT_RECONCILE_PURCHASE_REQUEST',
                             input: JSON.stringify(baseInput),
                             output: JSON.stringify({
                                 ...baseOutput,
                                 skipped: true,
                                 reason: 'ACTIVE_PR_EXISTS',
                                 purchaseRequestId: openIngPr.id,
-                                message: `AI Agent bỏ qua nguyên liệu ${ingredient.name} vì đã có yêu cầu nhập hàng đang xử lý.`,
-                                notification: notificationForDuplicatePurchaseRequest(ingredient.name, openIngPr.id)
+                                purchaseRequestStatus: openIngPr.status,
+                                purchaseRequestIds: requestItems.map(item => item.requestId),
+                                requestedBase, receivedBase, outstandingBase, newDemandBase, deltaBase,
+                                rawDeficit, recommendedBaseQty, decision, reviewReasons,
+                                requiresAdminApproval: true,
+                                message,
+                                notification: { type: verified ? 'info' : 'warning',
+                                    title: 'Đối chiếu yêu cầu nhập nguyên liệu', description: message,
+                                    actionLabel: 'Xem yêu cầu nhập hàng',
+                                    actionUrl: `/admin/purchase-requests/${openIngPr.id}` }
                             }),
                             reasoning,
-                            result: 'SKIPPED_DUPLICATE',
+                            result: verified ? 'RECONCILED' : 'ADMIN_REVIEW',
                             fallback_used: true,
                             reference_type: 'Ingredient',
                             reference_id: ingredient.id,
@@ -1423,8 +1495,13 @@ export const agentService = {
                         results.push(toLogDto(log));
                         continue;
                     }
+                    const planningStartedAt = new Date();
+                    const planningEndsAt = new Date(planningStartedAt.getTime() +
+                        (planningDays + effectiveLeadTimeDays + bufferDays) * 86400000);
                     const proposal = await agentRepository.proposeIngredientPurchase(
-                        ingredient, activeSupplierLink, recommendedBaseQty, reasoning, userId);
+                        ingredient, activeSupplierLink, recommendedBaseQty, reasoning, userId, undefined,
+                        { period: settings.reorderPlanningPeriod, days: planningDays,
+                            startedAt: planningStartedAt.toISOString(), endsAt: planningEndsAt.toISOString() });
                     createdProposals.push(proposal);
                     ingredientProposalCreatedCount++;
                     const log = await agentRepository.createLog({
@@ -1699,6 +1776,10 @@ export const agentService = {
     async runScan(triggerType: 'SCHEDULED' | 'MANUAL' = 'SCHEDULED') {
         // Trusted local worker entry point. Never pass a system actor into a user write path.
         requireInternalSecret();
+        if (await agentRepository.getSettingValue('ai.enabled') === 'false') {
+            return { principal: 'system', triggerType, mode: 'DISABLED', totalChecked: 0,
+                lowStockProductIds: [], purchaseWritesBlocked: true };
+        }
         const inventories = await agentRepository.findInventories();
         const lowStock = inventories.filter(inventory => inventory.quantity - inventory.reservedStock <= inventory.minThreshold);
         const summary = {
@@ -1713,7 +1794,11 @@ export const agentService = {
             reasoning: 'Read-only stock threshold analysis; system purchasing disabled pending requester design.',
             fallback_used: false
         });
-        return summary;
+        const { runScheduledReadOnlyAnalysis } = await import('./restricted-analysis');
+        const graph = process.env.AGENT_GRAPH_READONLY === 'YES' &&
+            process.env.AGENT_GRAPH_PG_READONLY === 'YES'
+            ? await runScheduledReadOnlyAnalysis() : { status: 'GRAPH_DISABLED', scans: [] };
+        return { ...summary, graph };
     },
 
     async createLog(data: Parameters<typeof agentRepository.createLog>[0]) {

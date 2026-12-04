@@ -40,6 +40,8 @@ export const purchaseInclude = {
     }
 } satisfies Prisma.PurchaseRequestInclude;
 
+// truy vấn và yêu cầu nhập hàng 
+
 export type PurchaseRequestRecord = Prisma.PurchaseRequestGetPayload<{ include: typeof purchaseInclude }>;
 export const ACTIVE_PURCHASE_REQUEST_STATUSES = [
     PurchaseRequestStatus.PENDING,
@@ -643,7 +645,7 @@ export const purchaseRepository = {
                             data: { status: finished ? 'RECEIVED' : partial ? 'PARTIALLY_RECEIVED' : 'CONFIRMED' } });
                     }
 
-                    return tx.purchaseRequest.update({
+                    const updated = await tx.purchaseRequest.update({
                         where: { id: request.id },
                         data: {
                             status: newStatus,
@@ -652,6 +654,7 @@ export const purchaseRepository = {
                         },
                         include: purchaseInclude
                     });
+                    return { ...updated, receiptId: goodsReceipt.id };
                 }, { timeout: 25000 });
             } catch (error) {
                 lastError = error;

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ALLOWED_PRODUCT_UNITS } from '../../common/units';
 
-const unitSchema = z.enum(ALLOWED_PRODUCT_UNITS, {
+const unitSchema = z.enum([...ALLOWED_PRODUCT_UNITS, 'ly', 'lon', 'cái'] as const, {
     message: 'Unit is not supported.'
 });
 

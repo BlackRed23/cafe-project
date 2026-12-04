@@ -258,7 +258,7 @@ test('BACKEND policy attested + supplier UNKNOWN yields draft review candidate, 
         reorderPolicy: {
             targetStock: '15000', dailyConsumption: '5000', demandRecords: 30,
             supplierId: 'supplier-milk', policyVersion: 'OBSERVED_CONSUMPTION_V1',
-            settingsSource: 'DATABASE', planningDays: 2, safetyDays: 1,
+            settingsSource: 'DATABASE', planningPeriod: 'CUSTOM', planningDays: 2, safetyDays: 1,
             policyUpdatedAt: f.context.now
         }
     };

@@ -20,10 +20,15 @@ import { DataTable } from "../../components/admin/DataTable";
 import { useAuth } from "../../contexts/AuthContext";
 import { Plus, Edit2, Trash2, Coffee, RefreshCw, Pause } from "lucide-react";
 
-export const AdminProductsPage: React.FC = () => <LegacyAdminProductsPage />;
+type AdminProductView = "products" | "recipes";
 
-const LegacyAdminProductsPage: React.FC = () => {
+export const AdminProductsPage: React.FC<{ view?: AdminProductView }> = ({ view = "products" }) => (
+  <LegacyAdminProductsPage view={view} />
+);
+
+const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view }) => {
   const navigate = useNavigate();
+  const isRecipeView = view === "recipes";
   const { isStaff } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -160,11 +165,12 @@ const LegacyAdminProductsPage: React.FC = () => {
       "/images/product-fallback.jpg";
   };
 
-  const activeProducts = products.filter(p => p.isActive !== false && !p.pendingDeleteUntil);
-  const inactiveProducts = products.filter(p => p.isActive === false && !p.pendingDeleteUntil);
-  const pendingDeleteProducts = products.filter(p => !!p.pendingDeleteUntil);
+  const visibleProducts = isRecipeView ? products.filter(p => p.requiresRecipe === true) : products;
+  const activeProducts = visibleProducts.filter(p => p.isActive !== false && !p.pendingDeleteUntil);
+  const inactiveProducts = visibleProducts.filter(p => p.isActive === false && !p.pendingDeleteUntil);
+  const pendingDeleteProducts = visibleProducts.filter(p => !!p.pendingDeleteUntil);
 
-  const filteredProducts = products.filter((p) => {
+  const filteredProducts = visibleProducts.filter((p) => {
     if (statusFilter === "ACTIVE" && (p.isActive === false || !!p.pendingDeleteUntil)) return false;
     if (statusFilter === "INACTIVE" && (p.isActive !== false || !!p.pendingDeleteUntil)) return false;
     if (statusFilter === "PENDING_DELETE" && !p.pendingDeleteUntil) return false;
@@ -269,7 +275,7 @@ const LegacyAdminProductsPage: React.FC = () => {
       className: "text-right",
       render: (product: Product) => {
         const recipeLink = <Button size="sm" variant="outline" onClick={() => setRecipeProduct(product)}>Công thức</Button>;
-        if (isStaff) return recipeLink;
+        if (isStaff || isRecipeView) return recipeLink;
         if (product.pendingDeleteUntil) {
           const daysLeft = Math.ceil((new Date(product.pendingDeleteUntil).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
           const isPurgable = daysLeft <= 0;
@@ -324,7 +330,7 @@ const LegacyAdminProductsPage: React.FC = () => {
     <>
     <div className="product-workspace flex flex-col gap-6">
       <div className="product-heading">
-        <div><p className="product-eyebrow">COFFEE INV / Danh mục kinh doanh</p><h1>Quản lý sản phẩm</h1><p>Thông tin rõ ràng. Hương vị nhất quán.</p></div>
+        <div><p className="product-eyebrow">COFFEE INV / Danh mục kinh doanh</p><h1>{isRecipeView ? "Thực đơn pha chế" : "Quản lý sản phẩm"}</h1><p>{isRecipeView ? "Các món cần công thức và định lượng. Chọn Công thức để xem hoặc quản lý phiên bản." : "Thông tin rõ ràng. Hương vị nhất quán."}</p></div>
         <Button variant="outline" onClick={fetchData} disabled={isDeleting || isDeactivating || isPurging || !!busyId}><RefreshCw size={16} /> Tải lại</Button>
       </div>
       {/* Page action bar */}
@@ -332,10 +338,10 @@ const LegacyAdminProductsPage: React.FC = () => {
         <div className="flex items-center gap-2">
           <Coffee size={16} className="text-amber-800" />
           <span className="text-sm font-semibold text-slate-600">
-            {products.length} sản phẩm trong hệ thống
+            {visibleProducts.length} {isRecipeView ? "món cần công thức" : "sản phẩm trong hệ thống"}
           </span>
         </div>
-        {!isStaff && (
+        {!isStaff && !isRecipeView && (
           <Link to="/admin/products/create">
             <Button className="flex items-center gap-1.5 w-full sm:w-auto">
               <Plus size={16} /> Thêm sản phẩm
@@ -363,7 +369,7 @@ const LegacyAdminProductsPage: React.FC = () => {
                       : "text-slate-500 hover:text-slate-700 hover:bg-slate-200/50"
                   }`}
                 >
-                  {status === "ALL" && `Tất cả (${products.length})`}
+                  {status === "ALL" && `Tất cả (${visibleProducts.length})`}
                   {status === "ACTIVE" && `Đang bán (${activeProducts.length})`}
                   {status === "INACTIVE" && `Ngưng bán (${inactiveProducts.length})`}
                   {status === "PENDING_DELETE" && `Chờ xoá (${pendingDeleteProducts.length})`}
@@ -387,18 +393,18 @@ const LegacyAdminProductsPage: React.FC = () => {
         </div>
       )}
 
-      {error && products.length === 0 ? null : products.length === 0 ? (
+      {error && visibleProducts.length === 0 ? null : visibleProducts.length === 0 ? (
         <EmptyState
-          title="Chưa có sản phẩm"
-          description="Hệ thống chưa có sản phẩm nào. Nhấn Thêm sản phẩm để bắt đầu."
-          actionText={isStaff ? undefined : "Thêm sản phẩm đầu tiên"}
-          actionPath="/admin/products/create"
+          title={isRecipeView ? "Chưa có món cần công thức" : "Chưa có sản phẩm"}
+          description={isRecipeView ? "Chưa có sản phẩm nào được phân loại cần công thức. Hãy kiểm tra phân loại trong Quản lý sản phẩm." : "Hệ thống chưa có sản phẩm nào. Nhấn Thêm sản phẩm để bắt đầu."}
+          actionText={isRecipeView ? "Đến Quản lý sản phẩm" : isStaff ? undefined : "Thêm sản phẩm đầu tiên"}
+          actionPath={isRecipeView ? "/admin/products" : "/admin/products/create"}
         />
       ) : (
         <DataTable
           columns={columns}
           data={filteredProducts}
-          caption="Danh sách sản phẩm · lọc và phân trang trên dữ liệu đã tải"
+          caption={isRecipeView ? "Các món cần công thức · chọn Công thức để xem và quản lý phiên bản" : "Danh sách sản phẩm · lọc và phân trang trên dữ liệu đã tải"}
           searchPlaceholder="Tìm tên hoặc SKU..."
           searchValue={search}
           onSearchChange={setSearch}

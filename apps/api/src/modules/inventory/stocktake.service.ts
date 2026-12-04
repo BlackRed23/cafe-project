@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { prisma, Prisma, StockCountStatus, UserRole } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
 import { isIngredientBatchUsable } from '../../common/ingredient-batch-availability';
+import { scanCommittedBusinessEvent } from '../agent/agent.client';
 import type { StocktakeCreateInput, StocktakeEntryInput, StocktakeSubmitInput, StocktakeDecisionInput } from './stocktake.validator';
 
 export class StocktakeScopeDenied extends HttpError {
@@ -131,7 +132,7 @@ const prove = async (tx: DB, ingredientId: string, from: bigint, until: bigint,
     }
     return selected;
 };
-const controlled = (tx: DB, id: string, cb: (session: Awaited<ReturnType<typeof readSession>>) => Promise<unknown>) =>
+const controlled = <T>(tx: DB, id: string, cb: (session: Awaited<ReturnType<typeof readSession>>) => Promise<T>) =>
     tx.stockCount.findUnique({ where: { id } }).then(async () => {
         await tx.$queryRaw`SELECT "id" FROM "StockCount" WHERE "id" = ${id} FOR UPDATE`;
         return cb(await readSession(tx, id));
@@ -267,7 +268,7 @@ export const stocktakeService = {
 
     async approve(id: string, input: StocktakeSubmitInput, actor: Actor) {
         admin(actor);
-        return prisma.$transaction(async tx => {
+        const result = await prisma.$transaction(async tx => {
             const s = await readSession(tx, id);
             await lockIngredients(tx, asScope(s.scope));
             return controlled(tx, id, async current => {
@@ -339,6 +340,12 @@ export const stocktakeService = {
                 return { ...await details(tx, id, actor), replayed: false };
             });
         }, { timeout: 25000 });
+        if (!result.replayed && !('blockedForInvestigation' in result) &&
+            result.session.status === StockCountStatus.COMPLETED) {
+            scanCommittedBusinessEvent('STOCKTAKE_APPROVED', id, actor.id)
+                .catch(() => console.error('[AI_AGENT] Failed to scan inventory after stocktake approval'));
+        }
+        return result;
     },
 
     async reject(id: string, input: StocktakeDecisionInput, actor: Actor) {

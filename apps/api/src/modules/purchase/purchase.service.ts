@@ -1,5 +1,7 @@
-import { PurchaseRequestStatus } from '@cafe-project/database';
+import { PurchaseRequestStatus, Prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
+
+// sử lý yêu cầu nhập hàng 
 
 const serializeAgentLogField = (value: unknown): string | null => {
     if (value === undefined || value === null) return null;
@@ -16,11 +18,100 @@ import { ACTIVE_PURCHASE_REQUEST_MESSAGE, purchaseRepository, type PurchaseReque
 import { AI_LN_DUPLICATE_NEED, AI_LN_STALE_SOURCE,
     automaticNeedIdentity } from './purchase-need.guard';
 import type { CreatePurchaseRequestInput, MarkPurchaseRequestPaidInput, PurchaseRequestFiltersInput, ReceivePurchaseRequestInput, RejectPurchaseRequestInput } from './purchase.validator';
-import { scanInventoryViaAgentService } from '../agent/agent.client';
+import { scanCommittedBusinessEvent } from '../agent/agent.client';
 import { getOptionalSettingValue } from '../system-setting/system-setting.service';
 import { prisma } from '@cafe-project/database';
 import { createHash, randomUUID } from 'node:crypto';
+import { ingredientService } from '../ingredient/ingredient.service';
 const totalForItem = (quantity: number, unitPrice: number | null): number => quantity * (unitPrice ?? 0);
+
+/** Read-only transaction evidence. Current supplier terms never substitute for historical conversion. */
+export async function getOpenPurchaseRequests(ingredientId: string) {
+    const ingredient = await prisma.ingredient.findUnique({ where: { id: ingredientId },
+        select: { id: true, name: true, baseUnit: true, rowVersion: true } });
+    if (!ingredient) throw new HttpError(404, 'Ingredient not found.');
+    const rows = await prisma.purchaseRequestItem.findMany({
+        where: { ingredientId, request: { status: { in: ['PENDING', 'APPROVED', 'SENT'] } } },
+        include: { request: { select: { id: true, status: true, createdAt: true, updatedAt: true,
+            supplierId: true, agentProposal: { select: { snapshot: true, version: true, contentHash: true } } } },
+            purchaseOrderItems: { include: { purchaseOrder: { select: { id: true, status: true,
+                confirmedAt: true, updatedAt: true } } } } },
+        orderBy: { id: 'asc' }, take: 101
+    });
+    const issues: string[] = [];
+    if (rows.length > 100) issues.push('REQUEST_LIMIT_EXCEEDED');
+    const items = rows.slice(0, 100).map(row => {
+        const snapshot = row.request.agentProposal?.snapshot;
+        const prior = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)
+            ? snapshot as Record<string, unknown> : null;
+        const orders = row.purchaseOrderItems.filter(po =>
+            !['CANCELLED', 'REJECTED', 'COMPLETED'].includes(po.purchaseOrder.status));
+        const snapshotFactor = typeof prior?.unitsPerPack === 'string' || typeof prior?.unitsPerPack === 'number'
+            ? String(prior.unitsPerPack) : '';
+        const factorFromSnapshot = prior?.ingredientId === ingredientId &&
+            prior.baseUnit === ingredient.baseUnit && prior.quantity === row.quantity &&
+            prior.supplierId === row.request.supplierId &&
+            typeof prior.unit === 'string' && /^\d{1,16}(\.\d{1,6})?$/.test(snapshotFactor) &&
+            new Prisma.Decimal(snapshotFactor).gt(0)
+            ? new Prisma.Decimal(snapshotFactor) : null;
+        const factorFromOrder = orders.length && orders.every(po =>
+            po.unit === orders[0]!.unit && po.conversionToBase.eq(orders[0]!.conversionToBase)) &&
+            orders.reduce((sum, po) => sum + po.quantityOrdered, 0) === row.quantity
+            ? orders[0]!.conversionToBase : null;
+        const factor = factorFromSnapshot ?? factorFromOrder;
+        const itemIssues: string[] = [];
+        if (!factor || factor.lte(0) || (factorFromSnapshot && factorFromOrder && !factorFromSnapshot.eq(factorFromOrder)))
+            itemIssues.push('HISTORICAL_CONVERSION_UNVERIFIED');
+        if (prior?.planningPolicy !== 'INGREDIENT_TARGET_STOCK_V1') itemIssues.push('PURCHASING_PURPOSE_UNVERIFIED');
+        if (row.quantityReceived < 0 || row.quantityReceived > row.quantity) itemIssues.push('RECEIPT_CONFLICT');
+        if (orders.length && orders.some(po => !po.purchaseOrder.confirmedAt)) itemIssues.push('DELIVERY_TIMING_UNVERIFIED');
+        const ordered = new Prisma.Decimal(row.quantity);
+        const received = new Prisma.Decimal(row.quantityReceived);
+        const outstanding = factor ? Prisma.Decimal.max(ordered.sub(received), 0).mul(factor) : null;
+        if (factor && orders.length) {
+            const orderOutstanding = orders.reduce((sum, po) => sum.add(
+                Prisma.Decimal.max(new Prisma.Decimal(po.quantityOrdered - po.quantityReceived), 0)
+                    .mul(po.conversionToBase)), new Prisma.Decimal(0));
+            if (!outstanding!.eq(orderOutstanding)) itemIssues.push('PR_PO_OUTSTANDING_CONFLICT');
+        }
+        issues.push(...itemIssues.map(code => `${row.id}:${code}`));
+        return { requestId: row.request.id, requestItemId: row.id, status: row.request.status,
+            supplierId: row.request.supplierId, purchaseUnit: typeof prior?.unit === 'string' ? prior.unit : orders[0]?.unit ?? null,
+            conversionToBase: factor?.toString() ?? null, originalQuantity: row.quantity,
+            receivedQuantity: row.quantityReceived, outstandingBase: outstanding?.toString() ?? null,
+            purpose: typeof prior?.planningPolicy === 'string' ? prior.planningPolicy : null,
+            proposalVersion: row.request.agentProposal?.version ?? null,
+            contentHash: row.request.agentProposal?.contentHash ?? null,
+            purchaseOrderIds: orders.map(po => po.purchaseOrder.id),
+            requestUpdatedAt: row.request.updatedAt.toISOString(), issues: itemIssues };
+    });
+    return { ingredientId, ingredientName: ingredient.name, baseUnit: ingredient.baseUnit,
+        ingredientVersion: ingredient.rowVersion, capturedAt: new Date().toISOString(),
+        items, evidenceComplete: issues.length === 0, issues };
+}
+
+export async function reconcilePurchaseDemand(ingredientId: string) {
+    const open = await getOpenPurchaseRequests(ingredientId);
+    const issues = [...open.issues];
+    let plan: Awaited<ReturnType<typeof ingredientService.calculateReorderQuantity>> | null = null;
+    try { plan = await ingredientService.calculateReorderQuantity({ ingredientId }); }
+    catch { issues.push('CURRENT_PLANNING_UNVERIFIED'); }
+    const current = await prisma.ingredient.findUnique({ where: { id: ingredientId }, select: { rowVersion: true } });
+    if (!current || current.rowVersion !== open.ingredientVersion ||
+        (plan && plan.ingredientVersion !== current.rowVersion)) issues.push('STALE_INVENTORY');
+    const outstanding = open.items.reduce((sum, item) => sum.add(item.outstandingBase ?? 0), new Prisma.Decimal(0));
+    const demand = plan ? Prisma.Decimal.max(new Prisma.Decimal(plan.targetStock).sub(plan.usableStock), 0) : null;
+    const delta = issues.length || !demand ? null : demand.sub(outstanding);
+    const decision = delta === null ? 'ADMIN_REVIEW' : delta.gt(0) ? 'INCREASE' : delta.lt(0) ? 'DECREASE' : 'KEEP';
+    return { ingredientId, ingredientName: open.ingredientName, baseUnit: open.baseUnit,
+        usableStock: plan?.usableStock ?? null, targetStock: plan?.targetStock ?? null,
+        grossDemandBase: demand?.toString() ?? null, outstandingBase: open.evidenceComplete ? outstanding.toString() : null,
+        deltaBase: delta?.toString() ?? null, decision, reasons: issues,
+        purchaseRequestIds: [...new Set(open.items.map(item => item.requestId))],
+        purchaseOrderIds: [...new Set(open.items.flatMap(item => item.purchaseOrderIds))],
+        ingredientVersion: open.ingredientVersion, capturedAt: new Date().toISOString(),
+        evidenceComplete: issues.length === 0, requiresHumanReview: true };
+}
 
 type PurchaseEmailItem = Omit<PurchaseRequestRecord['items'][number], 'ingredient'> & {
     ingredient?: PurchaseRequestRecord['items'][number]['ingredient'];
@@ -580,17 +671,8 @@ export const purchaseService = {
                 }
             });
 
-            const productIds = received.items.map((item) => item.productId).filter((pid): pid is string => Boolean(pid));
-            const ingredientIds = received.items.map((item) => item.ingredientId).filter((iid): iid is string => Boolean(iid));
-            if (productIds.length > 0 || ingredientIds.length > 0) {
-                scanInventoryViaAgentService({
-                    ...(productIds.length > 0 ? { productIds } : {}),
-                    ...(ingredientIds.length > 0 ? { ingredientIds, scope: 'INGREDIENT' as const } : {}),
-                    triggerType: 'PURCHASE_RECEIVED',
-                    sourceType: 'PURCHASE_REQUEST',
-                    sourceId: id,
-                    note: 'Purchase request received'
-                }, userId).catch((error) => {
+            if ('receiptId' in received && typeof received.receiptId === 'string') {
+                scanCommittedBusinessEvent('PURCHASE_RECEIVED', received.receiptId, userId).catch((error) => {
                     console.error('[AI_AGENT] Failed to scan inventory after purchase receive', error);
                 });
             }

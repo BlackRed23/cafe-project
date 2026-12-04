@@ -130,6 +130,9 @@ function buildAgentNotification(log: AgentLog): Notification | null {
   } else if (reason === "LOW_STOCK" || reason === "OUT_OF_STOCK" || result === "LOW_STOCK" || result === "OUT_OF_STOCK") {
     title = `Sản phẩm "${pName}" cần nhập hàng.`;
     type = "warning";
+  } else if (action === "SCAN_INGREDIENT_RECONCILE_PURCHASE_REQUEST" || (reason === "ACTIVE_PR_EXISTS" && (result === "ADMIN_REVIEW" || result === "RECONCILED"))) {
+    title = "Đối chiếu yêu cầu nhập nguyên liệu";
+    type = result === "ADMIN_REVIEW" ? "warning" : "info";
   } else if (reason === "ACTIVE_PR_EXISTS" || result === "SKIPPED_DUPLICATE") {
     title = `Đã có yêu cầu nhập hàng chờ bạn xác nhận`;
     type = "info";
@@ -249,64 +252,64 @@ function buildNotifications(
 const ICON_MAP = {
   low_stock: {
     icon: <AlertTriangle size={16} />,
-    bg: "bg-amber-50",
-    border: "border-amber-200",
+    bg: "bg-[var(--admin-soft)]",
+    border: "border-[var(--admin-line)]",
     color: "text-amber-700",
     dot: "bg-amber-500",
   },
   purchase_request: {
     icon: <ShoppingCart size={16} />,
-    bg: "bg-blue-50",
-    border: "border-blue-200",
+    bg: "bg-[var(--admin-soft)]",
+    border: "border-[var(--admin-line)]",
     color: "text-blue-700",
     dot: "bg-blue-500",
   },
   agent_error: {
     icon: <Bot size={16} />,
-    bg: "bg-rose-50",
-    border: "border-rose-200",
+    bg: "bg-[var(--admin-soft)]",
+    border: "border-[var(--admin-line)]",
     color: "text-rose-700",
     dot: "bg-rose-500",
   },
   agent_success: {
     icon: <CheckCircle size={16} />,
-    bg: "bg-emerald-50",
-    border: "border-emerald-200",
+    bg: "bg-[var(--admin-soft)]",
+    border: "border-[var(--admin-line)]",
     color: "text-emerald-700",
     dot: "bg-emerald-500",
   },
   new_order: {
     icon: <ClipboardList size={16} />,
-    bg: "bg-purple-50",
-    border: "border-purple-200",
+    bg: "bg-[var(--admin-soft)]",
+    border: "border-[var(--admin-line)]",
     color: "text-purple-700",
     dot: "bg-purple-500",
   },
   success: {
     icon: <CheckCircle size={16} />,
-    bg: "bg-emerald-50",
-    border: "border-emerald-200",
+    bg: "bg-[var(--admin-soft)]",
+    border: "border-[var(--admin-line)]",
     color: "text-emerald-700",
     dot: "bg-emerald-500",
   },
   error: {
     icon: <X size={16} />,
-    bg: "bg-rose-50",
-    border: "border-rose-200",
+    bg: "bg-[var(--admin-soft)]",
+    border: "border-[var(--admin-line)]",
     color: "text-rose-700",
     dot: "bg-rose-500",
   },
   warning: {
     icon: <AlertTriangle size={16} />,
-    bg: "bg-amber-50",
-    border: "border-amber-200",
+    bg: "bg-[var(--admin-soft)]",
+    border: "border-[var(--admin-line)]",
     color: "text-amber-700",
     dot: "bg-amber-500",
   },
   info: {
     icon: <Bell size={16} />,
-    bg: "bg-blue-50",
-    border: "border-blue-200",
+    bg: "bg-[var(--admin-soft)]",
+    border: "border-[var(--admin-line)]",
     color: "text-blue-700",
     dot: "bg-blue-500",
   },
@@ -447,7 +450,7 @@ export const NotificationPanel: React.FC = () => {
         id="notification-bell-btn"
         onClick={() => setOpen((prev) => !prev)}
         className={`relative w-9 h-9 flex items-center justify-center rounded-xl text-slate-500 transition-all ${
-          open ? "bg-amber-100 text-amber-800" : "bg-slate-100 hover:bg-slate-200 hover:text-slate-800"
+          open ? "bg-[var(--admin-soft)] text-[var(--admin-ink)]" : "bg-[var(--admin-panel)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]"
         }`}
         aria-label="Thông báo"
       >
@@ -461,13 +464,13 @@ export const NotificationPanel: React.FC = () => {
 
       {open && (
         <div id="notification-panel" className="absolute right-0 top-12 w-96 max-w-[calc(100vw-1rem)] z-[999]">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-gradient-to-r from-slate-50 to-white">
+          <div className="overflow-hidden rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--admin-line)] bg-[var(--admin-soft)] px-4 py-3">
               <div className="flex items-center gap-2">
-                <Bell size={15} className="text-slate-500" />
-                <span className="font-bold text-slate-800 text-sm">Thông báo AI Agent</span>
+                <Bell size={15} className="text-[var(--admin-muted)]" />
+                <span className="text-sm font-bold text-[var(--admin-ink)]">Thông báo AI Agent</span>
                 {unreadCount > 0 && (
-                  <span className="px-1.5 py-0.5 bg-rose-100 text-rose-700 text-[11px] font-black rounded-full">
+                  <span className="rounded-full border border-[var(--admin-line)] bg-[var(--admin-panel)] px-2 py-0.5 text-xs font-bold text-[var(--admin-ink)]">
                     {unreadCount} mới
                   </span>
                 )}
@@ -476,21 +479,21 @@ export const NotificationPanel: React.FC = () => {
                 {unreadCount > 0 && (
                   <button
                     onClick={markAllRead}
-                    className="text-[11px] font-semibold text-amber-700 hover:text-amber-900 hover:underline transition-colors"
+                    className="text-xs font-semibold text-[var(--admin-accent)] underline-offset-2 transition-colors hover:text-[var(--admin-ink)] hover:underline"
                   >
                     Đánh dấu tất cả đã đọc
                   </button>
                 )}
                 <button
                   onClick={() => setOpen(false)}
-                  className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-all"
+                  className="rounded-md p-1.5 text-[var(--admin-muted)] transition-colors hover:bg-[var(--admin-panel)] hover:text-[var(--admin-ink)]"
                 >
                   <X size={14} />
                 </button>
               </div>
             </div>
 
-            <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-50">
+            <div className="max-h-[420px] divide-y divide-[var(--admin-line)] overflow-y-auto bg-[var(--admin-panel)]">
               {loading ? (
                 <div className="py-12 flex flex-col items-center gap-3 text-slate-400">
                   <div className="w-8 h-8 border-2 border-slate-200 border-t-amber-500 rounded-full animate-spin" />
@@ -513,7 +516,7 @@ export const NotificationPanel: React.FC = () => {
                   const content = (
                     <div
                       className={`flex items-start gap-3.5 px-5 py-3.5 transition-colors cursor-pointer group ${
-                        isRead ? "bg-white hover:bg-slate-50" : "bg-amber-50/30 hover:bg-amber-50/60"
+                        isRead ? "bg-[var(--admin-panel)] hover:bg-[var(--admin-soft)]" : "bg-[var(--admin-soft)] hover:bg-[var(--admin-paper)]"
                       }`}
                       onClick={() => markRead(notification.id)}
                     >
@@ -523,12 +526,12 @@ export const NotificationPanel: React.FC = () => {
 
                       <div className="flex-1 min-w-0">
                         <div className="flex items-start justify-between gap-2">
-                          <p className={`text-[13px] font-bold leading-tight ${isRead ? "text-slate-600" : "text-slate-900"}`}>
+                          <p className={`text-[13px] font-bold leading-tight ${isRead ? "text-[var(--admin-muted)]" : "text-[var(--admin-ink)]"}`}>
                             {notification.title}
                           </p>
                           {!isRead && <span className={`flex-shrink-0 w-2 h-2 mt-1 rounded-full ${style.dot}`} />}
                         </div>
-                        <p className="text-xs text-slate-500 mt-0.5 leading-relaxed line-clamp-2">
+                        <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[var(--admin-muted)]">
                           {notification.description}
                         </p>
                         {notification.actionUrl && notification.actionLabel && (
@@ -536,14 +539,14 @@ export const NotificationPanel: React.FC = () => {
                             <Link 
                               to={notification.actionUrl} 
                               onClick={() => { markRead(notification.id); setOpen(false); }}
-                              className="text-xs font-semibold text-blue-600 hover:text-blue-800 hover:underline"
+                              className="text-xs font-semibold text-[var(--admin-primary)] underline-offset-2 hover:text-[var(--admin-ink)] hover:underline"
                             >
                               {notification.actionLabel}
                             </Link>
                           </div>
                         )}
                         {notification.time && (
-                          <p className="text-[11px] text-slate-400 mt-1 font-medium">{notification.time}</p>
+                          <p className="mt-1 text-xs font-medium text-[var(--admin-muted)]">{notification.time}</p>
                         )}
                       </div>
 
@@ -572,11 +575,11 @@ export const NotificationPanel: React.FC = () => {
             </div>
 
             {notifications.length > 0 && (
-              <div className="border-t border-slate-100 px-5 py-3 bg-slate-50/80">
+              <div className="border-t border-[var(--admin-line)] bg-[var(--admin-soft)] px-5 py-3">
                 <Link
                   to="/admin/notifications"
                   onClick={() => setOpen(false)}
-                  className="w-full flex items-center justify-center gap-1.5 text-xs font-bold text-amber-800 hover:text-amber-900 transition-colors group"
+                  className="group flex w-full items-center justify-center gap-1.5 text-xs font-bold text-[var(--admin-primary)] transition-colors hover:text-[var(--admin-ink)]"
                 >
                   Xem tất cả thông báo
                   <ArrowRight size={12} className="group-hover:translate-x-0.5 transition-transform" />

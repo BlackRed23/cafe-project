@@ -3,7 +3,8 @@ import { prisma } from '@cafe-project/database';
 import { inventoryRepository, type InventoryRecord, type InventoryTransactionRecord } from './inventory.repository';
 import type { AdjustInventoryInput, ImportInventoryInput, UpdateThresholdInput } from './inventory.validator';
 import { InventoryTransactionType } from '@cafe-project/database';
-import { scanInventoryViaAgentService, createAgentLogViaAgentService } from '../agent/agent.client';
+import { scanCommittedBusinessEvent, createAgentLogViaAgentService } from '../agent/agent.client';
+import { randomUUID } from 'node:crypto';
 export type InventoryStatus = 'OUT_OF_STOCK' | 'LOW_STOCK' | 'IN_STOCK';
 
 export type ThresholdWarning = {
@@ -344,6 +345,7 @@ export const getInventoryTransactions = async (): Promise<InventoryTransactionDt
 };
 
 export const importInventory = async (input: ImportInventoryInput, userId: string): Promise<InventoryMutationDto> => {
+    const eventId = randomUUID();
     const inventory = await ensureInventoryExists(input.inventoryId);
     const stockBefore = inventory.quantity;
     let importQuantity = input.quantity ?? 0;
@@ -387,7 +389,7 @@ export const importInventory = async (input: ImportInventoryInput, userId: strin
         throw new HttpError(400, 'Số lượng phải lớn hơn 0.');
     }
 
-    const updatedInventory = await inventoryRepository.importStock(inventory, importQuantity, appendConversionNote(normalizeNote(input.note), conversionNote), userId, input.batchCode, input.expirationDate);
+    const updatedInventory = await inventoryRepository.importStock(inventory, importQuantity, appendConversionNote(normalizeNote(input.note), conversionNote), userId, input.batchCode, input.expirationDate, eventId);
     const dto = toInventoryDto(updatedInventory);
     const availableStockAfter = dto.quantity - dto.reservedStock;
     const isLow = availableStockAfter < dto.minThreshold;
@@ -412,13 +414,7 @@ export const importInventory = async (input: ImportInventoryInput, userId: strin
         creator: userId ? { connect: { id: userId } } : undefined
     }).catch(console.error);
 
-    scanInventoryViaAgentService({
-        productIds: [inventory.productId],
-        triggerType: 'INVENTORY_IMPORTED',
-        sourceType: 'INVENTORY',
-        sourceId: inventory.id,
-        note: 'Inventory imported'
-    }, userId).catch((error) => {
+    scanCommittedBusinessEvent('INVENTORY_IMPORTED', eventId, userId).catch((error) => {
         console.error('[AI_AGENT] Failed to scan inventory after inventory import', error);
     });
 
@@ -449,13 +445,14 @@ export const importInventory = async (input: ImportInventoryInput, userId: strin
 };
 
 export const adjustInventory = async (input: AdjustInventoryInput, userId: string): Promise<InventoryMutationDto> => {
+    const eventId = randomUUID();
     const inventory = await ensureInventoryExists(input.inventoryId);
 
     if (input.quantity === 0) {
         throw new HttpError(400, 'Số lượng điều chỉnh không được bằng 0.');
     }
 
-    const updatedInventory = await inventoryRepository.adjustStock(inventory, input.quantity, normalizeNote(input.note), userId, input.batchId);
+    const updatedInventory = await inventoryRepository.adjustStock(inventory, input.quantity, normalizeNote(input.note), userId, input.batchId, eventId);
     const dto = toInventoryDto(updatedInventory);
 
     const availableStockAfter = dto.quantity - dto.reservedStock;
@@ -482,13 +479,7 @@ export const adjustInventory = async (input: AdjustInventoryInput, userId: strin
     }).catch(console.error);
 
     if (availableStockAfter <= dto.minThreshold || input.quantity < 0) {
-        scanInventoryViaAgentService({
-            productIds: [inventory.productId],
-            triggerType: 'INVENTORY_ADJUSTED',
-            sourceType: 'INVENTORY',
-            sourceId: inventory.id,
-            note: 'Inventory adjusted below threshold or downward'
-        }, userId).catch((error) => {
+        scanCommittedBusinessEvent('INVENTORY_ADJUSTED', eventId, userId).catch((error) => {
             console.error('[AI_AGENT] Failed to scan inventory after inventory adjustment', error);
         });
     }

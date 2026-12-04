@@ -8,6 +8,7 @@ import { Loading } from "../../components/common/Loading";
 import { EmptyState } from "../../components/common/EmptyState";
 import { Modal } from "../../components/common/Modal";
 import { Button } from "../../components/common/Button";
+import { agentTriggerLabel, knownAgentReasonText } from "../../features/agent/agentWorkspace.presentation";
 
 const STATUS_META: Record<AgentLogStatus, { label: string; className: string; icon: React.ReactNode }> = {
   SUCCESS: {
@@ -39,6 +40,11 @@ type AgentLogFilter = "" | AgentLogStatus | "SIMULATION";
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
+const getLogScanSessionId = (log: AgentLog): string => {
+  const value = log.scanSessionId || asRecord(log.input).scanSessionId || asRecord(log.output).scanSessionId;
+  return typeof value === "string" ? value : "";
+};
+
 const getAgentActionLabel = (log: AgentLog) => {
   const action = log.action;
   const result = log.result;
@@ -47,6 +53,10 @@ const getAgentActionLabel = (log: AgentLog) => {
     log.itemType === "INGREDIENT" ||
     Boolean(log.ingredientId) ||
     String(action || "").includes("INGREDIENT");
+
+  if (action === "AGENT_SERVICE_UNAVAILABLE") return "Tiếp nhận kết quả từ AI Agent";
+  if (action === "SCAN_INVENTORY_SESSION") return "Kiểm tra tồn kho";
+  if (action.startsWith("AGENT_LANGGRAPH_")) return "Phân tích nghiệp vụ bằng AI Agent";
 
   if (
     action === "SCAN_INVENTORY_CREATE_PURCHASE_REQUEST" ||
@@ -137,6 +147,10 @@ const getAgentActionLabel = (log: AgentLog) => {
 };
 
 const getAgentStatusLabel = (log: AgentLog) => {
+  if (log.reason === "AGENT_SERVICE_TIMEOUT") return "Chưa nhận được kết quả";
+  if (log.reason === "AGENT_SERVICE_UNAVAILABLE") return "Chưa kết nối được";
+  if (log.action.startsWith("AGENT_LANGGRAPH_") && log.status === "SKIPPED") return "Tạm dừng, cần xem xét";
+  if (log.action === "SCAN_INVENTORY_SESSION" && log.status === "SKIPPED") return "Đã dừng kiểm tra";
   if (log.status === "SUCCESS" && log.result === "CREATED_PURCHASE_REQUEST") {
     return "Đã tạo yêu cầu nhập hàng";
   }
@@ -182,6 +196,8 @@ const getAgentStatusLabel = (log: AgentLog) => {
 
 const getReasonText = (code: string | undefined | null) => {
   if (!code) return "";
+  const known = knownAgentReasonText(code);
+  if (known) return known;
   switch (code) {
     case "DATABASE_ERROR": return "AI Agent không thể xử lý do lỗi cơ sở dữ liệu.";
     case "SERVER_ERROR": return "AI Agent xử lý thất bại do lỗi hệ thống.";
@@ -210,16 +226,21 @@ const getAgentLogDisplayDescription = (log: AgentLog): string => {
   const input = asRecord(log.input);
   const output = asRecord(log.output);
 
+  if (log.action === "AGENT_SERVICE_UNAVAILABLE" || log.action.startsWith("AGENT_LANGGRAPH_")) {
+    return knownAgentReasonText(log.reason) || knownAgentReasonText(typeof output.reason === "string" ? output.reason : null) ||
+      (log.status === "SUCCESS" ? "AI Agent đã ghi nhận kết quả phân tích. Cần đối chiếu bằng chứng của phiên." : "Chưa xác nhận được kết quả phân tích. Cần xem lại nhật ký và dữ liệu nguồn.");
+  }
+  if (log.action === "SCAN_INVENTORY_SESSION" && log.status === "SKIPPED") {
+    return "Phiên kiểm tra đã dừng. Cần xem kết quả của từng bước để xác định nguyên nhân.";
+  }
+
   const realMessage =
     output?.description ||
     output?.message ||
-    output?.errorMessage ||
     log.description ||
     log.message ||
     input?.description ||
     input?.message ||
-    log.reasoning ||
-    log.errorMessage ||
     getReasonText(log.reason || log.result || (output?.reason as string) || (output?.result as string));
 
   if (realMessage) {
@@ -227,7 +248,7 @@ const getAgentLogDisplayDescription = (log: AgentLog): string => {
   }
 
   if (log.status === "FAILED") {
-    return "AI Agent xử lý thất bại. Vui lòng mở chi tiết để kiểm tra dữ liệu đầu vào và lỗi kỹ thuật.";
+    return "AI Agent chưa hoàn tất tác vụ. Cần kiểm tra dữ liệu đầu vào và nhật ký xử lý.";
   }
   
   if (log.status === "RUNNING") {
@@ -531,8 +552,6 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
         log.productName || asRecord(log.input).productName || asRecord(log.output).productName || log.product?.name || "";
       const getLogSourceId = (log: AgentLog) =>
         log.sourceId || asRecord(log.input).sourceId || asRecord(log.output).sourceId || "";
-      const getLogScanSessionId = (log: AgentLog) =>
-        log.scanSessionId || asRecord(log.input).scanSessionId || asRecord(log.output).scanSessionId || "";
       const isSessionSummary = (log: AgentLog) => log.action === "SCAN_INVENTORY_SESSION";
 
       let scopedLogs = paramFilteredLogs;
@@ -581,7 +600,6 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
   const filterNote = useMemo(() => {
     if (!productIdParam || filteredLogs.length === 0) return null;
     const getLogSourceId = (log: AgentLog) => log.sourceId || asRecord(log.input).sourceId || asRecord(log.output).sourceId || "";
-    const getLogScanSessionId = (log: AgentLog) => log.scanSessionId || asRecord(log.input).scanSessionId || asRecord(log.output).scanSessionId || "";
 
     if (sourceIdParam && !filteredLogs.some(log => getLogSourceId(log) === sourceIdParam)) {
       return "Không tìm thấy log theo sourceId, đang hiển thị nhật ký theo sản phẩm.";
@@ -899,7 +917,7 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
                         <button
                           onClick={() => setSelectedLog(log)}
                           className="rounded-lg p-1.5 text-[var(--admin-muted)] transition-colors hover:bg-[var(--admin-panel)] hover:text-[var(--admin-ink)] focus-visible:text-[var(--admin-ink)] motion-reduce:transition-none"
-                          title="Xem chi tiết kỹ thuật"
+                          title="Xem chi tiết xử lý"
                         >
                           <Eye size={16} />
                         </button>
@@ -936,7 +954,7 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
         <Modal
           isOpen={true}
           onClose={() => setSelectedLog(null)}
-          title={selectedLog.action === "SCAN_INVENTORY_SESSION" ? "Nhật ký phiên quét AI Agent" : "Nhật ký xử lý sản phẩm của AI Agent"}
+          title={selectedLog.action === "SCAN_INVENTORY_SESSION" ? "Nhật ký phiên quét AI Agent" : "Chi tiết xử lý của AI Agent"}
           size="lg"
         >
           <div className="space-y-5 text-sm">
@@ -944,31 +962,29 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
               <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--admin-ink)]">
                 <Info size={14} className="text-[var(--admin-accent)]" /> Thông tin xử lý
               </h4>
-              <p className="text-slate-800 font-semibold">{getAgentLogDisplayDescription(selectedLog)}</p>
+              <p className="font-semibold text-[var(--admin-ink)]">{getAgentLogDisplayDescription(selectedLog)}</p>
               <div className="grid gap-2 text-xs text-[var(--admin-muted)] sm:grid-cols-2">
-                <span>Trạng thái kỹ thuật: <b>{selectedLog.status}</b></span>
-                <span>Action kỹ thuật: <b>{selectedLog.action}</b></span>
-                <span>Kết quả kỹ thuật: <b>{selectedLog.result || "-"}</b></span>
-                <span>Lý do kỹ thuật: <b>{selectedLog.reason || "-"}</b></span>
-                <span>Trigger type: <b>{selectedLog.triggerType || "-"}</b></span>
+                <span>Trạng thái: <b>{getAgentStatusLabel(selectedLog)}</b></span>
+                <span>Hoạt động: <b>{getAgentActionLabel(selectedLog)}</b></span>
+                <span>Nguồn kích hoạt: <b>{agentTriggerLabel(selectedLog.triggerType)}</b></span>
+                <span>Thời gian: <b>{selectedLog.createdAt ? formatDate(selectedLog.createdAt) : "Chưa ghi nhận"}</b></span>
               </div>
             </div>
 
-            {selectedLog.reasoning && (
+            {selectedLog.reason === "AGENT_SERVICE_TIMEOUT" && (
               <div className="space-y-1.5">
-                <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Lý giải kỹ thuật</span>
+                <span className="text-xs font-bold text-[var(--admin-muted)] uppercase tracking-wider block">Hướng xử lý</span>
                 <p className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4 leading-relaxed text-[var(--admin-ink)]">
-                  {selectedLog.reasoning}
+                  Kiểm tra nhật ký mới nhất của nguyên liệu trước khi quét lại. Yêu cầu đã quá thời gian chờ nhưng phiên phân tích có thể vẫn đang xử lý hoặc đã hoàn tất.
                 </p>
               </div>
             )}
 
-            {selectedLog.errorMessage && (
-              <div className="space-y-1 rounded-xl border border-[light-dark(#e4a5ae,#a65361)] bg-[light-dark(#fff0f2,#482b31)] p-4 text-[light-dark(#852333,#ffd0d5)]">
-                <span className="text-xs font-bold uppercase tracking-wider">Lỗi xử lý:</span>
-                <p className="font-mono text-xs">{selectedLog.errorMessage}</p>
-              </div>
-            )}
+            <details className="rounded-xl border border-[var(--admin-line)] p-3 text-xs text-[var(--admin-muted)]">
+              <summary className="cursor-pointer font-semibold">Thông tin đối chiếu nhật ký</summary>
+              <p className="mt-2 break-all">Mã nhật ký: {selectedLog.id}</p>
+              {getLogScanSessionId(selectedLog) && <p className="break-all">Mã phiên kiểm tra: {getLogScanSessionId(selectedLog)}</p>}
+            </details>
 
 
 
@@ -976,11 +992,6 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
               {selectedLog.purchaseRequestId && (
                 <Link to={`/admin/purchase-requests/${selectedLog.purchaseRequestId}`}>
                   <Button>Xem yêu cầu nhập hàng</Button>
-                </Link>
-              )}
-              {!selectedLog.purchaseRequestId && (
-                <Link to="/admin/purchase-requests">
-                  <Button>Xem danh sách yêu cầu nhập hàng</Button>
                 </Link>
               )}
               <Button onClick={() => setSelectedLog(null)}>Đóng lại</Button>

@@ -18,6 +18,8 @@ import { sendSuccess } from '../../common/response';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
 import { prisma } from '@cafe-project/database';
 
+// bộ định tuyến cho api nhập hàng 
+
 const router = Router();
 const canView = [authenticate, requireRole(['ADMIN', 'STAFF'])];
 const adminOnly = [authenticate, requireRole(['ADMIN'])];

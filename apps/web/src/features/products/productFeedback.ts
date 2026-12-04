@@ -1,3 +1,5 @@
+import { isAllowedSaleUnit } from "../../constants/units";
+
 export type ProductFailure = { message: string; kind: 'sku' | 'stale' | 'recipe' | 'history' | 'other' };
 
 // Match known business failures only; never display server diagnostics.
@@ -30,7 +32,7 @@ export function validateProduct(fields: { name: string; sku: string; description
   if (fields.sku.trim().length > 100) errors.sku = 'Mã SKU tối đa 100 ký tự.';
   if (fields.description.trim().length > 1000) errors.description = 'Mô tả tối đa 1.000 ký tự.';
   if (!Number.isFinite(fields.price) || fields.price < 0 || fields.price > 9999999999.99 || Math.abs(fields.price * 100 - Math.round(fields.price * 100)) > 0.0001) errors.price = 'Giá từ 0 đến 9.999.999.999,99; tối đa 2 chữ số thập phân.';
-  if (!['gói', 'hộp', 'thùng', 'bao', 'kg', 'gram', 'chai'].includes(fields.unit)) errors.unit = 'Chọn đơn vị bán hợp lệ.';
+  if (!isAllowedSaleUnit(fields.unit)) errors.unit = 'Chọn đơn vị bán hợp lệ.';
   if (!fields.categoryId) errors.categoryId = 'Vui lòng chọn danh mục sản phẩm.';
   if (fields.isActive && fields.requiresRecipe === null) errors.requiresRecipe = 'Cần phân loại công thức trước khi bật bán.';
   return errors;

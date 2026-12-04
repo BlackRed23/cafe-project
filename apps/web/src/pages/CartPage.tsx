@@ -63,7 +63,11 @@ export const CartPage: React.FC = () => {
                 className="bg-white rounded-3xl border border-amber-900/5 p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl shadow-amber-950/2 min-w-0"
               >
                 {/* Product details */}
-                <div className="flex items-center gap-4 min-w-0 w-full sm:w-auto">
+                <Link
+                  to={"/products/" + product.id}
+                  aria-label={"Xem chi tiết sản phẩm " + product.name}
+                  className="group flex items-center gap-4 min-w-0 w-full sm:w-auto rounded-xl transition-opacity hover:opacity-85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--sf-green)]"
+                >
                   <div className="w-16 sm:w-20 aspect-square rounded-2xl bg-amber-50/20 border border-amber-900/5 overflow-hidden flex-shrink-0">
                     <img
                       src={imgUrl}
@@ -81,7 +85,7 @@ export const CartPage: React.FC = () => {
                       {formatCurrency(product.price)}
                     </span>
                   </div>
-                </div>
+                </Link>
 
                 {/* Actions & subtotals */}
                 <div className="flex flex-row flex-wrap items-center justify-between sm:justify-end gap-3 sm:gap-8 w-full sm:w-auto">

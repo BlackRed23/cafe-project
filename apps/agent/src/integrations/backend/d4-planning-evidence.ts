@@ -6,6 +6,7 @@
 import { prisma } from '@cafe-project/database';
 import { z } from 'zod';
 import { requireAgentUser, requireInternalSecret } from '../../internal-auth';
+import { requireRestrictedReadScope } from './restricted-read-identity';
 import { backendReadBaseUrl, fetchBackendRiskJson } from './demand-risk';
 import type { PerceptionContext } from '../../workflows/perception/inventory-perception';
 import { createD4LiveToolBindings } from '../../tools/registry/d4-tool-bindings';
@@ -54,6 +55,8 @@ const supplierEligibilitySchema = z.object({
             supplierId: z.string(), catalogEligibility: z.enum(['ELIGIBLE', 'INELIGIBLE']),
             availabilityStatus: z.literal('UNKNOWN'),
             availabilitySource: z.literal('NO_SUPPLIER_AVAILABILITY_EVIDENCE'),
+            availableQuantityConfirmedBase: z.null(),
+            availabilityEvidenceReference: z.null(),
             supplierExternallyVerified: z.literal(false),
             draftProposalEligible: z.boolean(), purchaseExecutionAuthorized: z.literal(false),
             terms: z.object({
@@ -114,6 +117,7 @@ export type D4LivePlanningEvidence = {
         leadTimeDays: number; isPreferred: boolean; updatedAt: string;
     }[];
     shelfLifeDays: number | null;
+    shelfLifeApplicability: 'APPLICABLE_UNVERIFIED' | 'NOT_APPLICABLE' | 'CLASSIFICATION_UNVERIFIED';
     supplierCatalogDigest?: string;
     supplierAvailability?: {
         supplierId: string; status: 'UNKNOWN';
@@ -125,7 +129,8 @@ export type D4LivePlanningEvidence = {
     reorderPolicy?: {
         targetStock: string; dailyConsumption: string; demandRecords: number;
         supplierId: string; policyVersion: 'OBSERVED_CONSUMPTION_V1';
-        settingsSource: 'DATABASE'; planningDays: number; safetyDays: number;
+        settingsSource: 'DATABASE'; planningPeriod: 'WEEKLY' | 'MONTHLY' | 'CUSTOM';
+        planningDays: number; safetyDays: number;
         policyUpdatedAt: string;
     };
 };
@@ -149,12 +154,14 @@ export function projectD4ObservedRiskDemand(
 export async function readD4LivePlanningEvidence(
     actorId: string, p: PerceptionContext, requireSourcing = false
 ): Promise<D4LivePlanningEvidence> {
-    await requireAgentUser(actorId, ['ADMIN']);
+    if (actorId === 'SYSTEM_READ_ONLY') requireRestrictedReadScope(actorId, p.ingredientId);
+    else await requireAgentUser(actorId, ['ADMIN']);
     if (p.dataQualityStatus !== 'VERIFIED') throw new Error('STALE_CONTEXT');
     const ingredient = await prisma.ingredient.findFirst({
         where: { id: p.ingredientId, isActive: true, deletedAt: null },
         select: { id: true, rowVersion: true, movementCursor: true,
-            baseUnit: true, quantity: true, reserved: true }
+            baseUnit: true, quantity: true, reserved: true,
+            expiryClassification: true, expiryClassificationRequired: true }
     });
     if (!ingredient || ingredient.rowVersion !== p.rowVersion ||
         ingredient.movementCursor.toString() !== p.movementCursor ||
@@ -218,7 +225,7 @@ export async function readD4LivePlanningEvidence(
             a.terms.leadTimeDaysEstimate - b.terms.leadTimeDaysEstimate ||
             a.supplierId.localeCompare(b.supplierId))[0];
         if (preferred) supplierAvailability = {
-            supplierId: preferred.supplierId, status: 'UNKNOWN',
+            supplierId: preferred.supplierId, status: preferred.availabilityStatus,
             source: 'BACKEND_SUPPLIER_ELIGIBILITY', checkedAt: sourced.asOf
         };
         supplierCatalogDigest = sourced.catalogDigest;
@@ -265,6 +272,7 @@ export async function readD4LivePlanningEvidence(
             dailyConsumption: new Prisma.Decimal(reorder.dailyConsumption).toDecimalPlaces(4).toString(),
             demandRecords: reorder.demandRecords, supplierId: reorder.supplierId,
             policyVersion: 'OBSERVED_CONSUMPTION_V1', settingsSource: 'DATABASE',
+            planningPeriod: period.value as 'WEEKLY' | 'MONTHLY' | 'CUSTOM',
             planningDays: reorder.planningDays, safetyDays: reorder.safetyDays,
             policyUpdatedAt
         };
@@ -303,6 +311,9 @@ export async function readD4LivePlanningEvidence(
         // an independently verified supplier shelf-life/acceptance promise.
         // The caller maps this field to supplierShelfLifeDays, so explicitly
         // retain null and the supplier expiry policy HOLD until real evidence.
-        shelfLifeDays: null
+        shelfLifeDays: null,
+        shelfLifeApplicability: ingredient.expiryClassification === 'NON_PERISHABLE'
+            ? 'NOT_APPLICABLE' : ingredient.expiryClassification === 'PERISHABLE'
+                ? 'APPLICABLE_UNVERIFIED' : 'CLASSIFICATION_UNVERIFIED'
     };
 }

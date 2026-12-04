@@ -518,18 +518,28 @@ export const agentRepository = {
         return Boolean(item);
     },
 
-    async findOpenIngredientPurchaseRequest(ingredientId: string): Promise<{ id: string; status: string; supplier: { id: string; name: string; status: string; deletedAt: Date | null } | null } | null> {
-        if (!prisma.purchaseRequestItem?.findFirst) return null;
-        const item = await prisma.purchaseRequestItem.findFirst({
+    async findOpenIngredientPurchaseRequest(ingredientId: string) {
+        if (!prisma.purchaseRequestItem?.findMany) return null;
+        const items = await prisma.purchaseRequestItem.findMany({
             where: {
                 ingredientId,
                 request: { status: { in: [...ACTIVE_PURCHASE_REQUEST_STATUSES] } }
             },
             select: {
+                id: true,
+                ingredientId: true,
+                quantity: true,
+                quantityReceived: true,
+                purchaseOrderItems: { select: {
+                    quantityOrdered: true, quantityReceived: true, unit: true, conversionToBase: true,
+                    purchaseOrder: { select: { id: true, status: true } }
+                } },
                 request: {
                     select: {
                         id: true,
                         status: true,
+                        createdAt: true,
+                        agentProposal: { select: { snapshot: true } },
                         supplier: {
                             select: {
                                 id: true,
@@ -542,13 +552,18 @@ export const agentRepository = {
                 }
             }
         });
-        return item?.request ?? null;
+        if (!items.length) return null;
+        return { ...items[0].request, items: items.map(({ request, ...item }) => ({
+            ...item, requestId: request.id, requestStatus: request.status,
+            snapshot: request.agentProposal?.snapshot ?? null
+        })) };
     },
 
     async proposeIngredientPurchase(
         ingredient: AgentIngredientRecord,
         supplierIngredient: AgentIngredientRecord['supplierLinks'][number],
-        recommendedBaseQty: number, reasoning: string, userId?: string, emailDraft?: string
+        recommendedBaseQty: number, reasoning: string, userId?: string, emailDraft?: string,
+        planning?: { period: 'WEEKLY' | 'MONTHLY' | 'CUSTOM'; days: number; startedAt: string; endsAt: string }
     ) {
         await requireAgentUser(userId);
         const conversion = new Prisma.Decimal(supplierIngredient.conversionQuantity);
@@ -556,6 +571,9 @@ export const agentRepository = {
         return submitPurchaseProposal({ supplierId: supplierIngredient.supplierId, ingredientId: ingredient.id,
             quantity: packs, unit: supplierIngredient.purchaseUnit, baseUnit: ingredient.baseUnit,
             unitsPerPack: conversion.toString(), unitPrice: new Prisma.Decimal(supplierIngredient.pricePerBaseUnit).mul(conversion).toFixed(2),
+            ...(planning ? { planningPeriod: planning.period, planningDays: planning.days,
+                planningStartedAt: planning.startedAt, planningEndsAt: planning.endsAt,
+                planningPolicy: 'INGREDIENT_TARGET_STOCK_V1' as const } : {}),
             notes: reasoning, emailContent: emailDraft ?? null });
     }
 };

@@ -21,7 +21,7 @@ import {
   Info,
   UploadCloud,
 } from "lucide-react";
-import { ALLOWED_PRODUCT_UNITS, isAllowedProductUnit } from "../../constants/units";
+import { ALLOWED_SALE_UNITS, isAllowedSaleUnit } from "../../constants/units";
 
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
 export const AdminProductFormPage: React.FC = () => <LegacyAdminProductFormPage />;
@@ -90,7 +90,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
           setDescription(product.description || "");
           setPrice(product.price);
           setCostPrice(product.costPrice ?? 0);
-          setUnit(isAllowedProductUnit(product.unit) ? product.unit : "");
+          setUnit(isAllowedSaleUnit(product.unit) ? product.unit : "");
           setImageUrl(product.image_url || product.imageUrl || "");
           setSelectedImageName("");
           setImageUploadError(null);
@@ -330,7 +330,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
                   className="block w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-slate-900 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
                 >
                   <option value="">Chọn đơn vị bán</option>
-                  {ALLOWED_PRODUCT_UNITS.map((item) => (
+                  {ALLOWED_SALE_UNITS.map((item) => (
                     <option key={item} value={item}>
                       {item}
                     </option>

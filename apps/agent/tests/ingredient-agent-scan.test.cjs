@@ -282,9 +282,10 @@ test('Case 1: Low ingredient stock creates proposal only; existing PR suppresses
 
     assert.equal(secondScan.createdPurchaseRequests.length, 0);
     assert.equal(proposals.length, 1);
-    const dupLog = secondScan.results.find((r) => r.action === 'SCAN_INGREDIENT_SKIP_DUPLICATE');
-    assert.ok(dupLog, 'Expected SCAN_INGREDIENT_SKIP_DUPLICATE on second scan');
+    const dupLog = secondScan.results.find((r) => r.reason === 'ACTIVE_PR_EXISTS');
+    assert.ok(dupLog, 'Expected reconciliation review on second scan');
     assert.equal(dupLog.reason, 'ACTIVE_PR_EXISTS');
+    assert.equal(dupLog.result, 'ADMIN_REVIEW');
 });
 
 test('Case 2: IngredientBatch expiring within <= 3 days logs SCAN_INGREDIENT_CRITICAL_EXPIRY and dedupes on same day', async () => {

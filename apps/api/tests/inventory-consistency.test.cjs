@@ -215,12 +215,13 @@ test('adjust validator preserves explicit batch selection and rejects empty ID',
 
 function loadService(repository, effects) {
     return evaluate('modules/inventory/inventory.service.ts', {
+        'node:crypto': require('node:crypto'),
         '@cafe-project/database': { prisma: {}, InventoryTransactionType: {} },
         '../../common/http-error': { HttpError },
         './inventory.repository': { inventoryRepository: repository },
         '../agent/agent.client': {
             createAgentLogViaAgentService: async () => { effects.push('log'); },
-            scanInventoryViaAgentService: async () => { effects.push('scan'); }
+            scanCommittedBusinessEvent: async () => { effects.push('scan'); }
         }
     });
 }
@@ -255,6 +256,7 @@ test('inventory listing never provisions missing inventory or emits Agent writes
     let inventoryWrites = 0;
     const effects = [];
     const service = evaluate('modules/inventory/inventory.service.ts', {
+        'node:crypto': require('node:crypto'),
         '@cafe-project/database': { prisma: {
             purchaseRequestItem: { findMany: async () => [] },
             inventoryTransaction: { groupBy: async () => [] },
@@ -267,7 +269,7 @@ test('inventory listing never provisions missing inventory or emits Agent writes
         } },
         '../agent/agent.client': {
             createAgentLogViaAgentService: async () => { effects.push('log'); },
-            scanInventoryViaAgentService: async () => { effects.push('scan'); }
+            scanCommittedBusinessEvent: async () => { effects.push('scan'); }
         }
     });
     assert.equal((await service.getInventories()).length, 0);

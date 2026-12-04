@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AlertCircle, ArrowRight, BookOpen, ClipboardList, Clock3, Database,
   ExternalLink, LockKeyhole, RefreshCw, ShieldCheck, Sparkles, Workflow } from 'lucide-react';
@@ -6,8 +6,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { agentWorkspaceApi } from '../../api/agentWorkspace.api';
 import { purchaseRequestsApi } from '../../api/purchaseRequests.api';
 import type { PurchaseRequest } from '../../types/purchaseRequest.types';
-import type { AgentRunSummary, AuditPage } from '../../features/agent/agentWorkspace.types';
-import { AGENT_PHASES, EMPTY_EVIDENCE, phaseEvidence } from '../../features/agent/agentWorkspace.presentation';
+import type { AgentRunSummary, AuditPage, WorkflowEvidencePage, WorkflowRunEvidence, WorkflowVerificationReceipt } from '../../features/agent/agentWorkspace.types';
+import { AGENT_PHASES, EMPTY_EVIDENCE, phaseEvidence, auditActionText, auditReasonText, auditResultText, auditStatusConflict, auditStatusForDisplay } from '../../features/agent/agentWorkspace.presentation';
 import { AgentStatusPill } from '../../features/agent/AgentStatusPill';
 import { GraphPurchasingPanel } from '../../features/agent/GraphPurchasingPanel';
 import '../../features/agent/agent-workspace.css';
@@ -38,6 +38,144 @@ const Section: React.FC<{ title: string; eyebrow: string; children: React.ReactN
 const Unavailable: React.FC<{ children?: React.ReactNode }> = ({ children }) => (
   <p className="agent-unavailable"><Database size={15} aria-hidden="true" /> {children || EMPTY_EVIDENCE}</p>
 );
+
+const quantityText = (value: string, unit: string) => `${new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 6 }).format(Number(value))} ${unit === 'piece' ? 'cái' : unit}`;
+const verificationMessage = (receipt: WorkflowVerificationReceipt): string => {
+  switch (receipt.state) {
+    case 'MODE_UNAVAILABLE': return 'Agent chưa được cấu hình để kiểm chứng luồng phân tích chỉ đọc. Chưa thực hiện tác vụ.';
+    case 'DISABLED': return 'AI Agent đang tắt trong cài đặt hệ thống.';
+    case 'BUSY': return 'Đang có phiên kiểm tra khác. Hãy xem nhật ký trước khi bắt đầu phiên mới.';
+    case 'COOLDOWN': return `Chưa thể kiểm tra lại${receipt.cooldownRemainingSeconds ? ` trong ${receipt.cooldownRemainingSeconds} giây` : ' ngay'}.`;
+    case 'RECORDED': return 'Đã nhận mã phiên phân tích. Đối chiếu với bằng chứng đã lưu bên dưới để xác định các bước thực sự chạy.';
+    case 'NO_EVIDENCE': return 'Chưa có bằng chứng phiên phân tích. Hãy xem nhật ký để xác định nguyên nhân.';
+    default: return 'Chưa xác nhận được kết quả. Không tự động thử lại; hãy làm mới nhật ký để đối chiếu.';
+  }
+};
+
+function WorkflowEvidenceDetail({ run }: { run: WorkflowRunEvidence }) {
+  const phases: Array<[string, boolean]> = [
+    ['Nhận thức dữ liệu tồn kho', run.perception.length > 0 && run.events.some(e => e.title === 'Nhận thức' && e.state === 'verified')],
+    ['Lập kế hoạch truy vấn', run.planVerified],
+    ['Mô hình AI lựa chọn công cụ', !!run.selectedTool],
+    ['Công cụ được chọn đã trả dữ liệu hợp lệ', run.llmReadVerified],
+    ['Thực thi công cụ và quan sát kết quả', run.registeredReads > 0],
+    ['Đánh giá dữ liệu nghiệp vụ', run.evaluated],
+    ['Ghi nhận quyết định', run.decisionRecorded],
+    ['Lưu tiến trình và nhật ký', run.auditRecorded && run.checkpointDurable],
+  ];
+  const ingredientName = (id: string) => run.ingredients.find(item => item.id === id)?.name || 'Nguyên liệu thuộc phiên phân tích';
+  const recommendationUnit = run.perception.length === 1 ? run.perception[0].baseUnit : '';
+  return <div className="agent-run-summary agent-workflow-evidence">
+    <div className="agent-record-head"><strong>{run.ingredients.map(item => item.name || 'Nguyên liệu').join(', ')}</strong><AgentStatusPill status={run.status} /></div>
+    <p className="agent-intro">{dateText(run.recordedAt)} · {run.readOnly ? 'Phân tích chỉ đọc' : 'Luồng đề xuất mua hàng'}. Đây là dữ liệu ghi nhận tại thời điểm thực hiện, không phải số tồn kho hiện tại.</p>
+    {run.reason && <p className="agent-warning" role="status">{run.reason}</p>}
+    {run.replayCached && <p className="agent-warning">Phiên này sử dụng lại bằng chứng đã lưu, không xác nhận có lời gọi công cụ mới.</p>}
+    <h3 className="agent-subheading">Bằng chứng theo từng bước</h3>
+    <div className="agent-workflow-checklist">{phases.map(([label, confirmed]) => <div key={label}>
+      <span>{label}</span><span className="agent-status" data-tone={confirmed ? 'good' : 'neutral'}>{confirmed ? 'Có bằng chứng' : 'Chưa có bằng chứng'}</span>
+    </div>)}</div>
+    <p className="agent-footnote">Có bằng chứng nghĩa là nhật ký ghi nhận bước tương ứng. Không đồng nghĩa toàn bộ nghiệp vụ đã thành công hoặc kết quả đã được nghiệm thu.</p>
+    {run.perception.map(p => <div key={p.ingredientId}>
+      <h3 className="agent-subheading">Dữ liệu tồn kho: {ingredientName(p.ingredientId)}</h3>
+      <dl className="agent-facts">
+        <div><dt>Tồn thực tế</dt><dd>{quantityText(p.physicalQuantity, p.baseUnit)}</dd></div>
+        <div><dt>Đang giữ chỗ</dt><dd>{quantityText(p.reservedQuantity, p.baseUnit)}</dd></div>
+        <div><dt>Tồn khả dụng</dt><dd>{quantityText(p.availableQuantity, p.baseUnit)}</dd></div>
+        <div><dt>Ngưỡng tồn tối thiểu</dt><dd>{quantityText(p.thresholdQuantity, p.baseUnit)}</dd></div>
+      </dl>
+    </div>)}
+    {run.findings.length > 0 && <><h3 className="agent-subheading">Thông tin cần lưu ý</h3><ul className="agent-workflow-findings">{run.findings.map((finding, i) => <li key={i}>{finding}</li>)}</ul></>}
+    <h3 className="agent-subheading">Thứ tự thực thi thực tế</h3>
+    <p className="agent-intro">{run.selectedTool ? `Mô hình AI chọn: ${run.selectedTool}.` : 'Chưa ghi nhận lựa chọn công cụ hợp lệ từ mô hình AI.'} Số lượt truy vấn có dữ liệu hợp lệ: {run.registeredReads}.</p>
+    <ol className="agent-timeline">{run.events.map(event => <li key={event.order}>
+      <span className="agent-phase-index">{event.order}</span>
+      <div><div className="agent-phase-title"><strong>{event.title}</strong><span>{dateText(event.at)}</span></div>
+        <p>{event.description}</p>
+        {event.tool && <p>Công cụ: {event.tool}{event.attempt !== null ? ` · Lần ${event.attempt}` : ''}{event.durationMs !== null ? ` · ${event.durationMs} ms` : ''}</p>}
+        {event.plannedTools.length > 0 && <p>Kế hoạch: {event.plannedTools.join(' → ')}</p>}
+        {event.reason && <p>{event.reason}</p>}
+      </div><span className="agent-status" data-tone={event.state === 'verified' ? 'good' : event.state === 'held' ? 'warn' : 'neutral'}>{event.state === 'verified' ? 'Đã kiểm tra' : event.state === 'held' ? 'Cần xem xét' : 'Đã ghi nhận'}</span>
+    </li>)}</ol>
+    <h3 className="agent-subheading">Kết luận nghiệp vụ được ghi nhận</h3>
+    {run.recommendation ? <>
+      <p>{run.recommendation.status === 'HOLD' ? 'Chưa đủ điều kiện để tiến hành mua hàng.' : run.recommendation.status === 'NO_PURCHASE_NEEDED' ? 'Chưa cần mua bổ sung theo kết quả đánh giá.' : 'Có phương án bổ sung để người quản lý xem xét.'}</p>
+      {run.recommendation.reasons.length > 0 && <ul className="agent-workflow-findings">{run.recommendation.reasons.map((reason, i) => <li key={i}>{reason}</li>)}</ul>}
+      {run.recommendation.confirmed && recommendationUnit && <dl className="agent-facts">
+        <div><dt>Tồn theo đánh giá</dt><dd>{quantityText(run.recommendation.confirmed.stockBase, recommendationUnit)}</dd></div>
+        <div><dt>Mức tồn mục tiêu</dt><dd>{quantityText(run.recommendation.confirmed.targetBase, recommendationUnit)}</dd></div>
+        <div><dt>Thiếu so với mục tiêu</dt><dd>{quantityText(run.recommendation.confirmed.shortageBase, recommendationUnit)}</dd></div>
+        <div><dt>Lượng mua được tính toán</dt><dd>{run.recommendation.confirmed.purchaseBase === null ? 'Chưa xác định' : quantityText(run.recommendation.confirmed.purchaseBase, recommendationUnit)}</dd></div>
+      </dl>}
+    </> : <Unavailable>Chưa có kết quả đánh giá nghiệp vụ được xác minh cho phiên này.</Unavailable>}
+    <details className="agent-workflow-refs"><summary>Thông tin đối chiếu nhật ký</summary>
+      <p>Mã phiên phân tích: <code>{run.graphId}</code></p><p>Mã phiên quét: <code>{run.scanSessionId}</code></p><p>Mã nhật ký: <code>{run.auditId}</code></p>
+      <p>Lưu tiến trình: {run.checkpointDurable ? 'Đã ghi nhận lưu bền vững' : 'Chưa xác minh lưu bền vững'}</p>
+    </details>
+    <Link className="agent-text-link" to={'/admin/agent-logs?scanSessionId=' + encodeURIComponent(run.scanSessionId)}>Đối chiếu nhật ký phiên <ArrowRight size={15} /></Link>
+  </div>;
+}
+
+function WorkflowEvidencePanel() {
+  const [ingredients, setIngredients] = useState<Array<{ id: string; name: string; sku: string }>>([]);
+  const [ingredientId, setIngredientId] = useState('');
+  const [ingredientError, setIngredientError] = useState(false);
+  const [page, setPage] = useState<WorkflowEvidencePage | null>(null);
+  const [selectedAuditId, setSelectedAuditId] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<WorkflowVerificationReceipt | null>(null);
+  const lock = useRef(false);
+  const selectedRun = page?.runs.find(run => run.auditId === selectedAuditId) ?? null;
+  const load = async (target?: WorkflowVerificationReceipt | null, latest = false) => {
+    setLoading(true); setLoadError(null);
+    try {
+      const data = await agentWorkspaceApi.workflowRuns();
+      setPage(data);
+      setSelectedAuditId(old => target?.state === 'RECORDED' ?
+        data.runs.find(run => run.graphId === target.graphId && (!target.scanSessionId || run.scanSessionId === target.scanSessionId))?.auditId ?? '' :
+        data.runs.some(run => run.auditId === old) ? old : latest ? data.runs[0]?.auditId ?? '' : '');
+    } catch { setLoadError('Không tải được bằng chứng phiên phân tích. Hãy làm mới để đối chiếu.'); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => {
+    void load(null, true);
+    agentWorkspaceApi.workflowIngredients().then(setIngredients).catch(() => setIngredientError(true));
+  }, []);
+  const start = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!ingredientId || lock.current || !ingredients.some(item => item.id === ingredientId)) return;
+    lock.current = true; setBusy(true); setReceipt(null); setSelectedAuditId('');
+    try {
+      const result = await agentWorkspaceApi.verifyWorkflow(ingredientId);
+      setReceipt(result);
+      await load(result);
+    } catch { setReceipt({ state: 'UNCONFIRMED' }); await load(null); }
+    finally { lock.current = false; setBusy(false); }
+  };
+  return <Section eyebrow="KIỂM CHỨNG THỰC THI" title="Theo dõi luồng phân tích của AI Agent" id="workflow-verification">
+    <p className="agent-intro">Chọn một nguyên liệu để kiểm tra bằng quy trình Agent thực tế. Phiên kiểm chứng chỉ đọc dữ liệu, không tự tạo đơn mua hoặc phê duyệt nhập hàng.</p>
+    <form className="agent-run-form agent-workflow-form" onSubmit={start}>
+      <label htmlFor="verification-ingredient">Nguyên liệu cần phân tích</label>
+      <div className="agent-input-row"><select id="verification-ingredient" value={ingredientId} disabled={busy} onChange={e => setIngredientId(e.target.value)}>
+        <option value="">Chọn nguyên liệu đang hoạt động</option>{ingredients.map(item => <option key={item.id} value={item.id}>{item.name}{item.sku ? ` · ${item.sku}` : ''}</option>)}
+      </select><button type="submit" disabled={!ingredientId || busy || loading}>{busy ? 'Đang phân tích…' : 'Bắt đầu phân tích'}</button></div>
+      {ingredientError && <p className="agent-error">Chưa tải được danh sách nguyên liệu. Hãy kiểm tra kết nối và tải lại trang.</p>}
+      <Link className="agent-text-link" to="/admin/ingredients">Xem kho và chuẩn bị dữ liệu nguyên liệu <ArrowRight size={15} /></Link>
+    </form>
+    {busy && <p className="agent-loading" role="status">Đang thực hiện phiên phân tích. Không hiển thị bước thành công cho tới khi nhận bằng chứng đã lưu.</p>}
+    {receipt && <p className={receipt.state === 'RECORDED' ? 'agent-intro' : 'agent-warning'} role="status">{verificationMessage(receipt)}</p>}
+    {receipt?.scanSessionId && receipt.state !== 'RECORDED' && <Link className="agent-text-link" to={'/admin/agent-logs?scanSessionId=' + encodeURIComponent(receipt.scanSessionId)}>Xem nhật ký phiên vừa yêu cầu</Link>}
+    <div className="agent-record-head"><label htmlFor="workflow-audit-select"><strong>Phiên phân tích đã lưu</strong></label>
+      <button type="button" className="agent-outline" disabled={busy || loading} onClick={() => void load(receipt)}><RefreshCw size={15} /> Làm mới bằng chứng</button></div>
+    {loadError && <p className="agent-error" role="alert">{loadError}</p>}
+    {loading && <p className="agent-loading" role="status">Đang tải nhật ký thực thi…</p>}
+    {page && !loading && <><select id="workflow-audit-select" className="agent-workflow-select" disabled={busy} value={selectedAuditId} onChange={e => setSelectedAuditId(e.target.value)}>
+      <option value="">Chọn phiên cần đối chiếu</option>{page.runs.map(run => <option key={run.auditId} value={run.auditId}>{dateText(run.recordedAt)} · {run.ingredients.map(item => item.name || 'Nguyên liệu').join(', ')} · {run.scanSessionId}</option>)}
+    </select><p className="agent-footnote">Tối đa 30 bản ghi gần nhất thuộc tài khoản đang đăng nhập.{page.omitted > 0 ? ` Có ${page.omitted} bản ghi chưa đủ điều kiện đối chiếu phiên; xem nhật ký chi tiết.` : ''}</p></>}
+    {selectedRun && !busy && !loading && !loadError ? <WorkflowEvidenceDetail run={selectedRun} /> : !busy && !loading && !loadError && <Unavailable>{receipt?.state === 'RECORDED' ? 'Chưa chọn được bằng chứng của phiên vừa thực hiện. Làm mới hoặc chọn đúng phiên để đối chiếu.' : 'Chưa chọn phiên có bằng chứng thực thi. Không tự dựng kết quả.'}</Unavailable>}
+  </Section>;
+}
 
 export const AdminAgentWorkspacePage: React.FC = () => {
   const { isAdmin, isStaff } = useAuth();
@@ -130,12 +268,15 @@ export const AdminAgentWorkspacePage: React.FC = () => {
         <div className="agent-hero-mark" aria-hidden="true"><Workflow size={66} strokeWidth={1} /><span>Evidence first.</span></div>
       </header>
 
+      {isAdmin && <WorkflowEvidencePanel />}
+
       {isAdmin && <GraphPurchasingPanel selectedId={selectedGraph} select={graphId => {
         const next = new URLSearchParams(params);
         next.set('proposalGraph', graphId);
         setParams(next);
       }} />}
 
+      <details className="agent-panel agent-legacy-details"><summary>Tra cứu thực thi theo mã và thông tin bổ sung</summary>
       <div className="agent-stat-grid" aria-label="Tổng quan khả năng">
         <div className="agent-stat"><span>QUYỀN HIỆN TẠI</span><strong>{isAdmin ? 'ADMIN' : isStaff ? 'STAFF' : 'Không xác định'}</strong><small>Backend kiểm tra quyền độc lập</small></div>
         <div className="agent-stat"><span>RUN ĐƯỢC CHỌN</span><strong>{run ? 'Đã xác minh' : runLoading ? 'Đang tải' : 'Chưa xác minh'}</strong><small>{selectedId ? 'Tra cứu theo mã run' : 'Chưa có API danh sách run'}</small></div>
@@ -231,7 +372,7 @@ export const AdminAgentWorkspacePage: React.FC = () => {
               <p>{isAdmin ? 'Có thể tra cứu run do mình kích hoạt; phê duyệt phải thông qua Backend riêng.' :
                 'Chỉ xem nhật ký và yêu cầu mua hàng được Backend cho phép. Không có quyền xem run summary.'}</p>
             </div></div>
-            <p className="agent-intro">Màn hình này luôn chỉ đọc. Không có nút tự phê duyệt, chạy lại công cụ hoặc liên hệ nhà cung cấp.</p>
+            <p className="agent-intro">Phiên kiểm chứng ở trên chỉ đọc dữ liệu. Không tự phê duyệt, tạo đơn mua hay liên hệ nhà cung cấp.</p>
             <Link className="agent-text-link" to="/admin/purchase-requests">Đến quy trình yêu cầu nhập <ArrowRight size={15} /></Link>
           </Section>
           <Section eyebrow="05 / PURCHASING" title="Yêu cầu nhập hàng do AI tạo">
@@ -257,21 +398,37 @@ export const AdminAgentWorkspacePage: React.FC = () => {
           </Section>
         </div>
       </div>
+      </details>
 
       <Section eyebrow="07 / AUDIT & HISTORY" title="Nhật ký Agent được cấp quyền" id="agent-history">
-        <div className="agent-history-head"><p>Tải trang lịch sử qua Backend; chỉ hiển thị mã hành động, trạng thái và tham chiếu công khai.</p>
+        <div className="agent-history-head"><p>Nhật ký được trình bày bằng tiếng Việt từ dữ liệu Backend đã ghi nhận; nội dung không thay thế bằng chứng xác nhận nghiệp vụ.</p>
           <button type="button" className="agent-outline" onClick={() => setAuditRefresh(n => n + 1)} disabled={auditLoading}>
             <RefreshCw size={15} aria-hidden="true" /> Làm mới</button></div>
         {auditLoading ? <p className="agent-loading" role="status">Đang lấy nhật ký…</p> :
           auditError ? <p className="agent-error" role="alert"><AlertCircle size={16} />{auditError}</p> :
           !audit?.logs.length ? <Unavailable>Không có nhật ký phù hợp hoặc Backend trả về danh sách trống.</Unavailable> :
           <div className="agent-table-scroll"><table className="agent-table"><caption className="sr-only">Nhật ký theo quyền của tài khoản hiện tại</caption>
-            <thead><tr><th scope="col">Thời gian</th><th scope="col">Hành động</th><th scope="col">Kết quả</th><th scope="col">Lý do / PR</th></tr></thead>
+            <thead><tr><th scope="col">Thời gian</th><th scope="col">Hành động</th><th scope="col">Kết quả</th><th scope="col">Lý do / Yêu cầu nhập</th></tr></thead>
             <tbody>{audit.logs.map(log => <tr key={log.id}>
-              <td><Clock3 size={13} aria-hidden="true" /> {dateText(log.createdAt)}</td><td><code>{log.action}</code></td>
-              <td><AgentStatusPill status={log.status} type="audit" /> <small>{log.result || '—'}</small></td>
-              <td>{log.reason || 'Chưa có mã lý do'}{log.purchaseRequestId &&
-                <Link to={'/admin/purchase-requests/' + encodeURIComponent(log.purchaseRequestId)}> Xem PR</Link>}</td>
+              <td><Clock3 size={13} aria-hidden="true" /> {dateText(log.createdAt)}</td>
+              <td>
+                <span className="font-semibold text-[var(--admin-ink)]">{auditActionText(log)}</span>
+
+              </td>
+              <td>
+                {auditStatusConflict(log) ? (
+                  <span className="agent-status" data-tone="warn" role="status">Cần đối chiếu</span>
+                ) : <AgentStatusPill status={auditStatusForDisplay(log)} type="audit" />}
+                {auditStatusConflict(log) && <small>Trạng thái Backend không thống nhất với kết quả; không kết luận tác vụ đã thành công.</small>}
+                {auditResultText(log) && <small>{auditResultText(log)}</small>}
+
+              </td>
+              <td>
+                <p className="leading-relaxed text-[var(--admin-ink)]">{auditReasonText(log)}</p>
+
+                {log.purchaseRequestId &&
+                  <Link className="mt-2 inline-flex" to={'/admin/purchase-requests/' + encodeURIComponent(log.purchaseRequestId)}>Xem yêu cầu nhập hàng</Link>}
+              </td>
             </tr>)}</tbody>
           </table></div>}
         <nav className="agent-pager" aria-label="Phân trang nhật ký">
@@ -281,7 +438,7 @@ export const AdminAgentWorkspacePage: React.FC = () => {
           <button type="button" className="agent-outline" onClick={() => setAuditPage(p => p + 1)}
             disabled={auditLoading || !audit || (audit.pagination ? auditPage >= audit.pagination.totalPages : audit.logs.length < 12)}>Trang sau</button>
         </nav>
-        <p className="agent-footnote">Checkpoint, replay, retry chi tiết và lịch sử Graph chưa được API public cung cấp. Không hiển thị dữ liệu actor khác ngoài phạm vi Backend cho phép.</p>
+        <p className="agent-footnote">Xem bằng chứng theo từng phiên ở phần kiểm chứng thực thi phía trên. Nhật ký này chỉ hiển thị dữ liệu theo phạm vi được Backend cho phép.</p>
       </Section>
     </div>
   );

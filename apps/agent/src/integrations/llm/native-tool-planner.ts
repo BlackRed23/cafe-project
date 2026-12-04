@@ -14,6 +14,7 @@ type ProviderResponse = {
 export type NativePlannerDiagnostic = {
     requestId: string; model: string | null; toolsCount: number; toolChoice: 'auto' | 'required' | null;
     selectedTool: DynamicToolName | null; argumentsValidation: 'NOT_RUN' | 'PASS' | 'FAIL';
+    nativeToolCallId: string | null;
     planAdapterStatus: 'NOT_RUN' | 'PASS' | 'FAIL'; dynamicPlanValidation: 'NOT_RUN' | 'PASS' | 'FAIL'; durationMs: number;
     requestSent: boolean; httpStatus: number | null; finishReason: string | null;
     messageKeys: string[]; toolCallsCount: number; contentType: string;
@@ -32,7 +33,7 @@ export async function generateNativeToolPlan(prompt: string, tools: PlannerTool[
     const diagnostic: NativePlannerDiagnostic = {
         requestId: randomUUID(), model: config.LLM_MODEL?.trim() || null, toolsCount: tools.length,
         toolChoice: options.policy === 'REQUIRES_TOOL' ? 'required' : options.policy === 'OPTIONAL_TOOL' ? 'auto' : null,
-        selectedTool: null, argumentsValidation: 'NOT_RUN', planAdapterStatus: 'NOT_RUN', dynamicPlanValidation: 'NOT_RUN', durationMs: 0, requestSent: false, httpStatus: null,
+        selectedTool: null, argumentsValidation: 'NOT_RUN', nativeToolCallId: null, planAdapterStatus: 'NOT_RUN', dynamicPlanValidation: 'NOT_RUN', durationMs: 0, requestSent: false, httpStatus: null,
         finishReason: null, messageKeys: [], toolCallsCount: 0, contentType: 'undefined',
         refusalPresent: false, validationStatus: 'NOT_RUN', errorCode: null,
     };
@@ -69,7 +70,10 @@ export async function generateNativeToolPlan(prompt: string, tools: PlannerTool[
         diagnostic.httpStatus = response.status ?? null;
         if (!response.ok) throw Error();
         data = await response.json();
-    } catch { throw new Error(signal.aborted ? 'PROVIDER_TIMEOUT' : 'PROVIDER_REQUEST_FAILED'); }
+    } catch {
+        throw new Error(signal.aborted ? 'PROVIDER_TIMEOUT' :
+            diagnostic.httpStatus === 503 ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_REQUEST_FAILED');
+    }
     if (data?.error) throw new Error('PROVIDER_REQUEST_FAILED');
     const choice = data?.choices?.[0];
     const message = choice?.message;
@@ -98,6 +102,7 @@ export async function generateNativeToolPlan(prompt: string, tools: PlannerTool[
     const steps = calls.map((call: NativeToolCall | null, index) => {
         if (call?.type !== 'function' || typeof call.id !== 'string' || !call.id || ids.has(call.id)) throw new Error('INVALID_NATIVE_TOOL_CALL');
         ids.add(call.id);
+        diagnostic.nativeToolCallId = call.id;
         const name = call.function?.name;
         if (typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(TOOL_CONTRACTS, name)) throw new Error('INVALID_TOOL_NAME');
         if (!catalog.some(tool => tool.function.name === name)) throw new Error('TOOL_NOT_AVAILABLE');

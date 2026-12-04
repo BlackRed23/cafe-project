@@ -7,8 +7,9 @@ import { systemSettingsApi } from "../api/systemSettings.api";
 
 const TITLE_MAP: Record<string, string> = {
   "/admin/dashboard": "Dashboard",
-  "/admin/products": "Thực đơn pha chế & Công thức (BOM)",
-  "/admin/products/create": "Thêm món pha chế mới",
+  "/admin/products": "Quản lý sản phẩm",
+  "/admin/recipes": "Thực đơn pha chế",
+  "/admin/products/create": "Thêm sản phẩm mới",
   "/admin/ingredients": "Kho Nguyên liệu & Giá vốn",
   "/admin/stocktakes": "Phiên kiểm kê nguyên liệu",
   "/admin/inventory": "Kho Nguyên liệu & Giá vốn",

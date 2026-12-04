@@ -1,9 +1,4 @@
-/**
- * The ONLY LangGraph implementation of AgentWorkflow's plan/resume path.
- * Nodes call the existing AgentWorkflow authorization, planner, registered read tools,
- * approval gate and Backend adapter. LangGraph does not create a second purchasing engine.
- * The existing AgentRepository stores checkpoints and authoritative execution identity.
- */
+
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 import type { Execution, Plan, GraphPurchaseReference } from './workflow-contracts';
 import type { InventoryRow, ReplenishmentInput, StockRecommendation } from '../planning/replenishment';
@@ -48,12 +43,18 @@ export type AgentGraphEvent = {
     at: string;
     code?: string;
     executionId?: string;
+    graphExecutionId?: string;
     tool?: string;
     stepId?: string;
     attempt?: number;
     actorId?: string;
     actCycle?: number;
     observationTraceId?: string;
+    nativeSelection?: {
+        requestId: string; model: string; httpStatus: number; finishReason: string;
+        toolCallsCount: number; toolsExposed: string[]; nativeToolCallId: string;
+        validatedArguments: Record<string, string>; argumentsValidation: 'PASS';
+    };
     approvalBoundary?: ProposalReviewObservation;
     scenarioAnalysis?: StocktakeScenarioAnalysis;
     d4Plan?: D4Plan;
@@ -114,6 +115,11 @@ export type AgentGraphResult = {
     scenarioAnalysis?: StocktakeScenarioAnalysis;
     d4Plan?: D4Plan;
     d4Recommendation?: D4Recommendation;
+    purchaseReconciliation?: {
+        ingredientId: string; decision: string; grossDemandBase: string | null;
+        outstandingBase: string | null; deltaBase: string | null; reasons: string[];
+        purchaseRequestIds: string[]; ingredientVersion: number; evidenceComplete: boolean;
+    };
     proposalReference?: GraphPurchaseReference;
     purchaseRequestId?: string;
     d4ThresholdScenario?: D4ThresholdScenario;
@@ -161,7 +167,8 @@ type Operations = {
     d4Context?(actorId: string, context: PerceptionContext): Promise<D4Context>;
     /** Explicit opt-in: select one independent, already-authorized READ step.
      * A model can change execution order, never add/remove mandatory reads. */
-    selectD4LlmRead?(actorId: string, steps: D4PlanStep[]): Promise<string>;
+    selectD4LlmRead?(actorId: string, steps: D4PlanStep[], objective: string): Promise<{
+        tool: string; proof?: NonNullable<AgentGraphEvent['nativeSelection']> }>;
     registryCapabilities?(): { name: string; version: string; bound: boolean; mode: 'MOCK' | 'BACKEND' }[];
     /** Optional policy selection for the existing read tool path; never authorizes execution. */
     selectRead?(actorId: string, name: string, input: unknown, hasTrustedPerception: boolean): Promise<ToolSelectionDecision>;
@@ -532,8 +539,29 @@ export function compileAgentLangGraph(ops: Operations) {
                     // source-version, inbound or supplier safety checks.
                     const independent = plan.steps.filter(step => step.dependsOn.length === 0);
                     if (!independent.length) throw new Error('TOOL_DENIED');
-                    const selectedTool = await ops.selectD4LlmRead(state.request.actorId, independent);
-                    const chosen = independent.find(step => step.tool === selectedTool);
+                    let selection: Awaited<ReturnType<NonNullable<typeof ops.selectD4LlmRead>>>;
+                    try {
+                        selection = await ops.selectD4LlmRead(state.request.actorId, independent,
+                            context.activePurchaseRequests > 0
+                                ? 'Identify the most useful first read for the existing purchase commitment and its transaction evidence.'
+                                : 'Identify the most useful first read for current inventory analysis.');
+                    } catch (error) {
+                        // Provider/selection failures are not evidence that the business
+                        // context is invalid. Preserve only explicitly allowed error codes.
+                        const safeLlmCodes = new Set([
+                            'PROVIDER_UNAVAILABLE', 'PROVIDER_REQUEST_FAILED', 'PROVIDER_TIMEOUT',
+                            'LLM_REQUEST_FAILED', 'LLM_INVALID_RESPONSE', 'LLM_REFUSED',
+                            'LLM_RESPONSE_TRUNCATED', 'NO_TOOL_CALL_RETURNED', 'INSUFFICIENT_CONTEXT',
+                            'LLM_READ_SELECTION_DENIED', 'LLM_PROVIDER_REQUIRED', 'LLM_MODEL_MISSING',
+                            'LLM_API_KEY_MISSING', 'LLM_BASE_URL_MISSING'
+                        ]);
+                        const reason = error instanceof Error && safeLlmCodes.has(error.message)
+                            ? error.message : errorCode(error);
+                        return { ...await emit(state, 'd4_planning', 'audit', 'PLANNING_HELD',
+                            reason === 'UNVERIFIED_OPERATION' ? 'LLM_UNAVAILABLE_OR_INVALID' : reason),
+                            status: 'HELD_POLICY' as const, errorCode: 'LLM_UNAVAILABLE_OR_INVALID' };
+                    }
+                    const chosen = independent.find(step => step.tool === selection.tool);
                     if (!chosen || !plan.steps.some(step => step.id === chosen.id)) {
                         throw new Error('TOOL_DENIED');
                     }
@@ -542,7 +570,9 @@ export function compileAgentLangGraph(ops: Operations) {
                     plan.steps = [chosen, ...plan.steps.filter(step => step.id !== chosen.id)];
                     modelSelectionProof = { node: 'd4_planning', edge: 'd4_registry_execution',
                         status: 'LLM_READ_SELECTION_VERIFIED',
-                        at: new Date(ops.now()).toISOString(), tool: selectedTool };
+                        at: new Date(ops.now()).toISOString(), tool: selection.tool,
+                        stepId: chosen.id, ...(selection.proof ? { nativeSelection: selection.proof } : {}),
+                        graphExecutionId: state.request.requestId };
                     await ops.checkpoint(modelSelectionProof);
                 }
                 const proof: AgentGraphEvent = { node: 'd4_planning', edge: 'd4_registry_execution',
@@ -573,11 +603,14 @@ export function compileAgentLangGraph(ops: Operations) {
                     errorCode: 'TOOL_DENIED' };
             }
             const actor = state.request.actorId;
-            for (const step of plan.steps) {
+            const ordered = [...plan.steps];
+            for (let index = 0; index < ordered.length; index++) {
+                const step = ordered[index]!;
                 if (step.dependsOn.some(dependency => !outcomes[dependency]?.ok)) {
                     events.push(...(await emit(state, 'd4_registry_execution', 'd4_evaluation',
                         'PREREQUISITE_NOT_VERIFIED', 'TOOL_DENIED', undefined, step.tool)).trace);
-                    break;
+                    // A failed prerequisite blocks this step, not unrelated reads.
+                    continue;
                 }
                 let selected: ToolSelectionDecision;
                 try {
@@ -585,13 +618,15 @@ export function compileAgentLangGraph(ops: Operations) {
                 } catch {
                     events.push(...(await emit(state, 'd4_tool_selection', 'd4_evaluation',
                         'INVALID_ARGUMENTS', 'TOOL_DENIED', undefined, step.tool)).trace);
-                    break;
+                    return { trace: events, d4Observations: outcomes,
+                        status: 'HELD_POLICY' as const, errorCode: 'TOOL_DENIED' };
                 }
                 if (selected.status !== 'SELECTED' || selected.selectedTool !== step.tool ||
                     !selected.readOnly || selected.requiresApproval || selected.executeCalled) {
                     events.push(...(await emit(state, 'd4_tool_selection', 'd4_evaluation',
                         'DENIED_BY_POLICY', 'TOOL_DENIED', undefined, step.tool)).trace);
-                    break;
+                    return { trace: events, d4Observations: outcomes,
+                        status: 'HELD_POLICY' as const, errorCode: 'TOOL_DENIED' };
                 }
                 events.push(...(await emit(state, 'd4_tool_selection',
                     'd4_registry_execution', 'DYNAMIC_SELECTED', undefined,
@@ -604,12 +639,14 @@ export function compileAgentLangGraph(ops: Operations) {
                     } catch {
                         events.push(...(await emit(state, 'd4_registry_execution', 'd4_evaluation',
                             'REGISTRY_FAILURE', 'TOOL_NOT_AVAILABLE', undefined, step.tool)).trace);
-                        break;
+                        return { trace: events, d4Observations: outcomes,
+                            status: 'HELD_POLICY' as const, errorCode: 'TOOL_NOT_AVAILABLE' };
                     }
                     const proof: AgentGraphEvent = { node: 'd4_registry_execution',
                         edge: outcome.ok ? 'd4_registry_execution' : 'd4_evaluation',
                         status: outcome.ok ? 'REGISTERED_READ_VERIFIED' : 'REGISTERED_READ_FAILED',
                         at: new Date(ops.now()).toISOString(), tool: step.tool,
+                        stepId: step.id, graphExecutionId: state.request.requestId,
                         ...(outcome.ok ? {} : { code: outcome.error }),
                         d4Step: { stepId: step.id, tool: step.tool,
                             sanitizedInput: step.input,
@@ -626,8 +663,52 @@ export function compileAgentLangGraph(ops: Operations) {
                 }
                 if (!outcome) break;
                 outcomes[step.id] = outcome;
+                if (index === 0 && outcome.ok && outcome.evidence.validated &&
+                    outcome.evidence.mode === 'BACKEND' &&
+                    state.d4Context.activePurchaseRequests > 0 &&
+                    ops.selectD4LlmRead) {
+                    const remaining = ordered.slice(index + 1).filter(candidate => candidate.dependsOn.length === 0);
+                    if (remaining.length >= 2) {
+                        let selection: Awaited<ReturnType<NonNullable<typeof ops.selectD4LlmRead>>>;
+                        try {
+                            selection = await ops.selectD4LlmRead(actor, remaining,
+                                'Choose the next read that best determines the business decision about current demand versus the existing purchase commitment. ' +
+                                'The first verified read was ' + step.tool + '.');
+                        } catch {
+                            events.push(...(await emit(state, 'd4_tool_selection', 'd4_evaluation',
+                                'LLM_SELECTION_HELD', 'LLM_UNAVAILABLE_OR_INVALID')).trace);
+                            return { trace: events, d4Observations: outcomes,
+                                status: 'HELD_POLICY' as const, errorCode: 'LLM_UNAVAILABLE_OR_INVALID' };
+                        }
+                        const chosen = remaining.find(candidate => candidate.tool === selection.tool);
+                        if (!chosen) {
+                            events.push(...(await emit(state, 'd4_tool_selection', 'd4_evaluation',
+                                'LLM_SELECTION_DENIED', 'TOOL_DENIED')).trace);
+                            return { trace: events, d4Observations: outcomes,
+                                status: 'HELD_POLICY' as const, errorCode: 'TOOL_DENIED' };
+                        }
+                        const from = ordered.findIndex(candidate => candidate.id === chosen.id);
+                        ordered.splice(from, 1);
+                        ordered.splice(index + 1, 0, chosen);
+                        const proof: AgentGraphEvent = { node: 'd4_tool_selection',
+                            edge: 'd4_registry_execution', status: 'LLM_READ_SELECTION_VERIFIED',
+                            at: new Date(ops.now()).toISOString(), tool: chosen.tool,
+                            stepId: chosen.id, ...(selection.proof ? { nativeSelection: selection.proof } : {}),
+                            graphExecutionId: state.request.requestId };
+                        await ops.checkpoint(proof);
+                        events.push(proof);
+                    }
+                }
+                // Only a known transient Backend READ failure may leave the
+                // independent, separately authorized reads runnable. Never
+                // continue after permission, contract or evidence rejection.
+                if (!outcome.ok && outcome.evidence.mode === 'BACKEND' &&
+                    ['TIMEOUT', 'BACKEND_FAILURE'].includes(outcome.error)) continue;
                 if (!outcome.ok || !outcome.evidence.validated ||
-                    outcome.evidence.mode !== 'BACKEND') break;
+                    outcome.evidence.mode !== 'BACKEND') {
+                    return { trace: events, d4Observations: outcomes,
+                        status: 'HELD_POLICY' as const, errorCode: 'TOOL_DENIED' };
+                }
             }
             // Independent read after all tool calls detects a new inventory
             // version, pending count, inbound PO, supplier change or request.
@@ -683,12 +764,25 @@ export function compileAgentLangGraph(ops: Operations) {
                 return { ...await emit(state, 'd4_evaluation', 'audit', 'MISSING_PLAN'),
                     status: 'HELD_POLICY' as const, errorCode: 'TOOL_DENIED' };
             }
-            const failed = state.d4Plan.steps.filter(step => !state.d4Observations[step.id]?.ok);
+            // Unattempted steps are not failed capabilities. Replan only from
+            // observed transient failures, retaining independent capabilities
+            // while excluding the failed steps and their dependency closure.
+            const failed = state.d4Plan.steps.filter(step => {
+                const outcome = state.d4Observations[step.id];
+                return outcome && !outcome.ok && outcome.evidence.mode === 'BACKEND' &&
+                    ['TIMEOUT', 'BACKEND_FAILURE'].includes(outcome.error);
+            });
             if (failed.length && state.d4ReplanCount < 1 && ops.registryCapabilities) {
-                const blocked = new Set<string>(failed.map(step => step.tool));
+                const blockedIds = new Set(failed.map(step => step.id));
+                for (const step of state.d4Plan.steps) {
+                    if (step.dependsOn.some(dependency => blockedIds.has(dependency))) blockedIds.add(step.id);
+                }
+                const blocked = new Set<string>(state.d4Plan.steps
+                    .filter(step => blockedIds.has(step.id)).map(step => step.tool));
                 const alternate = ops.registryCapabilities().filter(cap => !blocked.has(cap.name));
                 try {
                     const next = buildD4Plan(state.d4Context, alternate);
+                    next.replanCount = 1;
                     if (next.steps.length && next.steps.length <= 10 &&
                         JSON.stringify(next.steps) !== JSON.stringify(state.d4Plan.steps)) {
                         const proof: AgentGraphEvent = { node: 'd4_replanning', edge: 'd4_registry_execution',
@@ -701,6 +795,29 @@ export function compileAgentLangGraph(ops: Operations) {
             }
             const recommendation = evaluateD4Plan(state.d4Context, state.d4Plan, state.d4Observations);
             const scenarioEvents: AgentGraphEvent[] = [];
+            for (const selected of state.trace.filter(event => event.status === 'LLM_READ_SELECTION_VERIFIED')) {
+                const outcome = selected.stepId ? state.d4Observations[selected.stepId] : undefined;
+                const verified = Boolean(outcome?.ok && outcome.evidence.validated &&
+                    outcome.evidence.mode === 'BACKEND' && outcome.evidence.status === 'SUCCEEDED');
+                const proof: AgentGraphEvent = { node: 'd4_evaluation', edge: 'd4_recommendation',
+                    status: verified ? 'LLM_SELECTED_OBSERVATION_VERIFIED' : 'LLM_SELECTED_OBSERVATION_UNVERIFIED',
+                    at: new Date(ops.now()).toISOString(), tool: selected.tool,
+                    stepId: selected.stepId, graphExecutionId: state.request.requestId,
+                    ...(verified ? {} : { code: 'BACKEND_OBSERVATION_MISSING_OR_UNVERIFIED' }) };
+                await ops.checkpoint(proof);
+                scenarioEvents.push(proof);
+            }
+            const reconciliationStep = state.d4Plan.steps.find(step => step.tool === 'reconcilePurchaseDemand');
+            const reconciliationOutcome = reconciliationStep && state.d4Observations[reconciliationStep.id];
+            if (reconciliationOutcome?.ok && reconciliationOutcome.evidence.validated &&
+                reconciliationOutcome.evidence.mode === 'BACKEND') {
+                const decision = reconciliationOutcome.output as { decision: string };
+                const observed = await emit(state, 'd4_evaluation', 'd4_recommendation',
+                    decision.decision === 'ADMIN_REVIEW' ? 'RECONCILIATION_ADMIN_REVIEW' : 'RECONCILIATION_VERIFIED',
+                    decision.decision === 'ADMIN_REVIEW' ? 'INSUFFICIENT_TRANSACTION_EVIDENCE' : undefined,
+                    undefined, 'reconcilePurchaseDemand');
+                scenarioEvents.push(...observed.trace);
+            }
             let thresholdScenario: D4ThresholdScenario | undefined;
             if (state.d4Context.stocktake) {
                 const read = (name: string) => {
@@ -1147,6 +1264,28 @@ export function compileAgentLangGraph(ops: Operations) {
                     return { ...failure, trace: [...registryEvents, ...failure.trace],
                         toolResults: results, status: 'HELD_POLICY' as const, errorCode: outcome!.error };
                 }
+                if (tool.name === 'reconcilePurchaseDemand') {
+                    const prior = results[toolIndex - 1];
+                    const requests = prior?.ok && tools[toolIndex - 1]?.name === 'getOpenPurchaseRequests'
+                        ? prior.output as { ingredientId: string; ingredientVersion: number;
+                            items: { requestId: string }[] } : null;
+                    const reconciliation = outcome!.output as { ingredientId: string; ingredientVersion: number;
+                        purchaseRequestIds: string[]; decision: string; evidenceComplete: boolean };
+                    if (!requests || requests.ingredientId !== reconciliation.ingredientId ||
+                        requests.ingredientVersion !== reconciliation.ingredientVersion ||
+                        requests.items.some(item => !reconciliation.purchaseRequestIds.includes(item.requestId))) {
+                        const failure = await emit(state, 'observation_validation', 'audit',
+                            'PURCHASE_EVIDENCE_CONFLICT', 'STALE_CONTEXT');
+                        return { ...failure, trace: [...registryEvents, ...failure.trace],
+                            observations: observed, toolResults: results,
+                            status: 'HELD_POLICY' as const, errorCode: 'STALE_CONTEXT' };
+                    }
+                    const observedDecision = await emit(state, 'observation_validation', 'allowlisted_tools',
+                        reconciliation.evidenceComplete ? 'RECONCILIATION_VERIFIED' : 'RECONCILIATION_ADMIN_REVIEW',
+                        reconciliation.decision === 'ADMIN_REVIEW' ? 'INSUFFICIENT_TRANSACTION_EVIDENCE' : undefined,
+                        undefined, tool.name);
+                    registryEvents.push(...observedDecision.trace);
+                }
                 // The two existing registry reads are independent queries.
                 // Compare their validated results to the earlier lot-aware
                 // perception/version before treating either as current evidence.
@@ -1498,6 +1637,11 @@ export function compileAgentLangGraph(ops: Operations) {
 }
 
 export function graphResult(state: typeof State.State): AgentGraphResult {
+    const reconciliationStep = state.d4Plan?.steps.find(step => step.tool === 'reconcilePurchaseDemand');
+    const reconciliationOutcome = reconciliationStep && state.d4Observations[reconciliationStep.id];
+    const reconciliation = reconciliationOutcome?.ok && reconciliationOutcome.evidence.validated &&
+        reconciliationOutcome.evidence.mode === 'BACKEND'
+        ? reconciliationOutcome.output as NonNullable<AgentGraphResult['purchaseReconciliation']> : null;
     return { graphId: state.graphId, requestId: state.request.requestId, actorId: state.request.actorId,
         status: state.status, source: 'LANGGRAPH_STATEGRAPH', trace: state.trace,
         classifications: state.classifications, toolResults: state.toolResults,
@@ -1510,6 +1654,13 @@ export function graphResult(state: typeof State.State): AgentGraphResult {
         ...(state.scenarioAnalysis ? { scenarioAnalysis: state.scenarioAnalysis } : {}),
         ...(state.d4Plan ? { d4Plan: state.d4Plan } : {}),
         ...(state.d4Recommendation ? { d4Recommendation: state.d4Recommendation } : {}),
+        ...(reconciliation ? { purchaseReconciliation: {
+            ingredientId: reconciliation.ingredientId, decision: reconciliation.decision,
+            grossDemandBase: reconciliation.grossDemandBase, outstandingBase: reconciliation.outstandingBase,
+            deltaBase: reconciliation.deltaBase, reasons: reconciliation.reasons,
+            purchaseRequestIds: reconciliation.purchaseRequestIds,
+            ingredientVersion: reconciliation.ingredientVersion,
+            evidenceComplete: reconciliation.evidenceComplete } } : {}),
         ...(state.proposalReference ? { proposalReference: state.proposalReference } : {}),
         ...(state.purchaseRequestId ? { purchaseRequestId: state.purchaseRequestId } : {}),
         ...(state.d4ThresholdScenario ? { d4ThresholdScenario: state.d4ThresholdScenario } : {}) };

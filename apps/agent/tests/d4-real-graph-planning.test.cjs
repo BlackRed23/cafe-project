@@ -338,6 +338,28 @@ test('D4 tool failure rechecks/replans at most once then HOLD', async () => {
     assert.equal(result.d4Recommendation.authorizedToPurchase, false);
 });
 
+test('D4 failed LLM-selected supplier read preserves independent inventory and stocktake reads', async () => {
+    const previous = process.env.AGENT_GRAPH_LLM_READ_PLANNER;
+    process.env.AGENT_GRAPH_LLM_READ_PLANNER = 'YES';
+    try {
+        const { f, result, stored } = await run({
+            llmSelection: 'findIngredientSuppliers', toolFailure: true
+        });
+        assert.equal(f.calls[0], 'findIngredientSuppliers');
+        assert.equal(result.status, 'HELD_POLICY');
+        for (const tool of ['getIngredientAvailability', 'getIngredientBatches', 'getStocktakeStatus']) {
+            assert.ok(f.calls.includes(tool), `Independent read omitted: ${tool}`);
+            assert.ok(stored.trace.some(e => e.tool === tool && e.status === 'REGISTERED_READ_VERIFIED'));
+        }
+        assert.ok(f.calls.filter(tool => tool === 'findIngredientSuppliers').length <= 2);
+        assert.equal(result.d4Recommendation.authorizedToPurchase, false);
+        assert.equal(f.writes, 0);
+    } finally {
+        if (previous === undefined) delete process.env.AGENT_GRAPH_LLM_READ_PLANNER;
+        else process.env.AGENT_GRAPH_LLM_READ_PLANNER = previous;
+    }
+});
+
 test('D4 mid-run source drift stops before a business write', async () => {
     const { result } = await run({drift:true});
     assert.equal(result.status, 'HELD_POLICY');

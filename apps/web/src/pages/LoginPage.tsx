@@ -8,6 +8,34 @@ import { Button } from "../components/common/Button";
 import { getErrorMessage } from "../api/client";
 import { AuthEditorial } from "../features/auth/AuthEditorial";
 
+const describeLoginError = (error: unknown, google = false): string => {
+  const message = getErrorMessage(error);
+  const details = error && typeof error === "object"
+    ? (error as { code?: string; response?: { status?: number } })
+    : null;
+  if (details?.code === "ERR_NETWORK" || /^(network error|failed to fetch|load failed)$/i.test(message)) {
+    return "Không thể kết nối đến máy chủ. Vui lòng kiểm tra kết nối và thử lại sau.";
+  }
+  if (details?.code === "ECONNABORTED" || /timeout|timed out/i.test(message)) {
+    return "Kết nối đến máy chủ đã quá thời gian chờ. Vui lòng thử lại sau.";
+  }
+  if (details?.response?.status === 401 || /invalid credentials|incorrect password/i.test(message)) {
+    return google ? "Thông tin xác thực Google không hợp lệ hoặc đã hết hạn. Vui lòng chọn lại tài khoản Google." : "Email hoặc mật khẩu không chính xác.";
+  }
+  if (google && details?.response?.status === 403) {
+    return "Tài khoản này chưa đủ điều kiện đăng nhập bằng Google. Vui lòng kiểm tra tài khoản đã liên kết và trạng thái hoạt động.";
+  }
+  if (google && details?.response?.status === 503) {
+    return "Dịch vụ xác thực Google tạm thời không khả dụng. Vui lòng thử lại sau.";
+  }
+  if (details?.response?.status === 429) {
+    return "Có quá nhiều yêu cầu đăng nhập. Vui lòng thử lại sau.";
+  }
+  if (details?.response?.status && details.response.status >= 500) {
+    return "Máy chủ đang gặp sự cố. Vui lòng thử lại sau.";
+  }
+  return message || "Đăng nhập không thành công. Vui lòng thử lại.";
+};
 export const LoginPage: React.FC = () => {
   const { login, loginWithGoogle } = useAuth();
   const toast = useToast();
@@ -16,13 +44,12 @@ export const LoginPage: React.FC = () => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
-  const [apiError, setApiError] = useState<string | null>(null);
+
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setApiError(null);
     const newErrors: { email?: string; password?: string } = {};
 
     if (!email.trim()) {
@@ -57,9 +84,8 @@ export const LoginPage: React.FC = () => {
         }
       }
     } catch (err: unknown) {
-      const errorMessage = getErrorMessage(err);
-      setApiError(errorMessage);
-      toast.error("Đăng nhập thất bại", errorMessage || "Vui lòng kiểm tra email hoặc mật khẩu.");
+      const errorMessage = describeLoginError(err);
+      toast.error("Đăng nhập thất bại", errorMessage);
     } finally {
       setIsLoading(false);
     }
@@ -67,15 +93,13 @@ export const LoginPage: React.FC = () => {
 
   const handleGoogleLogin = useGoogleLogin({
     onSuccess: async ({ access_token }: TokenResponse) => {
-      setApiError(null);
       setIsGoogleLoading(true);
       try {
         await loginWithGoogle(access_token);
         toast.success("Đăng nhập Google thành công.");
       } catch (err: unknown) {
-        const errorMessage = getErrorMessage(err);
-        setApiError(errorMessage);
-        toast.error("Đăng nhập Google thất bại", errorMessage || "Vui lòng thử lại.");
+        const errorMessage = describeLoginError(err, true);
+        toast.error("Đăng nhập Google thất bại", errorMessage);
       } finally {
         setIsGoogleLoading(false);
       }
@@ -88,11 +112,6 @@ export const LoginPage: React.FC = () => {
 
   return (
     <AuthEditorial mode="login">
-      {apiError && (
-        <div className="auth-error" role="alert">
-          {apiError}
-        </div>
-      )}
 
       {/* Form */}
       <form onSubmit={handleSubmit} className="auth-form" aria-busy={isLoading}>

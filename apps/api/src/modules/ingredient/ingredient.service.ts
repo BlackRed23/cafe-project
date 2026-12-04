@@ -1,4 +1,5 @@
 import { InventoryTransactionType, prisma, Prisma } from '@cafe-project/database';
+import { randomUUID } from 'node:crypto';
 import { HttpError } from '../../common/http-error';
 import { retryAbortedPgTransaction } from '../../common/pg-transaction-retry';
 import { isIngredientBatchUsable } from '../../common/ingredient-batch-availability';
@@ -11,7 +12,7 @@ import {
     toDecimal
 } from '../../common/ingredient-cost.utils';
 import { convertToBaseQuantity } from '../../common/unit-conversion';
-import { scanInventoryViaAgentService } from '../agent/agent.client';
+import { scanCommittedBusinessEvent } from '../agent/agent.client';
 import { recalculateCostsForIngredient } from '../recipe/recipe.service';
 import {
     ingredientInclude,
@@ -473,17 +474,8 @@ export const ingredientService = {
             };
         }, { timeout: 15000 }));
 
-        if (!result.replayed) scanInventoryViaAgentService(
-            {
-                ingredientIds: [id],
-                scope: 'INGREDIENT',
-                triggerType: 'INGREDIENT_IMPORTED',
-                sourceType: 'INGREDIENT',
-                sourceId: id,
-                note: 'Ingredient stock imported'
-            },
-            userId
-        ).catch(() => {
+        if (!result.replayed) scanCommittedBusinessEvent(
+            'INGREDIENT_IMPORTED', result.batch.id, userId).catch(() => {
             console.error('[AI_AGENT] Failed to scan ingredient after stock import');
         });
 
@@ -491,6 +483,7 @@ export const ingredientService = {
     },
 
     async recordWaste(id: string, input: WasteIngredientInput, userId: string) {
+        const eventId = randomUUID();
         const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             await tx.$queryRaw`SELECT "id" FROM "Ingredient" WHERE "id" = ${id} FOR UPDATE`;
             const ingredient = await ingredientRepository.findById(id, tx);
@@ -540,6 +533,7 @@ export const ingredientService = {
                         totalCost: alloc.totalCost,
                         wasteReason: input.wasteReason,
                         referenceType: 'Waste',
+                        referenceId: eventId,
                         performedBy: userId,
                         reason: input.note?.trim() || `Hao hụt nguyên liệu (${input.wasteReason})`
                     }
@@ -562,17 +556,7 @@ export const ingredientService = {
             };
         });
 
-        scanInventoryViaAgentService(
-            {
-                ingredientIds: [id],
-                scope: 'INGREDIENT',
-                triggerType: 'INGREDIENT_WASTE',
-                sourceType: 'INGREDIENT',
-                sourceId: id,
-                note: `Ingredient waste recorded (${input.wasteReason})`
-            },
-            userId
-        ).catch(() => {
+        scanCommittedBusinessEvent('INGREDIENT_WASTE', eventId, userId).catch(() => {
             console.error('[AI_AGENT] Failed to scan ingredient after waste recorded');
         });
 

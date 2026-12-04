@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { requireAgentUser, requireInternalSecret } from '../../internal-auth';
+import { requireRestrictedReadScope, restrictedReadToken } from './restricted-read-identity';
 import type { InventoryRow } from '../../workflows/planning/replenishment';
 import type { BackendRiskEvidence, BackendRiskObservation } from './risk-evidence';
 export { backendRiskEvidenceSchema } from './risk-evidence';
@@ -71,6 +72,7 @@ export async function fetchBackendRiskJson(url: URL, token: string): Promise<unk
     // paths, proposals, approvals, purchasing writes or supplier dispatches.
     const allowedRead =
         /^\/api\/agent\/internal\/demand-risk\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(url.pathname) ||
+        /^\/api\/agent\/internal\/ingredients\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}\/(open-purchase-requests|reconcile-purchase-demand)$/.test(url.pathname) ||
         /^\/api\/agent\/internal\/ingredients\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}\/supplier-eligibility$/.test(url.pathname);
     if (!['127.0.0.1', 'localhost', 'api', 'cafe-api', 'host.docker.internal'].includes(url.hostname) ||
         !['http:', 'https:'].includes(url.protocol) || !allowedRead ||
@@ -78,7 +80,8 @@ export async function fetchBackendRiskJson(url: URL, token: string): Promise<unk
     for (let attempt = 0; attempt < 2; attempt++) {
         try {
             const result = await fetch(url, {
-                headers: { 'x-agent-internal-token': token, accept: 'application/json' },
+                headers: { 'x-agent-internal-token': token, accept: 'application/json',
+                    ...(restrictedReadToken() ? { 'x-agent-read-attestation': restrictedReadToken()! } : {}) },
                 redirect: 'error', signal: AbortSignal.timeout(4500)
             });
             if (result.status === 503 && attempt === 0) continue;
@@ -101,7 +104,9 @@ export async function fetchBackendRiskJson(url: URL, token: string): Promise<unk
 
 /** All raw response fields stay local; only bounded observation codes enter graph checkpoints. */
 export async function readBackendPerceptionRisk(actorId: string, inventory: InventoryRow[]): Promise<BackendRiskEvidence> {
-    await requireAgentUser(actorId, ['ADMIN']);
+    if (actorId === 'SYSTEM_READ_ONLY') {
+        for (const row of inventory) requireRestrictedReadScope(actorId, row.ingredientId);
+    } else await requireAgentUser(actorId, ['ADMIN']);
     if (!inventory.length || inventory.length > 4) throw new Error('BACKEND_RISK_UNVERIFIED');
     const origin = backendReadBaseUrl(), token = requireInternalSecret();
     const evidence = await Promise.all(inventory.map(async row => {

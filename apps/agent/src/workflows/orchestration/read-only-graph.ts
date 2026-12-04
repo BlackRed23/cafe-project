@@ -38,6 +38,8 @@ export type ReadOnlyGraphScope = {
     ingredientIds?: string[];
     productIds?: string[];
     triggerType?: string;
+    sourceId?: string;
+    businessActorId?: string;
 };
 type JointReadOnlyReview = { reference: ProposalReviewReference; mode: 'PLAN' | 'RESUME' };
 
@@ -148,9 +150,15 @@ const cleanError = (error: unknown) => {
 
 export async function runLiveReadOnlyGraph(
     scope: ReadOnlyGraphScope, actorId: string, scanSessionId: string,
-    joint?: JointReadOnlyReview, resumePurchase = false
+    joint?: JointReadOnlyReview, resumePurchase = false, restrictedPrincipal = false
 ) {
-    await requireAgentUser(actorId, ['ADMIN']);
+    if (restrictedPrincipal) {
+        if (actorId !== 'SYSTEM_READ_ONLY' || joint || resumePurchase ||
+            process.env.AGENT_GRAPH_READONLY !== 'YES' ||
+            process.env.AGENT_GRAPH_PG_READONLY !== 'YES') throw new Error('FORBIDDEN');
+    } else {
+        await requireAgentUser(actorId, ['ADMIN']);
+    }
     const ZERO = new Prisma.Decimal(0);
     let ingredientIds = scope.ingredientIds ?? [];
     if (scope.scope === 'PRODUCT') ingredientIds = await agentRepository.resolveIngredientIdsFromProducts(scope.productIds ?? []);
@@ -174,7 +182,7 @@ export async function runLiveReadOnlyGraph(
     };
     const durableReadOnly = process.env.AGENT_GRAPH_PG_READONLY === 'YES';
     const d4PurchasingIntelligence = process.env.AGENT_D4_PURCHASING_INTELLIGENCE === 'YES';
-    const purchaseFlow = process.env.AGENT_GRAPH_PURCHASING === 'YES';
+    const purchaseFlow = !restrictedPrincipal && process.env.AGENT_GRAPH_PURCHASING === 'YES';
     if (resumePurchase && !purchaseFlow) throw new Error('GRAPH_PURCHASING_DISABLED');
     if (purchaseFlow && (!durableReadOnly || !d4PurchasingIntelligence ||
         process.env.AGENT_GRAPH_READONLY !== 'YES' ||
@@ -193,7 +201,7 @@ export async function runLiveReadOnlyGraph(
     }
     // D4 source attestation is a separate explicit opt-in. Never silently
     // substitute fixture or ephemeral repository authority for real PostgreSQL.
-    const d4SourceEnabled = process.env.AGENT_SESSION_D4_LIVE_AUTHORITY === 'YES';
+    const d4SourceEnabled = !restrictedPrincipal && process.env.AGENT_SESSION_D4_LIVE_AUTHORITY === 'YES';
     if (d4SourceEnabled && (!durableReadOnly ||
         process.env.AGENT_GRAPH_READONLY !== 'YES' ||
         process.env.AGENT_ACT_READ_EXECUTION !== 'YES' ||
@@ -211,6 +219,13 @@ export async function runLiveReadOnlyGraph(
     if (durableReadOnly && ingredientIds.length > 4) throw new Error('INVALID_INVENTORY_SCOPE');
     const port: BusinessPort = {
         authorize: (actor, permission) => {
+            if (restrictedPrincipal) {
+                if (actor !== actorId ||
+                    !['agent.run', 'inventory.read', 'supplier.read', 'purchase.plan', 'purchase.read'].includes(permission)) {
+                    throw new Error('FORBIDDEN');
+                }
+                return Promise.resolve(actor);
+            }
             // D4 SELECTOR authorization must agree with the real Registry's
             // strictly read-only permissions. This grants no purchase WRITE or
             // approval capability and is unavailable in legacy graph mode.
@@ -307,16 +322,30 @@ export async function runLiveReadOnlyGraph(
         ...(liveLlmReadPlanner ? {
             planDynamic: async (prompt: string,
                 tools: { name: import('../planning/dynamic-plan').DynamicToolName; purpose: string }[],
-                context: { toolChoicePolicy: import('../planning/dynamic-plan').ToolChoicePolicy }) => {
+                context: { toolChoicePolicy: import('../planning/dynamic-plan').ToolChoicePolicy;
+                    onDiagnostic?: (event: import('../../integrations/llm/native-tool-planner').NativePlannerDiagnostic) => void }) => {
                 const { generateConfiguredLlmPlan } = await import('../../integrations/llm/llm-planner');
                 return generateConfiguredLlmPlan(prompt, tools, process.env,
-                    context.toolChoicePolicy);
+                    context.toolChoicePolicy, diagnostic => {
+                        context.onDiagnostic?.(diagnostic);
+                        if (process.env.LLM_NATIVE_TOOL_DIAGNOSTICS === 'YES') console.info('[native-tool-planner]', JSON.stringify({
+                            scanSessionId, requestId: diagnostic.requestId,
+                            requestSent: diagnostic.requestSent, toolsCount: diagnostic.toolsCount,
+                            toolChoice: diagnostic.toolChoice, httpStatus: diagnostic.httpStatus,
+                            finishReason: diagnostic.finishReason, toolCallsCount: diagnostic.toolCallsCount,
+                            selectedTool: diagnostic.selectedTool,
+                            argumentsValidation: diagnostic.argumentsValidation,
+                            dynamicPlanValidation: diagnostic.dynamicPlanValidation,
+                            validationStatus: diagnostic.validationStatus, errorCode: diagnostic.errorCode
+                        }));
+                    });
             }
         } : {})
     };
     // Separate opt-in only: actual Postgres checkpoint on the existing
     // read-only graph. The default AGENT_GRAPH_READONLY mode stays unchanged.
-    if (durableReadOnly) port.toolRegistry = createLiveBackendReadRegistry(ingredientIds);
+    if (durableReadOnly) port.toolRegistry = createLiveBackendReadRegistry(ingredientIds,
+        restrictedPrincipal ? actorId : undefined);
     // Separate strict opt-in for the Backend-owned internal read route. Never
     // synthesize an ADMIN JWT or call any proposal/purchasing endpoint.
     if (durableReadOnly && process.env.AGENT_GRAPH_BACKEND_RISK === 'YES') {
@@ -340,7 +369,7 @@ export async function runLiveReadOnlyGraph(
     const workflow = new AgentWorkflow(readStore, port, readOnlyPlan,
         ['inventory.read', 'inventory.recommend'], () => new Date(), durableReadOnly,
         d4SourceEnabled ? createSessionD4LiveAuthority(readStore) : undefined,
-        durableReadOnly && process.env.AGENT_GRAPH_STOCKTAKE_SCENARIOS === 'YES'
+        !restrictedPrincipal && durableReadOnly && process.env.AGENT_GRAPH_STOCKTAKE_SCENARIOS === 'YES'
             ? readPendingStocktakeScenarioSource : undefined,
         d4PurchasingIntelligence ? async (actor: string, p: import('../perception/inventory-perception').PerceptionContext):
             Promise<D4Context> => {
@@ -369,6 +398,7 @@ export async function runLiveReadOnlyGraph(
                 ...(live.purchaseOrderIds?.length ?
                     { purchaseOrderIds: live.purchaseOrderIds } : {}),
                 supplierShelfLifeDays: live.shelfLifeDays,
+                shelfLifeApplicability: live.shelfLifeApplicability,
                 ...(live.supplierAvailability ? {
                     supplierAvailability: live.supplierAvailability
                 } : {}),
@@ -397,6 +427,9 @@ export async function runLiveReadOnlyGraph(
     ].join('-') : randomUUID();
     const graphId = createHash('sha256').update(JSON.stringify([actorId, requestId])).digest('hex');
     const existing = durableReadOnly ? await readStore.atomic(s => s.graphRuns?.[graphId]) : undefined;
+    if (restrictedPrincipal && existing && existing.status !== 'RUNNING') {
+        throw new Error('REPLAYED_EVENT');
+    }
     // Backend may COMMIT deterministic proposal `graph-<graphId>` and the OS
     // process can die BEFORE the Graph stores proposalReference. Such a run has
     // durable pre-WRITE evidence but no reference yet. Replaying its original
@@ -444,7 +477,11 @@ export async function runLiveReadOnlyGraph(
         ...(joint ? { jointReview: true as const, proposalReview: joint.reference } : {}),
         ...(durableReadOnly && !d4PurchasingIntelligence ? { readTools: ingredientIds.flatMap(id => [
             { name: 'getIngredientAvailability', input: { ingredientId: id }, version: '1.0.0' },
-            { name: 'getIngredientBatches', input: { ingredientId: id }, version: '1.0.0' }
+            { name: 'getIngredientBatches', input: { ingredientId: id }, version: '1.0.0' },
+            ...(!restrictedPrincipal && ingredientIds.length === 1 ? [
+                { name: 'getOpenPurchaseRequests', input: { ingredientId: id }, version: '1.0.0' },
+                { name: 'reconcilePurchaseDemand', input: { ingredientId: id }, version: '1.0.0' }
+            ] : [])
         ]) } : {})
     });
     const executionTrace = await readStore.atomic(s => s);
@@ -500,8 +537,14 @@ export async function runLiveReadOnlyGraph(
                     'NEAR_EXPIRY_FEFO' : 'NONE'
         };
     }));
+    const actProjection = durableReadOnly && !result.execution
+        ? await prisma.agentExecution.findUnique({ where: { idempotencyKey: 'act:' + result.graphId },
+            select: { id: true, toolCalls: { select: { toolName: true, status: true } } } })
+        : null;
     const audit = {
-        graphId: result.graphId, requestId, source: result.source, status: result.status,
+        graphId: result.graphId, requestId, graphExecutionId: requestId,
+        actExecutionId: actProjection?.id ?? null,
+        source: result.source, status: result.status,
         ...(result.status !== 'SUCCEEDED' ? { reason: perceptionHoldReason(result.trace) } : {}),
         executionId: result.execution?.id,
         trace: durableRun?.trace ?? result.trace, classifications: [...new Set([...result.classifications,
@@ -515,10 +558,14 @@ export async function runLiveReadOnlyGraph(
         ...(result.d4ThresholdScenario ? { d4ThresholdScenario: result.d4ThresholdScenario } : {}),
         ...(joint ? { approvalBoundary: durableRun?.approvalBoundary ?? null } : {}),
         lotEvidence,
-        toolEvidence: Object.values(executionTrace.toolCalls).filter(c => c.executionId === result.execution?.id).map(c => ({
+        toolEvidence: actProjection ? actProjection.toolCalls.map(call => ({
+            tool: call.toolName, status: call.status, verified: call.status === 'SUCCEEDED'
+        })) : Object.values(executionTrace.toolCalls).filter(c => c.executionId === result.execution?.id).map(c => ({
             tool: c.tool, status: c.status, stepId: c.stepId ?? null,
             verified: Boolean(c.verifiedAt), resultPresent: c.result !== null
         })),
+        purchaseReconciliation: result.purchaseReconciliation ?? result.toolResults.flatMap(outcome =>
+            outcome.ok && outcome.evidence.tool === 'reconcilePurchaseDemand' ? [outcome.output] : [])[0] ?? null,
         evaluationEvidence: executionTrace.evaluations.filter(e => e.executionId === result.execution?.id).map(e => ({
             passed: e.passed, code: e.code
         })),
@@ -539,6 +586,9 @@ export async function runLiveReadOnlyGraph(
             : (result.status === 'SUCCEEDED' ? 'AGENT_LANGGRAPH_READONLY' :
                 'AGENT_LANGGRAPH_READONLY_HELD'),
         input: JSON.stringify({ scanSessionId, ingredientIds,
+            triggerType: scope.triggerType, sourceId: scope.sourceId,
+            businessActorId: scope.businessActorId,
+            executionPrincipal: restrictedPrincipal ? actorId : undefined,
             readOnly: !purchaseFlow, purchasingApprovalExternal: purchaseFlow }),
         output: JSON.stringify(audit),
         reasoning: purchaseFlow ?
@@ -548,7 +598,7 @@ export async function runLiveReadOnlyGraph(
         result: result.status === 'SUCCEEDED' ? 'SUCCESS' : 'SKIPPED',
         fallback_used: false,
         reference_type: 'AgentGraphReadOnly', reference_id: result.graphId,
-        creator: { connect: { id: actorId } }
+        creator: restrictedPrincipal ? undefined : { connect: { id: actorId } }
     });
     return { ...audit, log, verified: result.status === 'SUCCEEDED' && result.execution?.outcome?.verified === true };
 }
