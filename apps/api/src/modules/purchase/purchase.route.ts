@@ -8,7 +8,7 @@ import { getEmailPreview, sendEmail, retryEmail } from '../email/email.controlle
 import { purchaseOrderService } from './purchase-order.service';
 import { purchaseReceiptContextService, staffReceiptResult, staffDiscrepancyResult } from './purchase-receipt-context.service';
 import {
-    poCreateSchema, poDispatchSchema, poDecisionSchema, poCancelSchema,
+    poCreateSchema, poDispatchSchema, poEmailSendSchema, poDecisionSchema, poCancelSchema,
     poSelectSupplierSchema, poReceiptSchema, poDiscrepancySchema, poReturnSchema,
     poInvoiceSchema, purchasingHoldSchema, purchasingAssignSchema,
     poOverdeliveryAmendmentSchema, poShelfLifeRuleSchema, poCancelResolutionSchema,
@@ -24,8 +24,8 @@ const router = Router();
 const canView = [authenticate, requireRole(['ADMIN', 'STAFF'])];
 const adminOnly = [authenticate, requireRole(['ADMIN'])];
 
-// Explicit PO contract. All external supplier dispatch is disabled for this
-// implementation: SANDBOX/UNKNOWN actions are audit-only, no SMTP call.
+// SANDBOX/UNKNOWN dispatch remains audit-only. Separate SMTP endpoint is
+// disabled by default and requires an explicitly reviewed PO.
 export const purchaseOrderRoutes = Router();
 purchaseOrderRoutes.post('/', ...adminOnly, validateBody(poCreateSchema),
     asyncHandler(async (req: AuthenticatedRequest, res) =>
@@ -34,6 +34,13 @@ purchaseOrderRoutes.post('/', ...adminOnly, validateBody(poCreateSchema),
 purchaseOrderRoutes.get('/:id', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) =>
     sendSuccess(res, 200, 'Chi tiết PO và lịch sử nghiệp vụ.',
         await purchaseOrderService.get(req.params.id!, req.user!))));
+purchaseOrderRoutes.get('/:id/email-preview', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) =>
+    sendSuccess(res, 200, 'Nội dung email được lập từ PO đã lưu.',
+        await purchaseOrderService.emailPreview(req.params.id!, req.user!))));
+purchaseOrderRoutes.post('/:id/send-email', ...adminOnly, validateBody(poEmailSendSchema),
+    asyncHandler(async (req: AuthenticatedRequest, res) =>
+        sendSuccess(res, 200, 'Đã ghi nhận kết quả lần gửi email PO; xem trạng thái chứng từ.',
+            await purchaseOrderService.sendEmail(req.params.id!, req.body, req.user!))));
 // Safe operational projection for STAFF; the ADMIN-only full PO route stays unchanged.
 purchaseOrderRoutes.get('/:id/receipt-context', ...canView,
     asyncHandler(async (req: AuthenticatedRequest, res) =>

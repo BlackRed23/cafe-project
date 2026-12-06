@@ -5,6 +5,7 @@ export interface ToolAuthorization {
 }
 
 export type ToolServices = ToolAuthorization & {
+    productInventory?(id: string): Promise<unknown>;
     availability?(id: string): Promise<unknown>;
     batches?(id: string): Promise<unknown>;
     recipe?(id: string): Promise<unknown>;
@@ -40,6 +41,15 @@ export function createToolRegistry(services: ToolServices, mode: 'MOCK' | 'BACKE
                 durationMs: 0, attempts: 0, status: 'FAILED', validated: false, durable: false };
             let timer: ReturnType<typeof setTimeout> | undefined;
             let expired = false;
+            let stage = 'VALIDATE_INPUT';
+            let timeoutMs: number | undefined;
+            const liveDiagnostic = mode === 'BACKEND' && Object.prototype.hasOwnProperty.call(TOOL_CONTRACTS, name);
+            const diagnostic = (status: string, code?: string) => {
+                if (liveDiagnostic) console.info('[AgentTool]', JSON.stringify({
+                    tool: name, status, stage, timeoutMs, durationMs: Date.now() - started,
+                    ...(code ? { code } : {})
+                }));
+            };
             try {
                 if (!Object.prototype.hasOwnProperty.call(TOOL_CONTRACTS, name)) throw new ToolError('UNKNOWN_TOOL');
                 const contract = TOOL_CONTRACTS[name as P1ToolName];
@@ -50,12 +60,17 @@ export function createToolRegistry(services: ToolServices, mode: 'MOCK' | 'BACKE
                 if (contract.category === 'WRITE' || contract.status !== 'IMPLEMENTED' || !contract.binding) throw new ToolError('BLOCKED');
                 const handler = services[contract.binding];
                 if (typeof handler !== 'function') throw new ToolError('BLOCKED');
+                timeoutMs = contract.policy.timeoutMs;
+                diagnostic('START');
                 const output = await Promise.race([
                     (async () => {
+                        stage = 'WORKFLOW_GUARD';
                         await guard?.(); // Trusted workflow agent.run gate shares tool deadline/evidence.
                         if (expired) throw new ToolError('TIMEOUT');
+                        stage = 'AUTHORIZE';
                         await services.authorize(actorId, contract.permission);
                         if (expired) throw new ToolError('TIMEOUT');
+                        stage = 'BACKEND_HANDLER';
                         evidence.attempts = 1;
                         const input = parsed.data as Record<string, string>;
                         const result = contract.binding === 'openPurchaseRequests' ? await services.openPurchaseRequests!(input.ingredientId!, actorId)
@@ -67,17 +82,20 @@ export function createToolRegistry(services: ToolServices, mode: 'MOCK' | 'BACKE
                             : contract.binding === 'estimate'
                             ? await services.estimate!({ ingredientId: input.ingredientId!, supplierId: input.supplierId!, quantityBase: input.quantityBase! })
                             : await (handler as (id: string) => Promise<unknown>).call(services, input.ingredientId ?? input.productId!);
+                        stage = 'VALIDATE_OUTPUT';
                         const validated = contract.output.safeParse(result);
                         if (!validated.success) throw new ToolError('INVALID_OUTPUT');
                         return validated.data;
                     })(),
                     new Promise<never>((_, reject) => { timer = setTimeout(() => { expired = true; reject(new ToolError('TIMEOUT')); }, contract.policy.timeoutMs); }),
                 ]);
+                diagnostic('VERIFIED');
                 return { ok: true, output, evidence: { ...evidence, status: 'SUCCEEDED', validated: true, durationMs: Date.now() - started } };
             } catch (error) {
                 const status = (error as { statusCode?: number; status?: number } | null)?.statusCode ?? (error as { status?: number } | null)?.status;
                 const code = error instanceof ToolError ? error.code : status === 401 || status === 403 ? 'FORBIDDEN' : status === 404 ? 'NOT_FOUND'
                     : status === 409 && (error as { code?: string })?.code === 'BLOCKED' ? 'BLOCKED' : 'BACKEND_FAILURE';
+                diagnostic('FAILED', code);
                 return { ok: false, error: code, evidence: { ...evidence, durationMs: Date.now() - started } };
             } finally { if (timer) clearTimeout(timer); }
         },

@@ -7,7 +7,8 @@ export type RestrictedReadIdentity = {
     trigger: string;
     sourceId: string;
     businessActorId?: string;
-    ingredientIds: string[];
+    ingredientIds?: string[];
+    productIds?: string[];
     scanSessionId: string;
     expiresAt: number;
 };
@@ -26,7 +27,14 @@ export const restrictedReadToken = () => current.getStore()?.token;
 export const requireRestrictedReadScope = (actorId: string, ingredientId: string) => {
     const identity = current.getStore()?.identity;
     if (actorId !== 'SYSTEM_READ_ONLY' || identity?.principal !== actorId ||
-        identity.expiresAt <= Date.now() || !identity.ingredientIds.includes(ingredientId)) {
+        identity.expiresAt <= Date.now() || !identity.ingredientIds?.includes(ingredientId)) {
         throw new Error('FORBIDDEN');
     }
+};
+
+export const requireRestrictedProductReadScope = (actorId: string, productId: string) => {
+    const identity = current.getStore()?.identity;
+    if (actorId !== 'SYSTEM_READ_ONLY' || identity?.principal !== actorId ||
+        identity.expiresAt <= Date.now() || !identity.productIds?.includes(productId) ||
+        identity.ingredientIds?.length) throw new Error('FORBIDDEN');
 };

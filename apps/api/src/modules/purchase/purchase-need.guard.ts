@@ -46,6 +46,27 @@ export async function lockAutomaticIngredientSource(
     await tx.$queryRaw`SELECT "id" FROM "Ingredient" WHERE "id" = ${ingredientId} FOR UPDATE`;
 }
 
+// Shared lock for packaged-product PR writers, including legacy manual and
+// approved-proposal writers. The Inventory row also serializes stock changes.
+export async function lockProductPurchaseSource(tx: Tx, inventoryId: string): Promise<void> {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${'purchasing-product:' + inventoryId}))::text`;
+    await tx.$queryRaw`SELECT "id" FROM "Inventory" WHERE "id" = ${inventoryId} FOR UPDATE`;
+}
+
+export async function ensureNoProductPurchaseInProgress(tx: Tx, inventoryId: string, productId: string): Promise<void> {
+    const scope = { OR: [{ inventoryId }, { productId }] };
+    const active = await tx.purchaseRequestItem.findFirst({
+        where: { ...scope, request: { status: { in: ['PENDING', 'APPROVED', 'SENT'] } } }, select: { id: true }
+    });
+    if (active) throw new HttpError(409, 'Sản phẩm đã có yêu cầu nhập hàng đang xử lý.', AI_LN_DUPLICATE_NEED);
+    const orders = await tx.purchaseOrderItem.findMany({
+        where: { requestItem: scope, purchaseOrder: { status: { notIn: ['CANCELLED', 'REJECTED'] } } },
+        select: { quantityOrdered: true, quantityReceived: true }
+    });
+    if (orders.some(row => row.quantityOrdered > row.quantityReceived))
+        throw new HttpError(409, 'Sản phẩm còn đơn mua chưa nhận đủ.', AI_LN_DUPLICATE_NEED);
+}
+
 /**
  * MUST run within the same PostgreSQL transaction that creates the PR.
  * The caller must establish actual Backend ADMIN/service permissions first.

@@ -125,7 +125,7 @@ const LegacyAdminInventoryTransactionsPage: React.FC = () => {
       },
     },
     {
-      header: "Nguyên liệu pha chế",
+      header: "Mặt hàng",
       render: (tx: InventoryTransaction) => {
         return (
           <div className="flex flex-col gap-0.5">
@@ -134,7 +134,7 @@ const LegacyAdminInventoryTransactionsPage: React.FC = () => {
             </span>
             <div className="flex items-center gap-1.5 text-xs">
               <span className="px-1.5 py-0.5 rounded font-medium bg-amber-50 text-amber-800 border border-amber-200">
-                Nguyên liệu pha chế
+                {tx.itemType === "INGREDIENT" ? "Nguyên liệu pha chế" : "Sản phẩm đóng gói"}
               </span>
               {tx.productSku && (
                 <span className="text-slate-400 font-mono">{tx.productSku}</span>
@@ -215,7 +215,7 @@ const LegacyAdminInventoryTransactionsPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
         <div className="flex items-center gap-2">
           <span className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-800 text-white">
-            Nguyên liệu pha chế ({transactions.length})
+            Giao dịch kho ({transactions.length})
           </span>
         </div>
 
@@ -227,7 +227,7 @@ const LegacyAdminInventoryTransactionsPage: React.FC = () => {
             className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20"
           >
             <option value="ALL">Tất cả hoạt động</option>
-            <option value="IMPORT">Nhập kho nguyên liệu</option>
+              <option value="IMPORT">Nhập kho</option>
             <option value="DEDUCT">Xuất kho pha chế (FEFO)</option>
             <option value="RESERVE">Giữ chỗ đơn hàng</option>
             <option value="RELEASE">Hoàn trả giữ chỗ</option>
@@ -238,12 +238,12 @@ const LegacyAdminInventoryTransactionsPage: React.FC = () => {
       </div>
 
       {transactions.length === 0 ? (
-        <EmptyState title="Lịch sử trống" description="Chưa ghi nhận giao dịch nhập xuất kho nguyên liệu nào." />
+        <EmptyState title="Lịch sử trống" description="Chưa ghi nhận giao dịch nhập xuất kho nào." />
       ) : (
         <DataTable
           columns={columns}
           data={filteredTransactions}
-          searchPlaceholder="Tìm theo tên nguyên liệu, mã SKU, mã lô, ghi chú..."
+          searchPlaceholder="Tìm theo tên mặt hàng, mã SKU, mã lô, ghi chú..."
           searchValue={search}
           onSearchChange={setSearch}
         />
@@ -253,11 +253,11 @@ const LegacyAdminInventoryTransactionsPage: React.FC = () => {
         <Modal
           isOpen={isModalOpen}
           onClose={() => setIsModalOpen(false)}
-          title="Chi tiết giao dịch kho nguyên liệu"
+          title="Chi tiết giao dịch kho"
         >
           <div className="space-y-4 text-sm min-w-0 [overflow-wrap:anywhere]">
             <div className="grid grid-cols-3 gap-4 border-b border-slate-100 pb-4">
-              <div className="col-span-1 text-slate-500">Nguyên liệu</div>
+              <div className="col-span-1 text-slate-500">Mặt hàng</div>
               <div className="col-span-2 font-semibold text-slate-800">
                 {selectedTx.product?.name || selectedTx.productName || "Không xác định"}
               </div>
@@ -266,7 +266,7 @@ const LegacyAdminInventoryTransactionsPage: React.FC = () => {
               <div className="col-span-1 text-slate-500">Phân loại & SKU</div>
               <div className="col-span-2 min-w-0 flex flex-wrap items-center gap-2">
                 <span className="px-2 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200">
-                  Nguyên liệu pha chế
+                  {selectedTx.itemType === "INGREDIENT" ? "Nguyên liệu pha chế" : "Sản phẩm đóng gói"}
                 </span>
                 {selectedTx.productSku && (
                   <span className="font-mono text-xs text-slate-500">{selectedTx.productSku}</span>

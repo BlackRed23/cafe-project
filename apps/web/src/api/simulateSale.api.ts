@@ -1,91 +1,121 @@
 import { apiClient, unwrapApiData } from "./client";
 
-type SimulateSaleInput =
-  | { productId: string; quantity: number; note?: string }
-  | { items: Array<{ productId: string; quantity: number }>; note?: string };
-
-interface SimulatedProduct {
-  productId?: string;
-  productName?: string;
-  inventoryId?: string;
+export type SimulationItem = { productId: string; quantity: number };
+export type SimulationDay = { date: string; items: SimulationItem[] };
+export type SimulationPreviewInput = { dates: string[]; items: SimulationItem[] } | {
+  dates: string[];
+  productCount: number;
+  minQuantity: number;
+  maxQuantity: number;
+};
+export type AllocationSummary = { productId: string; requestedQuantity: number; allocatedQuantity: number; initiallySellable: boolean };
+export type SimulationPreviewDay = SimulationDay & { plannedProductIds: string[] };
+export type SimulationPreview = { days: SimulationPreviewDay[]; allocations: AllocationSummary[]; totalQuantity: number };
+export type SimulatedProduct = {
+  productId: string;
+  productName: string;
+  inventoryId: string;
+  transactionId: string;
+  stockKind: "INGREDIENT" | "PRODUCT";
+  simulatedDate: string;
+  stockBefore: number;
+  stockAfter: number;
+  decreasedQuantity: number;
   ingredientIds?: string[];
-  unit?: string;
-  stockBefore?: number;
-  previousQuantity?: number;
-  stockAfter?: number;
-  newQuantity?: number;
-  decreasedQuantity?: number;
   minThreshold?: number;
-  transactionId?: string;
-}
-
-export interface SimulationAgentLog {
-  action?: string;
-  result?: string;
-  status?: string;
-  reason?: string;
-  reasonCode?: string;
-  productId?: string;
-  productName?: string;
-  ingredientId?: string;
-  scanSessionId?: string;
-  input?: unknown;
-  output?: unknown;
-}
-
-export interface SimulationPurchaseRequest {
-  id: string;
-  requestNumber?: string;
-  productId?: string;
-  inventory?: { productId?: string };
-  items?: Array<{ ingredientId?: string; inventory?: { productId?: string } }>;
-}
-
-interface SimulationResult {
-  [key: string]: unknown;
-  affectedProduct?: SimulatedProduct;
-  affectedProducts?: SimulatedProduct[];
-  createdPurchaseRequests?: SimulationPurchaseRequest[];
-  agentLogs?: SimulationAgentLog[];
-  agentResults?: SimulationAgentLog[];
-  scanSessionId?: string;
-  agentWarning?: string;
-  cooldownRemainingSeconds?: number;
-  activeScanSessionId?: string;
-  transactionId?: string;
-}
-
-interface PendingRestore {
+};
+export type DailySimulationResult = { date: string; affectedProducts: SimulatedProduct[] };
+export type SimulationResult = {
+  scenarioId: string;
+  dailyResults: DailySimulationResult[];
+  totalQuantity: number;
+};
+export type PendingRestore = {
   productId: string;
   productName?: string;
   unit?: string;
-  stockAfter?: number;
   transactionId: string;
   decreasedQuantity: number;
-}
+  createdAt?: string;
+};
+type RestoreResult = { transactionId: string; restoreTransactionId: string; restored: true };
+
+const positiveInteger = (value: number) => Number.isSafeInteger(value) && value > 0;
+const sumItems = (days: SimulationDay[]) => days.reduce(
+  (sum, day) => sum + day.items.reduce((n, item) => n + item.quantity, 0), 0
+);
 
 export const simulateSaleApi = {
-  simulateSale: async (payload: SimulateSaleInput) => {
+  previewAllocation: async (payload: SimulationPreviewInput): Promise<SimulationPreview> => {
+    const response = await apiClient.post("/simulate-sale/preview", payload);
+    const data = unwrapApiData<SimulationPreview>(response.data);
+    if (response.data?.success === false || !Array.isArray(data?.days) ||
+        data.days.length !== payload.dates.length ||
+        data.days.some((day, i) => day.date !== payload.dates[i] ||
+          !Array.isArray(day.plannedProductIds) ||
+          day.plannedProductIds.length > ("items" in payload ? payload.items.length : payload.productCount) ||
+          new Set(day.plannedProductIds).size !== day.plannedProductIds.length ||
+          day.plannedProductIds.some(id => typeof id !== "string" || !id) ||
+          ("items" in payload && (day.plannedProductIds.length !== payload.items.length ||
+            payload.items.some(item => !day.plannedProductIds.includes(item.productId)))) ||
+          !Array.isArray(day.items) || day.items.length > ("items" in payload ? payload.items.length : payload.productCount) ||
+          new Set(day.items.map(item => item.productId)).size !== day.items.length ||
+          day.items.some(item => !item.productId || !positiveInteger(item.quantity) ||
+            !day.plannedProductIds.includes(item.productId) ||
+            ("items" in payload ? !payload.items.some(row => row.productId === item.productId && row.quantity >= item.quantity) :
+              item.quantity > payload.maxQuantity))) ||
+        !Array.isArray(data.allocations) ||
+        new Set(data.allocations.map(row => row.productId)).size !== data.allocations.length ||
+        data.allocations.some(row => !row.productId || !positiveInteger(row.requestedQuantity) ||
+          typeof row.initiallySellable !== "boolean" ||
+          !Number.isSafeInteger(row.allocatedQuantity) || row.allocatedQuantity < 0 ||
+          row.allocatedQuantity > row.requestedQuantity ||
+          row.allocatedQuantity !== data.days.reduce((total, day) =>
+            total + (day.items.find(item => item.productId === row.productId)?.quantity ?? 0), 0)) ||
+        data.totalQuantity !== sumItems(data.days) ||
+        data.days.some(day => day.plannedProductIds.some(id => !data.allocations.some(row => row.productId === id))) ||
+        data.totalQuantity !== data.allocations.reduce((sum, row) => sum + row.allocatedQuantity, 0) ||
+        ("items" in payload && (data.allocations.length !== payload.items.length ||
+          payload.items.some(item => !data.allocations.some(row =>
+            row.productId === item.productId && row.requestedQuantity === item.quantity))))) {
+      throw new Error("Phản hồi xem trước không đúng kịch bản yêu cầu.");
+    }
+    return data;
+  },
+  simulateSale: async (payload: { days: SimulationDay[]; note?: string }): Promise<SimulationResult> => {
     const response = await apiClient.post("/simulate-sale", payload);
-    const result = unwrapApiData<SimulationResult>(response.data);
-    const purchaseRequest = result?.createdPurchaseRequests?.[0];
-
-    return {
-      ...result,
-      affectedProduct: result?.affectedProduct ?? result?.affectedProducts?.[0],
-      purchaseRequest,
-      purchaseRequestId: purchaseRequest?.id,
-      prCreated: !!purchaseRequest,
-    };
+    const data = unwrapApiData<SimulationResult>(response.data);
+    if (response.data?.success === false || !data?.scenarioId || !Array.isArray(data.dailyResults) ||
+        data.dailyResults.length !== payload.days.length ||
+        data.dailyResults.some((day, i) => {
+          const expected = payload.days[i];
+          return !expected || day.date !== expected.date ||
+            !Array.isArray(day.affectedProducts) || day.affectedProducts.length !== expected.items.length ||
+            new Set(day.affectedProducts.map(row => row.productId)).size !== day.affectedProducts.length ||
+            day.affectedProducts.some(row => !row.transactionId || row.simulatedDate !== day.date ||
+              !["INGREDIENT", "PRODUCT"].includes(row.stockKind) ||
+              !Number.isFinite(row.stockBefore) || !Number.isFinite(row.stockAfter) ||
+              !expected.items.some(item => item.productId === row.productId && item.quantity === row.decreasedQuantity));
+        }) || data.totalQuantity !== sumItems(payload.days)) {
+      throw new Error("Chưa xác minh được kết quả ghi kho. Hãy đối soát giao dịch trước khi chạy lại.");
+    }
+    return data;
   },
-
-  restoreSimulation: async (transactionId: string): Promise<unknown> => {
-    const response = await apiClient.post(`/simulate-sale/${transactionId}/restore`);
-    return unwrapApiData<unknown>(response.data);
+  restoreSimulation: async (transactionId: string): Promise<RestoreResult> => {
+    const response = await apiClient.post(`/simulate-sale/${encodeURIComponent(transactionId)}/restore`);
+    const result = unwrapApiData<RestoreResult>(response.data);
+    if (response.data?.success === false || result?.restored !== true ||
+        result.transactionId !== transactionId || !result.restoreTransactionId) {
+      throw new Error("Chưa xác minh được kết quả khôi phục. Cần tải lại và đối soát giao dịch.");
+    }
+    return result;
   },
-
-  getPendingRestore: async (): Promise<{ pendingRestores?: PendingRestore[] }> => {
+  getPendingRestore: async (): Promise<{ pendingRestores: PendingRestore[] }> => {
     const response = await apiClient.get("/simulate-sale/pending-restore");
-    return unwrapApiData<{ pendingRestores?: PendingRestore[] }>(response.data);
-  },
+    const data = unwrapApiData<{ pendingRestores: PendingRestore[] }>(response.data);
+    if (response.data?.success === false || !Array.isArray(data?.pendingRestores)) {
+      throw new Error("Không xác nhận được danh sách giao dịch chờ khôi phục.");
+    }
+    return data;
+  }
 };

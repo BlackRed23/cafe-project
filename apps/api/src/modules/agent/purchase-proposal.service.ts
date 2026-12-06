@@ -3,7 +3,7 @@ import { prisma, Prisma, type PrismaClient } from '@cafe-project/database';
 import { z } from 'zod';
 import { HttpError } from '../../common/http-error';
 import { AI_LN_DUPLICATE_NEED, AI_LN_STALE_SOURCE,
-    lockAutomaticIngredientSource, verifyAndLockAutomaticNeed,
+    lockAutomaticIngredientSource, verifyAndLockAutomaticNeed, lockProductPurchaseSource, ensureNoProductPurchaseInProgress,
     type VerifiedPurchaseNeed } from '../purchase/purchase-need.guard';
 
 
@@ -304,6 +304,9 @@ export class PurchaseProposalService {
                     // writer. Prevents a concurrent stock import changing the
                     // authoritative source between verification and INSERT.
                     await lockAutomaticIngredientSource(tx, snapshot.ingredientId);
+                } else if (stock.inventoryId && stock.productId) {
+                    await lockProductPurchaseSource(tx, stock.inventoryId);
+                    await ensureNoProductPurchaseInProgress(tx, stock.inventoryId, stock.productId);
                 }
                 await this.stockStillCurrent(tx, snapshot, revision.createdAt);
                 // This is a SECOND, independent PR write boundary: direct

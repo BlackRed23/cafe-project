@@ -6,6 +6,9 @@ import { findSupplier, listProductsBySupplier, listSupplierProducts, listSupplie
 import { createSupplierProductSchema, createSupplierSchema, updateSupplierProductSchema, updateSupplierSchema } from './supplier.validator';
 import { readIngredientSupplierEligibility } from './supplier-eligibility.read';
 import { sendSuccess } from '../../common/response';
+import { HttpError } from '../../common/http-error';
+import type { AuthenticatedRequest } from '../auth/auth.middleware';
+import { supplierSupplyEvidenceService, supplyEvidenceInput } from './supplier-supply-evidence.service';
 
 const supplierRoutes = Router();
 const supplierProductRoutes = Router();
@@ -25,6 +28,15 @@ supplierRoutes.put('/:id', ...adminOnly, validateBody(updateSupplierSchema), asy
 supplierRoutes.delete('/:id', ...adminOnly, asyncHandler(removeSupplier));
 
 supplierProductRoutes.get('/', ...canView, asyncHandler(listSupplierProducts));
+supplierProductRoutes.get('/:id/supply-evidence', ...adminOnly,
+    asyncHandler(async (req, res) => sendSuccess(res, 200, 'Thông tin cung ứng đã ghi nhận.',
+        await supplierSupplyEvidenceService.read(req.params.id))));
+supplierProductRoutes.post('/:id/supply-evidence', ...adminOnly, validateBody(supplyEvidenceInput),
+    asyncHandler(async (req: AuthenticatedRequest, res) => {
+        if (!req.user?.id) throw new HttpError(403, 'Không xác minh được người ghi nhận.');
+        sendSuccess(res, 201, 'Đã lưu thông tin cung ứng do người quản lý ghi nhận.',
+            await supplierSupplyEvidenceService.record(req.params.id, req.user.id, req.body));
+    }));
 supplierProductRoutes.post('/', ...adminOnly, validateBody(createSupplierProductSchema), asyncHandler(storeSupplierProduct));
 supplierProductRoutes.put('/:id', ...adminOnly, validateBody(updateSupplierProductSchema), asyncHandler(patchSupplierProduct));
 supplierProductRoutes.delete('/:id', ...adminOnly, asyncHandler(removeSupplierProduct));

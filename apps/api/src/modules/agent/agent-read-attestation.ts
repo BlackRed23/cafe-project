@@ -18,7 +18,7 @@ const claimSchema = z.strictObject({
 });
 const denied = () => new HttpError(403, 'AGENT_READ_FORBIDDEN');
 
-export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: string) => {
+const readSignedClaim = (req: Request): unknown => {
     const secret = process.env.AGENT_INTERNAL_TOKEN;
     const token = req.headers['x-agent-read-attestation'];
     if (!secret || typeof token !== 'string' || token.length > 2048) throw denied();
@@ -30,7 +30,11 @@ export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: s
     let raw: unknown;
     try { raw = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); }
     catch { throw denied(); }
-    const parsed = claimSchema.safeParse(raw);
+    return raw;
+};
+
+export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: string) => {
+    const parsed = claimSchema.safeParse(readSignedClaim(req));
     if (!parsed.success) throw denied();
     const claim = parsed.data;
     const ids = [...new Set(claim.ingredientIds)].sort();
@@ -47,7 +51,7 @@ export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: s
             id: ingredientId, isActive: true, deletedAt: null
         }, select: { quantity: true, reserved: true, minThreshold: true } });
         if (!ingredient || ingredient.quantity.minus(ingredient.reserved).gt(ingredient.minThreshold)) throw denied();
-        return;
+        return claim;
     }
     const actor = await prisma.user.findUnique({ where: { id: claim.businessActorId! },
         select: { role: true, isActive: true } });
@@ -66,7 +70,7 @@ export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: s
             type: 'CONSUME', ingredientId
         }, select: { id: true } });
         if (!consumed) throw denied();
-        return;
+        return claim;
     }
     const ledgerType: Record<string, { referenceType: string; type: 'IMPORT' | 'WASTE' | 'ADJUSTMENT' }> = {
         INGREDIENT_IMPORTED: { referenceType: 'ManualImport', type: 'IMPORT' },
@@ -87,14 +91,14 @@ export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: s
             ...(entry ? { type: entry.type, performedBy: claim.businessActorId } : {})
         }, select: { ingredientId: true, productId: true } });
         if (!rows.length) throw denied();
-        if (rows.some(row => row.ingredientId === ingredientId)) return;
+        if (rows.some(row => row.ingredientId === ingredientId)) return claim;
         const productIds = [...new Set(rows.flatMap(row => row.productId ? [row.productId] : []))];
         if (!productIds.length) throw denied();
         const recipes = await prisma.recipe.findMany({ where: {
             productId: { in: productIds }, isActive: true
         }, include: { ingredients: { select: { ingredientId: true } } } });
         if (!recipes.some(recipe => recipe.ingredients.some(item => item.ingredientId === ingredientId))) throw denied();
-        return;
+        return claim;
     }
     if (actor.role !== 'ADMIN') throw denied();
     const stocktake = await prisma.stockCount.findFirst({ where: {
@@ -103,4 +107,71 @@ export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: s
     }, select: { scope: true, approvedAt: true } });
     if (!stocktake?.approvedAt || !Array.isArray(stocktake.scope) ||
         !stocktake.scope.includes(ingredientId)) throw denied();
+    return claim;
+};
+
+const productClaimSchema = z.strictObject({
+    principal: z.literal('SYSTEM_READ_ONLY'),
+    trigger: z.enum(['ORDER_STOCK_CONSUMED', 'INVENTORY_IMPORTED',
+        'INVENTORY_ADJUSTED', 'PURCHASE_RECEIVED']),
+    sourceId: id, businessActorId: id,
+    productIds: z.array(id).min(1).max(4),
+    scanSessionId: z.string().regex(/^event_[a-f0-9]{48}$/),
+    expiresAt: z.number().int()
+});
+
+export const authorizeRestrictedAgentProductRead = async (req: Request, productId: string) => {
+    const parsed = productClaimSchema.safeParse(readSignedClaim(req));
+    if (!parsed.success) throw denied();
+    const claim = parsed.data;
+    const ids = [...new Set(claim.productIds)].sort();
+    const session = 'event_' + createHash('sha256')
+        .update(JSON.stringify([claim.trigger, claim.sourceId, 'PRODUCT', ids]))
+        .digest('hex').slice(0, 48);
+    if (ids.length !== claim.productIds.length || !ids.includes(productId) ||
+        claim.scanSessionId !== session || claim.expiresAt < Date.now() ||
+        claim.expiresAt > Date.now() + 300000) throw denied();
+    const [actor, product] = await Promise.all([
+        prisma.user.findUnique({ where: { id: claim.businessActorId },
+            select: { role: true, isActive: true } }),
+        prisma.product.findUnique({ where: { id: productId },
+            select: { requiresRecipe: true, isActive: true, inventory: { select: { id: true } } } })
+    ]);
+    if (!actor?.isActive || !['ADMIN', 'STAFF'].includes(actor.role) ||
+        !product?.isActive || product.requiresRecipe !== false || !product.inventory) throw denied();
+    if (claim.trigger === 'ORDER_STOCK_CONSUMED') {
+        const order = await prisma.order.findUnique({ where: { id: claim.sourceId },
+            select: { status: true, stockDeductedAt: true, operations: {
+                where: { kind: 'STATUS', status: 'APPLIED' },
+                select: { actorId: true, payload: true } }, items: {
+                where: { productId, consumptionStatus: 'COMMITTED', replacedAt: null },
+                select: { id: true } } } });
+        if (!order?.stockDeductedAt || !['PREPARING', 'COMPLETED'].includes(order.status) ||
+            !order.items.length || !order.operations.some(op => op.actorId === claim.businessActorId &&
+                typeof op.payload === 'object' && op.payload !== null &&
+                !Array.isArray(op.payload) && op.payload.to === 'PREPARING')) throw denied();
+        const consumed = await prisma.inventoryTransaction.findFirst({ where: {
+            referenceType: 'Order', referenceId: claim.sourceId,
+            type: 'ORDER', quantity: { lt: 0 }, productId
+        }, select: { id: true } });
+        if (!consumed) throw denied();
+        return claim;
+    }
+    if (claim.trigger === 'PURCHASE_RECEIVED') {
+        const receipt = await prisma.goodsReceipt.findFirst({ where: {
+            id: claim.sourceId, status: 'CONFIRMED', receivedBy: claim.businessActorId
+        }, select: { id: true } });
+        if (!receipt) throw denied();
+    }
+    const event = claim.trigger === 'INVENTORY_IMPORTED'
+        ? { referenceType: 'InventoryImport', type: 'IMPORT' as const }
+        : claim.trigger === 'INVENTORY_ADJUSTED'
+        ? { referenceType: 'InventoryAdjustment', type: 'ADJUSTMENT' as const }
+        : { referenceType: 'GoodsReceipt', type: undefined };
+    const ledger = await prisma.inventoryTransaction.findFirst({ where: {
+        referenceType: event.referenceType, referenceId: claim.sourceId, productId,
+        ...(event.type ? { type: event.type, performedBy: claim.businessActorId } : {})
+    }, select: { id: true } });
+    if (!ledger) throw denied();
+    return claim;
 };

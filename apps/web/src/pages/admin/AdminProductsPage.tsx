@@ -37,17 +37,18 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "INACTIVE" | "PENDING_DELETE">("ALL");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
+  const [productGroup, setProductGroup] = useState<"PACKAGED" | "PREPARED">(isRecipeView ? "PREPARED" : "PACKAGED");
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   
-  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const [deletionReasons, setDeletionReasons] = useState<string[] | null>(null);
+  const [deletionCheckError, setDeletionCheckError] = useState<string | null>(null);
+  const [isCheckingDeletion, setIsCheckingDeletion] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const [conflictProduct, setConflictProduct] = useState<Product | null>(null);
   const [isDeactivating, setIsDeactivating] = useState(false);
-
-  const [purgeId, setPurgeId] = useState<string | null>(null);
-  const [isPurging, setIsPurging] = useState(false);
 
   const toast = useToast();
   const mutationLock = useRef(false);
@@ -78,24 +79,36 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
     return schedulePageLoad(fetchData);
   }, []);
 
+  const checkDeletion = async (product: Product) => {
+    if (mutationLock.current || stale) return;
+    mutationLock.current = true;
+    setDeleteTarget(product);
+    setDeletionReasons(null);
+    setDeletionCheckError(null);
+    setIsCheckingDeletion(true);
+    try {
+      setDeletionReasons(await productsApi.getDeletionReasons(product.id));
+    } catch (err) {
+      setDeletionCheckError(productFailure(err, "read").message);
+    } finally {
+      mutationLock.current = false;
+      setIsCheckingDeletion(false);
+    }
+  };
+
   const handleDelete = async () => {
-    if (!deleteId || mutationLock.current || stale) return;
+    if (!deleteTarget || deletionReasons?.length !== 0 || deletionCheckError || mutationLock.current || stale) return;
     mutationLock.current = true;
     setIsDeleting(true);
     try {
-      await productsApi.deleteProduct(deleteId);
-      setProducts((prev) => prev.filter((p) => p.id !== deleteId));
-      showToast("Đã xóa sản phẩm thành công.", "success");
-      setDeleteId(null);
+      if (deleteTarget.pendingDeleteUntil) await productsApi.purgeProduct(deleteTarget.id);
+      else await productsApi.deleteProduct(deleteTarget.id);
+      setProducts((prev) => prev.filter((p) => p.id !== deleteTarget.id));
+      showToast("Đã xóa vĩnh viễn sản phẩm.", "success");
+      setDeleteTarget(null);
     } catch (err: unknown) {
-      if (productFailure(err, "delete").kind === "history") {
-        const p = products.find((product) => product.id === deleteId);
-        if (p) setConflictProduct(p);
-        setDeleteId(null);
-      } else {
-        showToast(productFailure(err, "delete").message, "error");
-        setDeleteId(null);
-      }
+      setDeletionReasons(null);
+      setDeletionCheckError(productFailure(err, "delete").message);
     } finally {
       mutationLock.current = false;
       setIsDeleting(false);
@@ -142,30 +155,19 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
     }
   };
 
-  const handlePurge = async () => {
-    if (!purgeId || mutationLock.current || stale) return;
-    mutationLock.current = true;
-    setIsPurging(true);
-    try {
-      await productsApi.purgeProduct(purgeId);
-      showToast("Đã xoá vĩnh viễn sản phẩm.", "success");
-      setPurgeId(null);
-      fetchData();
-    } catch (err: unknown) {
-      showToast(productFailure(err, "delete").message, "error");
-    } finally {
-      mutationLock.current = false;
-      setIsPurging(false);
-    }
-  };
-
   const handleImageError = (e: React.SyntheticEvent<HTMLImageElement>) => {
     e.currentTarget.onerror = null;
     e.currentTarget.src =
       "/images/product-fallback.jpg";
   };
 
-  const visibleProducts = isRecipeView ? products.filter(p => p.requiresRecipe === true) : products;
+  const packagedProducts = products.filter(p => p.requiresRecipe === false);
+  const preparedProducts = products.filter(p => p.requiresRecipe === true);
+  const unclassifiedProducts = products.filter(p => p.requiresRecipe !== true && p.requiresRecipe !== false);
+  // Preserve unclassified products in the ADMIN list without marking them as finished stock.
+  const visibleProducts = isRecipeView || productGroup === "PREPARED"
+    ? preparedProducts
+    : [...packagedProducts, ...unclassifiedProducts];
   const activeProducts = visibleProducts.filter(p => p.isActive !== false && !p.pendingDeleteUntil);
   const inactiveProducts = visibleProducts.filter(p => p.isActive === false && !p.pendingDeleteUntil);
   const pendingDeleteProducts = visibleProducts.filter(p => !!p.pendingDeleteUntil);
@@ -192,7 +194,6 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
       header: "Ảnh",
       render: (product: Product) => {
         const img =
-          product.image_url ||
           product.imageUrl ||
           "/images/product-fallback.jpg";
         return (
@@ -277,8 +278,6 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
         const recipeLink = <Button size="sm" variant="outline" onClick={() => setRecipeProduct(product)}>Công thức</Button>;
         if (isStaff || isRecipeView) return recipeLink;
         if (product.pendingDeleteUntil) {
-          const daysLeft = Math.ceil((new Date(product.pendingDeleteUntil).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-          const isPurgable = daysLeft <= 0;
           return (
             <div className="flex items-center justify-end gap-1.5">
               {recipeLink}
@@ -291,10 +290,11 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
                 <RefreshCw size={15} />
               </button>
               <button
-                onClick={() => isPurgable ? setPurgeId(product.id) : undefined}
-                className={`p-2 rounded-lg transition-all ${isPurgable ? 'text-slate-400 hover:text-rose-600 hover:bg-rose-50' : 'text-slate-300 cursor-not-allowed'}`}
-                title={isPurgable ? "Yêu cầu xóa vĩnh viễn; máy chủ kiểm tra lịch sử" : "Chưa hết thời hạn chờ 7 ngày."}
-                disabled={!isPurgable || stale || isPurging}
+                onClick={() => void checkDeletion(product)}
+                className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"
+                title="Kiểm tra điều kiện xóa vĩnh viễn"
+                aria-label={`Kiểm tra điều kiện xóa ${product.name}`}
+                disabled={stale || isDeleting || isCheckingDeletion}
               >
                 <Trash2 size={15} />
               </button>
@@ -313,10 +313,11 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
             </button>
             {product.isActive && <button onClick={() => setConflictProduct(product)} title="Ngưng bán" aria-label={`Ngưng bán ${product.name}`} disabled={stale || isDeactivating} className="p-2 text-slate-500"><Pause size={15} /></button>}
             <button
-              disabled={stale || isDeleting}
-              onClick={() => setDeleteId(product.id)}
+              disabled={stale || isDeleting || isCheckingDeletion}
+              onClick={() => void checkDeletion(product)}
               className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"
-              title="Xóa"
+              title="Kiểm tra điều kiện xóa vĩnh viễn"
+              aria-label={`Kiểm tra điều kiện xóa ${product.name}`}
             >
               <Trash2 size={15} />
             </button>
@@ -331,14 +332,44 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
     <div className="product-workspace flex flex-col gap-6">
       <div className="product-heading">
         <div><p className="product-eyebrow">COFFEE INV / Danh mục kinh doanh</p><h1>{isRecipeView ? "Thực đơn pha chế" : "Quản lý sản phẩm"}</h1><p>{isRecipeView ? "Các món cần công thức và định lượng. Chọn Công thức để xem hoặc quản lý phiên bản." : "Thông tin rõ ràng. Hương vị nhất quán."}</p></div>
-        <Button variant="outline" onClick={fetchData} disabled={isDeleting || isDeactivating || isPurging || !!busyId}><RefreshCw size={16} /> Tải lại</Button>
+        <Button variant="outline" onClick={fetchData} disabled={isDeleting || isDeactivating || isCheckingDeletion || !!busyId}><RefreshCw size={16} /> Tải lại</Button>
       </div>
+      {!isRecipeView && (
+        <div role="tablist" aria-label="Loại sản phẩm" className="flex flex-wrap gap-2 border-b border-[var(--admin-line)] pb-3">
+          {([
+            { key: "PACKAGED", label: "Sản phẩm đóng gói", count: packagedProducts.length },
+            { key: "PREPARED", label: "Sản phẩm pha chế", count: preparedProducts.length },
+          ] as const).map(group => (
+            <button
+              key={group.key}
+              type="button"
+              role="tab"
+              aria-selected={productGroup === group.key}
+              onClick={() => {
+                setProductGroup(group.key);
+                setStatusFilter("ALL");
+                setCategoryFilter("ALL");
+                setSearch("");
+              }}
+              className={productGroup === group.key
+                ? "rounded-md bg-[var(--admin-primary)] px-4 py-2.5 text-sm font-semibold text-[var(--admin-on-primary)]"
+                : "rounded-md px-4 py-2.5 text-sm font-semibold text-[var(--admin-muted)] transition-colors hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)]"}
+            >
+              {group.label} ({group.count})
+            </button>
+          ))}
+        </div>
+      )}
       {/* Page action bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <Coffee size={16} className="text-amber-800" />
           <span className="text-sm font-semibold text-slate-600">
-            {visibleProducts.length} {isRecipeView ? "món cần công thức" : "sản phẩm trong hệ thống"}
+            {isRecipeView
+                ? String(visibleProducts.length) + " món cần công thức"
+                : productGroup === "PACKAGED"
+                  ? packagedProducts.length + " sản phẩm đóng gói · " + unclassifiedProducts.length + " chưa phân loại"
+                  : preparedProducts.length + " sản phẩm pha chế"}
           </span>
         </div>
         {!isStaff && !isRecipeView && (
@@ -353,6 +384,11 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
       {error && <Alert tone="danger" title="Không thể hoàn tất yêu cầu">{error}</Alert>}
       {stale && <Alert tone="warning">Cần tải lại danh sách trước khi tiếp tục thay đổi sản phẩm.</Alert>}
 
+      {!isRecipeView && productGroup === "PACKAGED" && unclassifiedProducts.length > 0 && (
+        <p role="status" className="border-l-2 border-[var(--admin-accent)] px-3 py-2 text-xs leading-relaxed text-[var(--admin-muted)]">
+          Có {unclassifiedProducts.length} sản phẩm chưa xác định loại. Chúng được hiển thị tạm ở đây để phân loại, chưa được tính là hàng đóng gói hoặc tồn kho thành phẩm.
+        </p>
+      )}
       {/* Filters & Tabs */}
       {!isLoading && (
         <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
@@ -402,9 +438,12 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
         />
       ) : (
         <DataTable
+          key={isRecipeView ? "recipes" : productGroup}
           columns={columns}
           data={filteredProducts}
-          caption={isRecipeView ? "Các món cần công thức · chọn Công thức để xem và quản lý phiên bản" : "Danh sách sản phẩm · lọc và phân trang trên dữ liệu đã tải"}
+          caption={isRecipeView || productGroup === "PREPARED"
+            ? "Sản phẩm pha chế · định lượng và công thức"
+            : "Sản phẩm đóng gói và chưa phân loại · danh sách sản phẩm"}
           searchPlaceholder="Tìm tên hoặc SKU..."
           searchValue={search}
           onSearchChange={setSearch}
@@ -415,29 +454,34 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
         {recipeProduct && <RecipeManager key={recipeProduct.id} productId={recipeProduct.id} productName={recipeProduct.name} onBusyChange={setRecipeBusy} onChanged={() => setStale(true)} />}
       </Modal>
       <ConfirmDialog isOpen={!!restoreId} onClose={() => { if (!mutationLock.current) setRestoreId(null); }} onConfirm={handleRestore} title="Khôi phục sản phẩm?" message="Sản phẩm sẽ được bật bán nếu phân loại và công thức đáp ứng kiểm tra của máy chủ." confirmText="Khôi phục" isLoading={!!busyId} />
-      <ConfirmDialog
-        isOpen={!!deleteId}
-        onClose={() => { if (!mutationLock.current) setDeleteId(null); }}
-        onConfirm={handleDelete}
-        title="Xóa sản phẩm"
-        message="Xóa vĩnh viễn sản phẩm chưa có lịch sử liên quan. Thao tác không thể hoàn tác. Sản phẩm đã bán không thể xóa; hãy chọn ngưng bán để giữ dữ liệu lịch sử."
-        confirmText="Xóa ngay"
-        cancelText="Hủy"
-        type="danger"
-        isLoading={isDeleting}
-      />
-
-      <ConfirmDialog
-        isOpen={!!purgeId}
-        onClose={() => { if (!mutationLock.current) setPurgeId(null); }}
-        onConfirm={handlePurge}
-        title="Xóa vĩnh viễn sản phẩm"
-        message="Thao tác này sẽ xóa vĩnh viễn sản phẩm khỏi hệ thống. Bạn không thể hoàn tác."
-        confirmText="Xóa vĩnh viễn"
-        cancelText="Hủy"
-        type="danger"
-        isLoading={isPurging}
-      />
+      <Modal isOpen={!!deleteTarget} onClose={() => { if (!mutationLock.current) setDeleteTarget(null); }} title="Kiểm tra xóa vĩnh viễn" size="md">
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-3">
+              <p className="font-semibold text-[var(--admin-ink)]">{deleteTarget.name}</p>
+              <p className="text-xs text-[var(--admin-muted)]">{deleteTarget.sku}</p>
+            </div>
+            {isCheckingDeletion ? <p role="status" className="text-sm text-[var(--admin-muted)]">Đang kiểm tra dữ liệu liên quan...</p> :
+              deletionCheckError ? <Alert tone="danger" title="Chưa thể xác nhận điều kiện xóa">{deletionCheckError}</Alert> :
+              deletionReasons?.length ? (
+                <Alert tone="warning" title="Không đủ điều kiện xóa vĩnh viễn">
+                  <ul className="list-disc space-y-1 pl-5">{deletionReasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+                  <p className="mt-2">{deleteTarget.isActive ? "Có thể ngưng bán để giữ lại dữ liệu lịch sử." : "Sản phẩm đã ngưng bán. Dữ liệu lịch sử được giữ nguyên."}</p>
+                </Alert>
+              ) : deletionReasons?.length === 0 ? (
+                <Alert tone="warning" title="Đủ điều kiện xóa vĩnh viễn">
+                  Không tìm thấy dữ liệu chặn xóa tại thời điểm kiểm tra. Khi xác nhận, máy chủ sẽ kiểm tra lại trước khi xóa sản phẩm và xử lý dọn ảnh Cloudinary. Thao tác không thể hoàn tác.
+                </Alert>
+              ) : null}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="outline" disabled={isDeleting || isCheckingDeletion} onClick={() => setDeleteTarget(null)}>{deletionReasons?.length ? "Đóng" : "Hủy"}</Button>
+              {deletionCheckError && <Button type="button" variant="outline" onClick={() => void checkDeletion(deleteTarget)}>Kiểm tra lại</Button>}
+              {!!deletionReasons?.length && deleteTarget.isActive && <Button type="button" onClick={() => { setConflictProduct(deleteTarget); setDeleteTarget(null); }}>Ngưng bán</Button>}
+              {deletionReasons?.length === 0 && !deletionCheckError && <Button type="button" variant="danger" isLoading={isDeleting} disabled={isCheckingDeletion || stale} onClick={handleDelete}>Xóa vĩnh viễn</Button>}
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <ConfirmDialog
         isOpen={!!conflictProduct}

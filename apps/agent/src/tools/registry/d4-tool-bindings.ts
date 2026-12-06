@@ -7,7 +7,7 @@
  * The client below projects the SAME existing public GET DTOs from committed
  * PostgreSQL rows. No Agent JWT is manufactured and no HTTP write is issued.
  */
-import { prisma, Prisma } from '@cafe-project/database';
+import { prisma, Prisma, demandWindow, readVerifiedDemandLedger, DemandHistoryError } from '@cafe-project/database';
 import { createToolBusinessReadAdapter, type ToolBusinessBackendClient } from
     '../selection/tool-business-read';
 import { TOOL_CONTRACTS } from '../contracts/tool-contracts';
@@ -228,20 +228,18 @@ export function createD4LiveToolBindings(
     return Object.freeze({
         reorder: async input => {
             scoped(scope, input.ingredientId);
-            const now = new Date(), from = new Date(now.getTime() - 30 * 86400000);
+            const now = new Date(), { windowStart: from } = demandWindow(now, 30);
             return db.$transaction(async tx => {
                 const ingredient = await tx.ingredient.findFirst({
                     where: { id: input.ingredientId, isActive: true, deletedAt: null },
                     include: { batches: true }
                 });
                 if (!ingredient) return deny(404);
-                const consumption = await tx.inventoryTransaction.findMany({
-                    where: { ingredientId: input.ingredientId, type: 'CONSUME',
-                        referenceType: 'Order', orderItemId: { not: null },
-                        createdAt: { gte: from, lt: now } },
-                    select: { quantity: true }, orderBy: { id: 'asc' }, take: 10001
-                });
-                if (consumption.length > 10000) return invalid();
+                const consumption = await readVerifiedDemandLedger(tx, 'INGREDIENT', input.ingredientId, from, now)
+                    .catch(error => {
+                        if (error instanceof DemandHistoryError) return invalid();
+                        throw error;
+                    });
                 const suppliers = await tx.supplierIngredient.findMany({
                     where: { ingredientId: input.ingredientId,
                         supplier: { status: 'ACTIVE', deletedAt: null },

@@ -88,6 +88,17 @@ export interface ScanInventoryResponse {
   agentWarning?: string;
   scanSessionId?: string;
   sessionStatus?: string;
+  productGraph?: {
+    id: string;
+    products: Array<{ productId: string; physical: number; reserved: number;
+      available: number; minThreshold: number; sourceVersion: string }>;
+    classifications: string[];
+    registeredBackendReads: number;
+    checkpointDurable: boolean;
+    auditDurable: boolean;
+    evaluated: boolean;
+    llmSelected: boolean;
+  } | null;
   graph?: {
     id: string;
     checkpointDurable?: boolean;

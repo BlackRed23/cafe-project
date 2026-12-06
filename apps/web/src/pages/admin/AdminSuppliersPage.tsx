@@ -2,6 +2,8 @@ import { schedulePageLoad } from "../../utils/schedulePageLoad";
 import React, { useState, useEffect } from "react";
 import { suppliersApi } from "../../api/suppliers.api";
 import { ingredientsApi } from "../../api/ingredients.api";
+import { productsApi } from "../../api/products.api";
+import { SupplierSupplyEvidencePanel } from "../../features/agent/SupplierSupplyEvidencePanel";
 import { purchaseRequestsApi } from "../../api/purchaseRequests.api";
 import type { Supplier, SupplierProduct } from "../../types/supplier.types";
 import type { Product } from "../../types/product.types";
@@ -65,6 +67,7 @@ export const AdminSuppliersPage: React.FC = () => {
   const [enableLinkProduct, setEnableLinkProduct] = useState(false);
   const [rightColumnMode, setRightColumnMode] = useState<"LIST" | "ADD" | "EDIT">("LIST");
   const [editingSupplierProductId, setEditingSupplierProductId] = useState<string | null>(null);
+  const [supplyEvidenceTarget, setSupplyEvidenceTarget] = useState<SupplierProduct | null>(null);
 
   // Link product modal states
   const [isLinkModalOpen, setIsLinkModalOpen] = useState(false);
@@ -88,22 +91,24 @@ export const AdminSuppliersPage: React.FC = () => {
   const fetchData = async () => {
     try {
       setIsLoading(true);
-      const [sups, prodLinks, ings, prs] = await Promise.all([
+      const [sups, prodLinks, ings, prs, packaged] = await Promise.all([
         suppliersApi.getSuppliers(),
         suppliersApi.getSupplierProducts().catch(() => [] as SupplierProduct[]),
         ingredientsApi.getIngredients().catch(() => []),
         purchaseRequestsApi.getPurchaseRequests().catch(() => []),
+        productsApi.getProducts().catch(() => [] as Product[]),
       ]);
       setSuppliers(sups);
       setSupplierProducts(prodLinks);
       setProducts(
-        ings.map((ing) => ({
+        [...ings.map((ing) => ({
           id: ing.id,
           name: ing.name,
           sku: ing.sku,
           unit: ing.baseUnit,
           price: ing.costPerBaseUnit,
-        }))
+        })), ...packaged.filter(p => p.requiresRecipe === false && p.isActive !== false && !p.deletedAt)
+          .map(p => ({ id: p.id, name: p.name + " (đóng gói)", sku: p.sku, unit: p.unit, price: p.costPrice ?? 0 }))]
       );
       setPurchaseRequests(prs);
     } catch {
@@ -559,7 +564,7 @@ export const AdminSuppliersPage: React.FC = () => {
       },
     },
     {
-      header: "Nguyên liệu gán",
+      header: "Mặt hàng cung ứng",
       render: (sp: SupplierProduct) => {
         const pName =
           sp.productName ||
@@ -759,7 +764,7 @@ export const AdminSuppliersPage: React.FC = () => {
                         <div key={sp.id} className="bg-white border border-slate-200 rounded-lg p-3 flex flex-col gap-2 shadow-sm">
                           <div className="flex justify-between items-start gap-3">
                             <div>
-                              <div className="font-semibold text-slate-800 text-sm">{products.find(p => p.id === sp.productId)?.name || sp.productId}</div>
+                              <div className="font-semibold text-slate-800 text-sm">{products.find(p => p.id === sp.productId)?.name || sp.productName || sp.productId}</div>
                               <div className="text-xs text-slate-500 mt-0.5 leading-relaxed">
                                 Giá: <strong className="text-slate-700">{formatCurrency(sp.importPrice || 0)}</strong> • MOQ: <strong className="text-slate-700">{sp.minOrderQuantity || 0}</strong> • Lead time: <strong className="text-slate-700">{sp.leadTime || 0} ngày</strong>
                               </div>
@@ -769,6 +774,7 @@ export const AdminSuppliersPage: React.FC = () => {
                                 </div>
                               )}
                             </div>
+                            <div className="flex flex-col gap-2"><Button type="button" size="sm" variant="outline" onClick={() => setSupplyEvidenceTarget(sp)}>Điều kiện & xác nhận</Button>
                             <Button
                               type="button"
                               size="sm"
@@ -788,7 +794,7 @@ export const AdminSuppliersPage: React.FC = () => {
                               className="!py-1 !px-2 text-[10px] h-auto border-slate-200 text-slate-600 hover:text-amber-700 hover:border-amber-200 hover:bg-amber-50 shrink-0"
                             >
                               <Edit2 size={12} className="mr-1" /> Sửa điều kiện
-                            </Button>
+                            </Button></div>
                           </div>
                         </div>
                       ))
@@ -1135,6 +1141,10 @@ export const AdminSuppliersPage: React.FC = () => {
         </Modal>
       )}
 
+      {supplyEvidenceTarget && <Modal isOpen={true} onClose={() => setSupplyEvidenceTarget(null)}
+        title={"Điều kiện cung ứng — " + (supplyEvidenceTarget.productName || products.find(p => p.id === supplyEvidenceTarget.productId)?.name || "Mặt hàng")} size="lg">
+        <SupplierSupplyEvidencePanel key={supplyEvidenceTarget.id} mappingId={supplyEvidenceTarget.id} />
+      </Modal>}
       {/* Confirm deletion */}
       <ConfirmDialog
         isOpen={!!deleteId && deleteType === "link"}

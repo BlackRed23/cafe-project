@@ -2,13 +2,19 @@ import type { Response } from 'express';
 import { sendError, sendSuccess } from '../../common/response';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
 import { simulateSaleService } from './simulate-sale.service';
-import type { SimulateSaleInput } from './simulate-sale.validator';
+import type { SimulateSaleInput, RandomPreviewInput } from './simulate-sale.validator';
+
+export const previewSimulateSale = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    if (!req.user) return sendError(res, 401, 'Authentication is required.');
+    const result = await simulateSaleService.preview(req.body as RandomPreviewInput);
+    sendSuccess(res, 200, 'Đã tạo kịch bản xem trước, chưa cập nhật kho.', result);
+};
 
 export const runSimulateSale = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     if (!req.user) return sendError(res, 401, 'Authentication is required.');
     const result = await simulateSaleService.run(req.body as SimulateSaleInput, req.user.id);
 
-    console.log(`\n⚡ [SIMULATE SALE THÀNH CÔNG] SKU: ${req.body.sku} | Số lượng giảm: ${req.body.quantity} | Tồn kho mới: ${result.newQuantity}\n`);
+    console.log(`[SIMULATE SALE] scenario=${result.scenarioId} units=${result.totalQuantity}`);
 
     sendSuccess(res, 200, 'Simulate sale completed.', result);
 };

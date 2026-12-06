@@ -51,9 +51,13 @@ export interface WorkflowRunEvidence {
   replayCached: boolean;
   ingredients: Array<{ id: string; name: string | null }>;
   perception: Array<{ ingredientId: string; baseUnit: 'ml' | 'g' | 'piece'; physicalQuantity: string;
-    reservedQuantity: string; availableQuantity: string; thresholdQuantity: string }>;
+    reservedQuantity: string; availableQuantity: string; thresholdQuantity: string;
+    projectedDaysRemaining?: number | null; forecastConfidence?: 'LOW' | 'MEDIUM' | 'HIGH';
+    demandWindowDays?: number; observedConsumptionMovements?: number;
+    outstandingPurchaseRequests?: Array<{ id: string; status: 'PENDING' | 'APPROVED' | 'SENT' }> }>;
   reason: string | null;
   findings: string[];
+  stockoutBeforeLeadTime?: boolean;
   events: Array<{ order: number; at: string; title: string; description: string; state: 'recorded' | 'held' | 'verified';
     tool: string | null; reason: string | null; attempt: number | null; durationMs: number | null;
     plannedTools: string[]; verifiedRead: boolean }>;
@@ -64,8 +68,15 @@ export interface WorkflowRunEvidence {
   evaluated: boolean;
   decisionRecorded: boolean;
   auditRecorded: boolean;
+  reconciliation?: { ingredientId: string; decision: 'ADMIN_REVIEW' | 'INCREASE' | 'DECREASE' | 'KEEP';
+    grossDemandBase: string | null; outstandingBase: string | null; deltaBase: string | null;
+    evidenceComplete: boolean; purchaseRequestIds: string[]; reasons: string[] } | null;
   recommendation: { status: 'HOLD' | 'NO_PURCHASE_NEEDED' | 'REVIEW_CANDIDATE'; reasons: string[];
-    confirmed: { stockBase: string; targetBase: string; shortageBase: string; purchaseBase: string | null } | null } | null;
+    reviewWarnings?: string[];
+    supplier?: { supplierId: string; name?: string | null; purchaseUnit: string; packSizeBase: string;
+      minimumPacks: number; estimatedCostReference: string } | null;
+    confirmed: { stockBase: string; targetBase: string; shortageBase: string; purchaseBase: string | null;
+      purchasePacks?: number | null } | null } | null;
 }
 
 export interface WorkflowEvidencePage { runs: WorkflowRunEvidence[]; omitted: number }

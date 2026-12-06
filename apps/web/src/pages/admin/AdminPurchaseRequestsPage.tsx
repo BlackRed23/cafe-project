@@ -7,6 +7,10 @@ import { purchaseRequestsApi } from "../../api/purchaseRequests.api";
 import { ingredientsApi } from "../../api/ingredients.api";
 import { suppliersApi } from "../../api/suppliers.api";
 import { purchasingApi } from "../../api/purchasing.api";
+import { agentWorkspaceApi } from "../../api/agentWorkspace.api";
+import type { WorkflowRunEvidence } from "../../features/agent/agentWorkspace.types";
+import { GraphPurchasingPanel } from "../../features/agent/GraphPurchasingPanel";
+import "../../features/agent/agent-workspace.css";
 import type { PurchaseRequest } from "../../types/purchaseRequest.types";
 import { formatDate } from "../../utils/formatDate";
 import { Badge } from "../../components/common/Badge";
@@ -34,7 +38,22 @@ export const AdminPurchaseRequestsPage: React.FC = () => <LegacyAdminPurchaseReq
 
 const LegacyAdminPurchaseRequestsPage: React.FC = () => {
   const navigate = useNavigate();
-  const { isStaff } = useAuth();
+  const { isStaff, isAdmin } = useAuth();
+  const [showAgent, setShowAgent] = useState(false);
+  const [selectedGraph, setSelectedGraph] = useState("");
+  const [analysisRuns, setAnalysisRuns] = useState<WorkflowRunEvidence[] | null>(null);
+  const [analysisError, setAnalysisError] = useState(false);
+  const [analysisRefresh, setAnalysisRefresh] = useState(0);
+  useEffect(() => {
+    if (!isAdmin || !showAgent) return;
+    let active = true;
+    setAnalysisRuns(null);
+    setAnalysisError(false);
+    agentWorkspaceApi.workflowRuns().then(data => {
+      if (active) setAnalysisRuns(data.runs);
+    }).catch(() => { if (active) setAnalysisError(true); });
+    return () => { active = false; };
+  }, [isAdmin, showAgent, analysisRefresh]);
   const [purchaseRequests, setPurchaseRequests] = useState<PurchaseRequest[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -281,6 +300,44 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-6">
+      {isAdmin && <div className="flex flex-wrap items-center gap-3">
+        <button type="button" aria-pressed={!showAgent} className="rounded-xl border px-4 py-2 text-sm font-semibold" onClick={() => { setShowAgent(false); void fetchPRs(); }}>Yêu cầu nhập hàng</button>
+        <button type="button" aria-pressed={showAgent} className="rounded-xl border px-4 py-2 text-sm font-semibold" onClick={() => setShowAgent(true)}>Đề xuất AI Agent</button>
+      </div>}
+      {showAgent && isAdmin ? <div className="agent-workspace space-y-4">
+        <GraphPurchasingPanel selectedId={selectedGraph} select={setSelectedGraph} showGraphDiagnostics={false} />
+        <section className="agent-panel">
+          <div className="agent-record-head"><h2>Kết quả phân tích nhu cầu gần đây</h2>
+            <button type="button" className="agent-outline" onClick={() => setAnalysisRefresh(v => v + 1)}>Tải lại</button></div>
+          <p>Đây là kết quả đã lưu, không phải yêu cầu nhập hàng. Thông tin cung ứng chưa xác nhận chỉ được dùng để tham khảo.</p>
+          <button type="button" className="agent-outline" onClick={() => navigate("/admin/agent")}>Phân tích nhu cầu mới</button>
+          {analysisError ? <p role="alert">Không tải được kết quả phân tích.</p> : analysisRuns === null ? <p role="status">Đang tải kết quả…</p> :
+            (() => {
+              const latest = new Map<string, WorkflowRunEvidence>();
+              for (const run of analysisRuns) {
+                if (run.ingredients.length === 1 && !latest.has(run.ingredients[0].id)) latest.set(run.ingredients[0].id, run);
+              }
+              return latest.size === 0 ? <p>Chưa có kết quả phân tích nguyên liệu đã lưu của tài khoản này.</p> :
+                <div className="agent-table-scroll"><table className="agent-table">
+                  <thead><tr><th>Nguyên liệu</th><th>Nhu cầu thiếu hụt</th><th>Phương án mua tham chiếu</th><th>Nhà cung cấp tham chiếu</th><th>Kết luận</th></tr></thead>
+                  <tbody>{[...latest.values()].map(run => {
+                    const rec = run.recommendation;
+                    const unit = run.perception[0]?.baseUnit ?? "";
+                    return <tr key={run.auditId}>
+                      <td>{run.ingredients[0].name ?? "Nguyên liệu"}<small>{formatDate(run.recordedAt)}</small></td>
+                      <td>{rec?.confirmed && unit ? rec.confirmed.shortageBase + " " + unit : "Chưa xác định"}</td>
+                      <td>{rec?.supplier && rec.confirmed?.purchasePacks != null ? rec.confirmed.purchasePacks + " " + rec.supplier.purchaseUnit : "Chưa xác minh"}</td>
+                      <td>{rec?.supplier?.name ?? "Chưa xác minh"}{rec?.supplier && <small>Chưa phải cam kết giao hàng</small>}</td>
+                      <td>{rec?.status === "HOLD" ? "Cần xác nhận trước khi đặt hàng" : rec?.status === "REVIEW_CANDIDATE" ? "Có phương án cần xem xét" : rec?.status === "NO_PURCHASE_NEEDED" ? "Chưa cần nhập" : "Chưa có kết luận đã xác minh"}
+                        {rec?.reasons.map(reason => <small key={reason}>{reason}</small>)}
+                        <button type="button" className="agent-outline" onClick={() => navigate("/admin/agent-logs?scanSessionId=" + encodeURIComponent(run.scanSessionId))}>Xem nhật ký</button>
+                      </td>
+                    </tr>;
+                  })}</tbody>
+                </table></div>;
+            })()}
+        </section>
+      </div> : <>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap gap-3">
           <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm shadow-sm">
@@ -335,7 +392,7 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
       {purchaseRequests.length === 0 ? (
         <EmptyState
           title="Không có yêu cầu nhập hàng"
-          description="Hệ thống chưa ghi nhận yêu cầu nhập hàng nào từ AI Agent."
+          description="Chưa có yêu cầu nhập hàng. ADMIN có thể tạo thủ công hoặc xem đề xuất AI."
         />
       ) : (
         <DataTable
@@ -346,6 +403,7 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
           onSearchChange={setSearch}
         />
       )}
+      </>}
 
 
 

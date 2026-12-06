@@ -18,7 +18,13 @@ export const purchasingAssignSchema = z.object({
 export const poDispatchSchema = z.object({
     requestId: uuid,
     mode: z.enum(['SANDBOX', 'UNKNOWN']),
-    reason: nonempty
+    reason: nonempty,
+    previewHash: z.string().regex(/^[a-f0-9]{64}$/).optional()
+}).strict();
+export const poEmailSendSchema = z.object({
+    requestId: uuid,
+    previewHash: z.string().regex(/^[a-f0-9]{64}$/),
+    confirm: z.literal(true)
 }).strict();
 export const poDecisionSchema = z.object({
     requestId: uuid, reason: nonempty, evidenceReference: nonempty,
@@ -96,6 +102,7 @@ export type PoCreateInput = z.infer<typeof poCreateSchema>;
 export type PurchasingHoldInput = z.infer<typeof purchasingHoldSchema>;
 export type PurchasingAssignInput = z.infer<typeof purchasingAssignSchema>;
 export type PoDispatchInput = z.infer<typeof poDispatchSchema>;
+export type PoEmailSendInput = z.infer<typeof poEmailSendSchema>;
 export type PoDecisionInput = z.infer<typeof poDecisionSchema>;
 export type PoCancelInput = z.infer<typeof poCancelSchema>;
 export type PoSelectSupplierInput = z.infer<typeof poSelectSupplierSchema>;

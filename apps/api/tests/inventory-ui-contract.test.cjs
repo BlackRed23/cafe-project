@@ -98,7 +98,7 @@ for (const nextStatus of ['PREPARING', 'CANCELLED']) test(`order ${nextStatus} u
   '../../common/ingredient-cost.utils': { toDecimal: () => ({ mul: () => 0, abs: () => ({ lte: () => true }) }), roundCost4: v => v, roundMoney2: v => v, roundQty3: v => v, calculateOrderItemCostSnapshot: () => ({ ingredientCost: 0, toppingCost: 0, totalCost: 0, grossProfit: 0 }) },
   '../payment/payment.repository': { appendManualPaymentAudit: () => ({}) },
   './shipping.service': {},
-  '../agent/agent.client': { scanInventoryViaAgentService: async () => {} }
+  '../agent/agent.client': { scanCommittedBusinessEvent: async () => {} }
  });
  const stale = { id: 'order', status: 'PROCESSING', stockDeductedAt: null, version: 0, items: [{ productId: 'p', quantity: 3, consumptionStatus: 'PENDING' }] };
  await orderRepository.updateStatus(stale, nextStatus, 'admin');

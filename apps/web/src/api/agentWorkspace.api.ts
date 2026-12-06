@@ -11,8 +11,8 @@ export const agentWorkspaceApi = {
       typeof row.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(row.id) && typeof row.name === 'string')
       .map(row => ({ id: row.id, name: row.name, sku: typeof row.sku === 'string' ? row.sku : '' }));
   },
-  async workflowRuns(): Promise<WorkflowEvidencePage> {
-    const response = await apiClient.get('/agent/workflow-runs');
+  async workflowRuns(ingredientId?: string): Promise<WorkflowEvidencePage> {
+    const response = await apiClient.get('/agent/workflow-runs', ingredientId ? { params: { ingredientId } } : undefined);
     const data = unwrapApiData<WorkflowEvidencePage>(response.data);
     if (!data || !Array.isArray(data.runs) || !Number.isInteger(data.omitted) || data.omitted < 0 ||
       data.runs.some(run => !/^[a-f0-9]{64}$/.test(run.graphId) || !run.auditId || !Array.isArray(run.events) ||

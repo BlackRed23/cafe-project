@@ -52,7 +52,7 @@ const verificationMessage = (receipt: WorkflowVerificationReceipt): string => {
   }
 };
 
-function WorkflowEvidenceDetail({ run }: { run: WorkflowRunEvidence }) {
+export function WorkflowEvidenceDetail({ run, showAuditLink = true }: { run: WorkflowRunEvidence; showAuditLink?: boolean }) {
   const phases: Array<[string, boolean]> = [
     ['Nhận thức dữ liệu tồn kho', run.perception.length > 0 && run.events.some(e => e.title === 'Nhận thức' && e.state === 'verified')],
     ['Lập kế hoạch truy vấn', run.planVerified],
@@ -65,53 +65,91 @@ function WorkflowEvidenceDetail({ run }: { run: WorkflowRunEvidence }) {
   ];
   const ingredientName = (id: string) => run.ingredients.find(item => item.id === id)?.name || 'Nguyên liệu thuộc phiên phân tích';
   const recommendationUnit = run.perception.length === 1 ? run.perception[0].baseUnit : '';
+  const forecast = run.perception.length === 1 ? run.perception[0] : null;
+  const decisionLabel = run.recommendation?.status === 'HOLD' ? 'Cần xác nhận trước khi đặt thêm hàng'
+    : run.recommendation?.status === 'NO_PURCHASE_NEEDED' ? 'Chưa cần nhập thêm'
+    : run.recommendation?.status === 'REVIEW_CANDIDATE' ? 'Có phương án bổ sung cần xem xét' : null;
   return <div className="agent-run-summary agent-workflow-evidence">
     <div className="agent-record-head"><strong>{run.ingredients.map(item => item.name || 'Nguyên liệu').join(', ')}</strong><AgentStatusPill status={run.status} /></div>
     <p className="agent-intro">{dateText(run.recordedAt)} · {run.readOnly ? 'Phân tích chỉ đọc' : 'Luồng đề xuất mua hàng'}. Đây là dữ liệu ghi nhận tại thời điểm thực hiện, không phải số tồn kho hiện tại.</p>
-    {run.reason && <p className="agent-warning" role="status">{run.reason}</p>}
+    {decisionLabel ? <p className="font-semibold">{decisionLabel}</p> : run.reason && <p className="agent-warning" role="status">{run.reason}</p>}
     {run.replayCached && <p className="agent-warning">Phiên này sử dụng lại bằng chứng đã lưu, không xác nhận có lời gọi công cụ mới.</p>}
-    <h3 className="agent-subheading">Bằng chứng theo từng bước</h3>
-    <div className="agent-workflow-checklist">{phases.map(([label, confirmed]) => <div key={label}>
-      <span>{label}</span><span className="agent-status" data-tone={confirmed ? 'good' : 'neutral'}>{confirmed ? 'Có bằng chứng' : 'Chưa có bằng chứng'}</span>
-    </div>)}</div>
-    <p className="agent-footnote">Có bằng chứng nghĩa là nhật ký ghi nhận bước tương ứng. Không đồng nghĩa toàn bộ nghiệp vụ đã thành công hoặc kết quả đã được nghiệm thu.</p>
-    {run.perception.map(p => <div key={p.ingredientId}>
-      <h3 className="agent-subheading">Dữ liệu tồn kho: {ingredientName(p.ingredientId)}</h3>
+    {forecast && <div className="space-y-2">
+      <h3 className="agent-subheading">Còn đủ dùng trong bao lâu?</h3>
       <dl className="agent-facts">
-        <div><dt>Tồn thực tế</dt><dd>{quantityText(p.physicalQuantity, p.baseUnit)}</dd></div>
-        <div><dt>Đang giữ chỗ</dt><dd>{quantityText(p.reservedQuantity, p.baseUnit)}</dd></div>
-        <div><dt>Tồn khả dụng</dt><dd>{quantityText(p.availableQuantity, p.baseUnit)}</dd></div>
-        <div><dt>Ngưỡng tồn tối thiểu</dt><dd>{quantityText(p.thresholdQuantity, p.baseUnit)}</dd></div>
+        <div><dt>Còn có thể sử dụng</dt><dd>{quantityText(forecast.availableQuantity, forecast.baseUnit)}</dd></div>
+        <div><dt>Thời gian sử dụng ước tính</dt><dd>{forecast.projectedDaysRemaining == null ? 'Chưa xác định' : quantityText(String(forecast.projectedDaysRemaining), 'ngày')}</dd></div>
       </dl>
-    </div>)}
-    {run.findings.length > 0 && <><h3 className="agent-subheading">Thông tin cần lưu ý</h3><ul className="agent-workflow-findings">{run.findings.map((finding, i) => <li key={i}>{finding}</li>)}</ul></>}
-    <h3 className="agent-subheading">Thứ tự thực thi thực tế</h3>
-    <p className="agent-intro">{run.selectedTool ? `Mô hình AI chọn: ${run.selectedTool}.` : 'Chưa ghi nhận lựa chọn công cụ hợp lệ từ mô hình AI.'} Số lượt truy vấn có dữ liệu hợp lệ: {run.registeredReads}.</p>
-    <ol className="agent-timeline">{run.events.map(event => <li key={event.order}>
-      <span className="agent-phase-index">{event.order}</span>
-      <div><div className="agent-phase-title"><strong>{event.title}</strong><span>{dateText(event.at)}</span></div>
-        <p>{event.description}</p>
-        {event.tool && <p>Công cụ: {event.tool}{event.attempt !== null ? ` · Lần ${event.attempt}` : ''}{event.durationMs !== null ? ` · ${event.durationMs} ms` : ''}</p>}
-        {event.plannedTools.length > 0 && <p>Kế hoạch: {event.plannedTools.join(' → ')}</p>}
-        {event.reason && <p>{event.reason}</p>}
-      </div><span className="agent-status" data-tone={event.state === 'verified' ? 'good' : event.state === 'held' ? 'warn' : 'neutral'}>{event.state === 'verified' ? 'Đã kiểm tra' : event.state === 'held' ? 'Cần xem xét' : 'Đã ghi nhận'}</span>
-    </li>)}</ol>
-    <h3 className="agent-subheading">Kết luận nghiệp vụ được ghi nhận</h3>
+      {forecast.forecastConfidence === 'LOW' && <p className="agent-warning">Độ tin cậy thấp{forecast.observedConsumptionMovements !== undefined && forecast.demandWindowDays !== undefined ? `: chỉ ghi nhận ${forecast.observedConsumptionMovements} giao dịch tiêu hao trong ${forecast.demandWindowDays} ngày` : ''}. Không thể cam kết đủ nguyên liệu cho một kỳ dự trữ cụ thể.</p>}
+      {run.stockoutBeforeLeadTime && <p className="agent-warning">Có nguy cơ hết nguyên liệu trước ngày giao hàng dự kiến. Người quản lý cần xác nhận thời điểm giao thực tế hoặc tìm phương án cung ứng kịp thời.</p>}
+    </div>}
+    <h3 className="agent-subheading">AI Agent đã đánh giá nhu cầu</h3>
     {run.recommendation ? <>
       <p>{run.recommendation.status === 'HOLD' ? 'Chưa đủ điều kiện để tiến hành mua hàng.' : run.recommendation.status === 'NO_PURCHASE_NEEDED' ? 'Chưa cần mua bổ sung theo kết quả đánh giá.' : 'Có phương án bổ sung để người quản lý xem xét.'}</p>
-      {run.recommendation.reasons.length > 0 && <ul className="agent-workflow-findings">{run.recommendation.reasons.map((reason, i) => <li key={i}>{reason}</li>)}</ul>}
       {run.recommendation.confirmed && recommendationUnit && <dl className="agent-facts">
-        <div><dt>Tồn theo đánh giá</dt><dd>{quantityText(run.recommendation.confirmed.stockBase, recommendationUnit)}</dd></div>
-        <div><dt>Mức tồn mục tiêu</dt><dd>{quantityText(run.recommendation.confirmed.targetBase, recommendationUnit)}</dd></div>
-        <div><dt>Thiếu so với mục tiêu</dt><dd>{quantityText(run.recommendation.confirmed.shortageBase, recommendationUnit)}</dd></div>
-        <div><dt>Lượng mua được tính toán</dt><dd>{run.recommendation.confirmed.purchaseBase === null ? 'Chưa xác định' : quantityText(run.recommendation.confirmed.purchaseBase, recommendationUnit)}</dd></div>
+        <div><dt>Mức tồn cần duy trì</dt><dd>{quantityText(run.recommendation.confirmed.targetBase, recommendationUnit)}</dd></div>
+        <div><dt>Thiếu trước khi đối chiếu hàng đang đặt</dt><dd>{quantityText(run.recommendation.confirmed.shortageBase, recommendationUnit)}</dd></div>
+        {run.recommendation.status !== 'HOLD' && <div><dt>Lượng mua tham chiếu (chưa phê duyệt)</dt><dd>{run.recommendation.confirmed.purchaseBase === null ? 'Chưa xác định' : quantityText(run.recommendation.confirmed.purchaseBase, recommendationUnit)}</dd></div>}
       </dl>}
+      {run.recommendation.status === 'HOLD' && run.recommendation.reasons.length > 0 && <div className="space-y-1">
+        <h3 className="agent-subheading">Người quản lý cần xác nhận</h3>
+        <ul className="agent-workflow-findings">{run.recommendation.reasons.map((reason, i) => <li key={i}>{reason}</li>)}</ul>
+        <p className="agent-footnote">Agent đã phân tích dữ liệu. Chưa đủ bằng chứng để xác định lượng đặt cuối cùng; không phải tất cả các mục trên đều là lỗi hệ thống.</p>
+      </div>}
     </> : <Unavailable>Chưa có kết quả đánh giá nghiệp vụ được xác minh cho phiên này.</Unavailable>}
-    <details className="agent-workflow-refs"><summary>Thông tin đối chiếu nhật ký</summary>
+    {run.reconciliation && (() => {
+      const rec = run.reconciliation;
+      const unit = run.perception.find(p => p.ingredientId === rec.ingredientId)?.baseUnit ?? '';
+      const amount = (v: string | null) => v === null || !unit ? 'Chưa xác minh' : quantityText(v, unit);
+      const decision = { ADMIN_REVIEW: 'Cần kiểm tra chứng từ trước khi điều chỉnh', INCREASE: 'Xem xét tăng lượng đặt', DECREASE: 'Xem xét giảm lượng đặt', KEEP: 'Giữ lượng đặt hiện có' }[rec.decision];
+      return <section className="space-y-2">
+        <h3 className="agent-subheading">Đối chiếu yêu cầu nhập hàng hiện có</h3>
+        <p>{decision}. Đây là kết quả tại thời điểm phân tích, không tự sửa yêu cầu nhập.</p>
+        <dl className="agent-facts">
+          <div><dt>Nhu cầu trước đối chiếu</dt><dd>{amount(rec.grossDemandBase)}</dd></div>
+          <div><dt>Hàng chưa nhận đã xác minh</dt><dd>{amount(rec.outstandingBase)}</dd></div>
+          <div><dt>Lượng cần điều chỉnh</dt><dd>{amount(rec.deltaBase)}</dd></div>
+        </dl>
+        <p>Bằng chứng đối chiếu: {rec.evidenceComplete ? 'Đầy đủ theo kết quả kiểm tra' : 'Chưa đầy đủ — không suy diễn số lượng còn thiếu'}.</p>
+        {rec.reasons.length > 0 && <ul className="agent-workflow-findings">{rec.reasons.map((reason, i) => <li key={i}>{reason}</li>)}</ul>}
+        {rec.purchaseRequestIds.map(id => {
+          const status = run.perception.find(p => p.ingredientId === rec.ingredientId)?.outstandingPurchaseRequests?.find(pr => pr.id === id)?.status;
+          const label = status ? { PENDING: 'Chờ duyệt', APPROVED: 'Đã duyệt', SENT: 'Đã gửi' }[status] : 'Chưa có trạng thái đã lưu';
+          return <Link key={id} className="agent-text-link" to={'/admin/purchase-requests/' + encodeURIComponent(id)}>Xem yêu cầu nhập #{id.slice(-8).toUpperCase()} · {label} <ArrowRight size={15} /></Link>;
+        })}
+      </section>;
+    })()}
+    <details className="agent-workflow-refs"><summary>Xem chi tiết kỹ thuật và bằng chứng thực thi ({run.registeredReads} lượt truy vấn hợp lệ)</summary>
+      <h3 className="agent-subheading">Bằng chứng theo từng bước</h3>
+      <div className="agent-workflow-checklist">{phases.map(([label, confirmed]) => <div key={label}>
+        <span>{label}</span><span className="agent-status" data-tone={confirmed ? 'good' : 'neutral'}>{confirmed ? 'Có bằng chứng' : 'Chưa có bằng chứng'}</span>
+      </div>)}</div>
+      <p className="agent-footnote">Bằng chứng thực thi không đồng nghĩa nghiệp vụ đã được phê duyệt.</p>
+      {run.perception.map(p => <div key={p.ingredientId}>
+        <h3 className="agent-subheading">Dữ liệu nguồn: {ingredientName(p.ingredientId)}</h3>
+        <dl className="agent-facts">
+          <div><dt>Tồn thực tế</dt><dd>{quantityText(p.physicalQuantity, p.baseUnit)}</dd></div>
+          <div><dt>Đang giữ chỗ</dt><dd>{quantityText(p.reservedQuantity, p.baseUnit)}</dd></div>
+          <div><dt>Ngưỡng tồn tối thiểu</dt><dd>{quantityText(p.thresholdQuantity, p.baseUnit)}</dd></div>
+        </dl>
+      </div>)}
+      {run.findings.length > 0 && <ul className="agent-workflow-findings">{run.findings.map((finding, i) => <li key={i}>{finding}</li>)}</ul>}
+      <h3 className="agent-subheading">Thứ tự thực thi thực tế</h3>
+      <p className="agent-intro">{run.selectedTool ? `Mô hình AI chọn: ${run.selectedTool}.` : 'Chưa ghi nhận lựa chọn công cụ hợp lệ từ mô hình AI.'}</p>
+      <ol className="agent-timeline">{run.events.map(event => <li key={event.order}>
+        <span className="agent-phase-index">{event.order}</span>
+        <div><div className="agent-phase-title"><strong>{event.title}</strong><span>{dateText(event.at)}</span></div>
+          <p>{event.description}</p>
+          {event.tool && <p>Công cụ: {event.tool}{event.attempt !== null ? ` · Lần ${event.attempt}` : ''}{event.durationMs !== null ? ` · ${event.durationMs} ms` : ''}</p>}
+          {event.plannedTools.length > 0 && <p>Kế hoạch: {event.plannedTools.join(' → ')}</p>}
+          {event.reason && <p>{event.reason}</p>}
+        </div><span className="agent-status" data-tone={event.state === 'verified' ? 'good' : event.state === 'held' ? 'warn' : 'neutral'}>{event.state === 'verified' ? 'Đã kiểm tra' : event.state === 'held' ? 'Cần xem xét' : 'Đã ghi nhận'}</span>
+      </li>)}</ol>
       <p>Mã phiên phân tích: <code>{run.graphId}</code></p><p>Mã phiên quét: <code>{run.scanSessionId}</code></p><p>Mã nhật ký: <code>{run.auditId}</code></p>
-      <p>Lưu tiến trình: {run.checkpointDurable ? 'Đã ghi nhận lưu bền vững' : 'Chưa xác minh lưu bền vững'}</p>
+      <p>Lưu tiến trình (checkpoint): {run.checkpointDurable ? 'Đã ghi nhận lưu bền vững' : 'Chưa xác minh lưu bền vững'}</p>
+      <p>Nhật ký kiểm toán (audit): {run.auditRecorded ? 'Đã ghi nhận bước lưu nhật ký' : 'Chưa xác minh bước lưu nhật ký'}</p>
     </details>
-    <Link className="agent-text-link" to={'/admin/agent-logs?scanSessionId=' + encodeURIComponent(run.scanSessionId)}>Đối chiếu nhật ký phiên <ArrowRight size={15} /></Link>
+    {showAuditLink && <Link className="agent-text-link" to={'/admin/agent-logs?scanSessionId=' + encodeURIComponent(run.scanSessionId)}>Đối chiếu nhật ký phiên <ArrowRight size={15} /></Link>}
   </div>;
 }
 

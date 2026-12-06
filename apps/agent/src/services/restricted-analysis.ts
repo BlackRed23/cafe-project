@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { prisma } from '@cafe-project/database';
 import { z } from 'zod';
 import { agentRepository } from '../repositories/agent.repository';
-import { runLiveReadOnlyGraph } from '../workflows/orchestration/read-only-graph';
+import { runLiveReadOnlyGraph, runLiveProductReadOnlyGraph } from '../workflows/orchestration/read-only-graph';
 import { AgentHttpError } from '../errors/http-error';
 import { withRestrictedReadIdentity } from '../integrations/backend/restricted-read-identity';
 
@@ -20,7 +20,23 @@ let running = false;
 const scanId = (parts: unknown[]) => 'event_' + createHash('sha256')
     .update(JSON.stringify(parts)).digest('hex').slice(0, 48);
 
-const readEventScope = async (event: BusinessEvent): Promise<string[]> => {
+type EventScope = { ingredientIds: string[]; productIds: string[] };
+const fromLedger = async (rows: { ingredientId: string | null; productId: string | null }[]): Promise<EventScope> => {
+    if (rows.some(row => Boolean(row.ingredientId) === Boolean(row.productId)))
+        throw new AgentHttpError(403, 'BUSINESS_EVENT_UNVERIFIED');
+    const ingredientIds = [...new Set(rows.flatMap(row => row.ingredientId ? [row.ingredientId] : []))].sort();
+    const productIds = [...new Set(rows.flatMap(row => row.productId ? [row.productId] : []))].sort();
+    if (productIds.length) {
+        const products = await prisma.product.findMany({ where: { id: { in: productIds },
+            requiresRecipe: false, isActive: true, inventory: { isNot: null } },
+            select: { id: true } });
+        if (products.length !== productIds.length) throw new AgentHttpError(403, 'BUSINESS_EVENT_UNVERIFIED');
+    }
+    if (!ingredientIds.length && !productIds.length) throw new AgentHttpError(403, 'BUSINESS_EVENT_UNVERIFIED');
+    return { ingredientIds, productIds };
+};
+
+const readEventScope = async (event: BusinessEvent): Promise<EventScope> => {
     const actor = await prisma.user.findUnique({ where: { id: event.actorId },
         select: { role: true, isActive: true } });
     if (!actor?.isActive || !['ADMIN', 'STAFF'].includes(actor.role)) {
@@ -29,7 +45,7 @@ const readEventScope = async (event: BusinessEvent): Promise<string[]> => {
     if (event.triggerType === 'ORDER_STOCK_CONSUMED') {
         const order = await prisma.order.findUnique({ where: { id: event.sourceId },
             include: { items: { where: { consumptionStatus: 'COMMITTED', replacedAt: null },
-                select: { productId: true } }, operations: {
+                select: { id: true, productId: true } }, operations: {
                 where: { kind: 'STATUS', status: 'APPLIED' }, select: { actorId: true, payload: true }
             } } });
         if (!order?.stockDeductedAt || !['PREPARING', 'COMPLETED'].includes(order.status) ||
@@ -39,10 +55,14 @@ const readEventScope = async (event: BusinessEvent): Promise<string[]> => {
             throw new AgentHttpError(403, 'BUSINESS_EVENT_UNVERIFIED');
         }
         const consumed = await prisma.inventoryTransaction.findMany({ where: {
-            referenceType: 'Order', referenceId: event.sourceId, type: 'CONSUME',
-            ingredientId: { not: null }
-        }, select: { ingredientId: true } });
-        return [...new Set(consumed.flatMap(row => row.ingredientId ? [row.ingredientId] : []))];
+            referenceType: 'Order', referenceId: event.sourceId,
+            OR: [{ type: 'CONSUME', ingredientId: { not: null } },
+                { type: 'ORDER', quantity: { lt: 0 }, productId: { not: null } }]
+        }, select: { ingredientId: true, productId: true, orderItemId: true } });
+        const committed = new Set(order.items.map(item => item.id));
+        if (consumed.some(row => !row.orderItemId || !committed.has(row.orderItemId)))
+            throw new AgentHttpError(403, 'BUSINESS_EVENT_UNVERIFIED');
+        return fromLedger(consumed);
     }
     const ledgerType: Record<string, { referenceType: string; type: 'IMPORT' | 'WASTE' | 'ADJUSTMENT' }> = {
         INGREDIENT_IMPORTED: { referenceType: 'ManualImport', type: 'IMPORT' },
@@ -57,11 +77,7 @@ const readEventScope = async (event: BusinessEvent): Promise<string[]> => {
             type: entry.type, performedBy: event.actorId
         }, select: { ingredientId: true, productId: true } });
         if (!rows.length) throw new AgentHttpError(403, 'BUSINESS_EVENT_UNVERIFIED');
-        const productIds = [...new Set(rows.flatMap(row => row.productId ? [row.productId] : []))];
-        const fromProducts = productIds.length
-            ? await agentRepository.resolveIngredientIdsFromProducts(productIds) : [];
-        return [...new Set([...rows.flatMap(row => row.ingredientId ? [row.ingredientId] : []),
-            ...fromProducts])];
+        return fromLedger(rows);
     }
     if (event.triggerType === 'PURCHASE_RECEIVED') {
         const receipt = await prisma.goodsReceipt.findFirst({ where: {
@@ -72,11 +88,7 @@ const readEventScope = async (event: BusinessEvent): Promise<string[]> => {
             referenceType: 'GoodsReceipt', referenceId: event.sourceId
         }, select: { ingredientId: true, productId: true } });
         if (!rows.length) throw new AgentHttpError(403, 'BUSINESS_EVENT_UNVERIFIED');
-        const products = [...new Set(rows.flatMap(row => row.productId ? [row.productId] : []))];
-        const fromProducts = products.length
-            ? await agentRepository.resolveIngredientIdsFromProducts(products) : [];
-        return [...new Set([...rows.flatMap(row => row.ingredientId ? [row.ingredientId] : []),
-            ...fromProducts])];
+        return fromLedger(rows);
     }
     if (actor.role !== 'ADMIN') throw new AgentHttpError(403, 'BUSINESS_EVENT_FORBIDDEN');
     const stocktake = await prisma.stockCount.findFirst({ where: {
@@ -86,13 +98,15 @@ const readEventScope = async (event: BusinessEvent): Promise<string[]> => {
         stocktake.scope.some(value => typeof value !== 'string' || !id.safeParse(value).success)) {
         throw new AgentHttpError(403, 'BUSINESS_EVENT_UNVERIFIED');
     }
-    return stocktake.scope as string[];
+    return { ingredientIds: stocktake.scope as string[], productIds: [] };
 };
 
-const executeScoped = async (trigger: string, sourceId: string, ingredientIds: string[],
+const executeScoped = async (trigger: string, sourceId: string, scope: EventScope,
     businessActorId?: string) => {
-    const ids = [...new Set(ingredientIds)].sort();
-    if (!ids.length || ids.length > 100 || ids.some(value => !id.safeParse(value).success)) {
+    const ingredientIds = [...new Set(scope.ingredientIds)].sort();
+    const productIds = [...new Set(scope.productIds)].sort();
+    if ((!ingredientIds.length && !productIds.length) || ingredientIds.length + productIds.length > 100 ||
+        [...ingredientIds, ...productIds].some(value => !id.safeParse(value).success)) {
         throw new Error('INVALID_INVENTORY_SCOPE');
     }
     if (running) return { status: 'BUSY' as const, trigger, sourceId, scans: [] };
@@ -101,29 +115,59 @@ const executeScoped = async (trigger: string, sourceId: string, ingredientIds: s
         const scans: Array<{ scanSessionId: string; graphId?: string;
             status: string; checkpointDurable?: boolean }> = [];
         const chunkSize = process.env.AGENT_D4_PURCHASING_INTELLIGENCE === 'YES' ? 1 : 4;
-        for (let offset = 0; offset < ids.length; offset += chunkSize) {
+        for (const kind of ['INGREDIENT', 'PRODUCT'] as const) {
+          const ids = kind === 'INGREDIENT' ? ingredientIds : productIds;
+          for (let offset = 0; offset < ids.length; offset += chunkSize) {
             const chunk = ids.slice(offset, offset + chunkSize);
-            const session = scanId([trigger, sourceId, chunk]);
+            const session = kind === 'INGREDIENT'
+                ? scanId([trigger, sourceId, chunk])
+                : scanId([trigger, sourceId, 'PRODUCT', chunk]);
             let graph;
             try {
                 graph = await withRestrictedReadIdentity({ principal: 'SYSTEM_READ_ONLY',
-                    trigger, sourceId, businessActorId, ingredientIds: chunk,
-                    scanSessionId: session, expiresAt: Date.now() + 300000 }, () =>
-                    runLiveReadOnlyGraph({ scope: 'INGREDIENT', ingredientIds: chunk,
-                        triggerType: trigger, sourceId, businessActorId }, 'SYSTEM_READ_ONLY', session,
-                        undefined, false, true));
+                    trigger, sourceId, businessActorId,
+                    ...(kind === 'INGREDIENT' ? { ingredientIds: chunk } : { productIds: chunk }),
+                    scanSessionId: session, expiresAt: Date.now() + 300000 }, async () => {
+                    if (kind === 'PRODUCT') {
+                        const result = await runLiveProductReadOnlyGraph({ scope: 'PRODUCT', productIds: chunk,
+                            triggerType: trigger, sourceId, businessActorId },
+                            'SYSTEM_READ_ONLY', session, true);
+                        return { graphId: result.graphId, status: result.status,
+                            checkpointDurable: result.checkpointDurable };
+                    }
+                    const result = await runLiveReadOnlyGraph({ scope: 'INGREDIENT', ingredientIds: chunk,
+                        triggerType: trigger, sourceId, businessActorId },
+                        'SYSTEM_READ_ONLY', session, undefined, false, true);
+                    return { graphId: result.graphId, status: result.status,
+                        checkpointDurable: result.checkpointDurable };
+                });
             } catch (error) {
                 if (error instanceof Error && error.message === 'REPLAYED_EVENT') {
                     scans.push({ scanSessionId: session, status: 'REPLAYED' as const });
                     continue;
                 }
-                throw error;
+                const reason = error instanceof Error &&
+                    ['INVALID_INVENTORY_SCOPE', 'FORBIDDEN', 'STALE_CONTEXT',
+                        'INVALID_GRAPH_CHECKPOINT'].includes(error.message)
+                    ? error.message : 'UNVERIFIED_GRAPH_EXECUTION';
+                await agentRepository.createLog({ action: 'AGENT_BUSINESS_EVENT_SCOPE_FAILED',
+                    input: JSON.stringify({ scanSessionId: session, triggerType: trigger,
+                        sourceId, businessActorId, scope: kind, ids: chunk }),
+                    output: JSON.stringify({ scanSessionId: session, status: 'FAILED', reason,
+                        approvalOrPurchaseAttempted: false }),
+                    reasoning: 'Verified event scope could not complete read-only Graph analysis.',
+                    result: 'FAILED', fallback_used: false,
+                    reference_type: 'AgentGraphReadOnly', reference_id: session });
+                scans.push({ scanSessionId: session, status: 'FAILED' as const });
+                continue;
             }
             scans.push({ scanSessionId: session, graphId: graph.graphId,
                 status: graph.status, checkpointDurable: graph.checkpointDurable });
+          }
         }
         return { status: scans.every(scan => scan.status === 'REPLAYED') ? 'REPLAYED' as const :
-            scans.length === Math.ceil(ids.length / chunkSize) &&
+            scans.length === Math.ceil(ingredientIds.length / chunkSize) +
+                Math.ceil(productIds.length / chunkSize) &&
             scans.every(scan => scan.status === 'SUCCEEDED' || scan.status === 'REPLAYED')
                 ? 'VERIFIED' as const : 'HELD' as const,
             trigger, sourceId, scans };
@@ -133,12 +177,12 @@ const executeScoped = async (trigger: string, sourceId: string, ingredientIds: s
 };
 
 export const runCommittedBusinessEvent = async (event: BusinessEvent) => {
-    const ingredients = await readEventScope(event);
+    const scope = await readEventScope(event);
     if (await agentRepository.getSettingValue('ai.enabled') === 'false') {
         return { status: 'DISABLED' as const, trigger: event.triggerType,
             sourceId: event.sourceId, scans: [] };
     }
-    return executeScoped(event.triggerType, event.sourceId, ingredients, event.actorId);
+    return executeScoped(event.triggerType, event.sourceId, scope, event.actorId);
 };
 
 export const runScheduledReadOnlyAnalysis = async () => {
@@ -153,5 +197,5 @@ export const runScheduledReadOnlyAnalysis = async () => {
     if (low.length > 100) return { status: 'SCOPE_LIMIT' as const, scans: [] };
     const slot = new Date();
     slot.setUTCSeconds(0, 0);
-    return executeScoped('SCHEDULED', slot.toISOString(), low);
+    return executeScoped('SCHEDULED', slot.toISOString(), { ingredientIds: low, productIds: [] });
 };

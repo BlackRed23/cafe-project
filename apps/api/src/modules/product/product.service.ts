@@ -1,9 +1,9 @@
-import { errorMessage } from '../../common/error-fields';
 import { Prisma } from '@cafe-project/database';
-import { deleteCloudinaryImage, extractCloudinaryPublicId } from '../../common/cloudinary';
+import { extractCloudinaryPublicId } from '../../common/cloudinary';
 import { HttpError } from '../../common/http-error';
-import { productRepository, type ProductRecord } from './product.repository';
-import { createProductSchema, updateProductSchema, type CreateProductInput, type UpdateProductInput } from './product.validator';
+import { productDeleteReasons, productRepository, type ProductRecord } from './product.repository';
+import { createProductSchema, updateProductFieldsSchema, updateProductSchema, type CreateProductInput, type UpdateProductInput } from './product.validator';
+import { cleanupProductImage, discardStagedProductImage, productImageId, stageProductImage } from './product-image.service';
 
 export type ProductDto = {
     id: string;
@@ -187,51 +187,31 @@ const generateUniqueSku = async (name: string, ignoreId?: string): Promise<strin
     }
 };
 
-const getDeleteBlockedMessage = async (productId: string): Promise<string | null> => {
-    const blockers = await productRepository.getDeleteBlockers(productId);
-    const hasOrderItems = blockers.orderItems > 0;
-    const hasInventoryTransactions = blockers.inventoryTransactions > 0;
-    const hasPurchaseRequestItems = blockers.purchaseRequestItems > 0;
-    const blockerCount = [hasOrderItems, hasInventoryTransactions, hasPurchaseRequestItems].filter(Boolean).length;
-
-    if (blockerCount > 1) {
-        return 'Không thể xóa sản phẩm vì đã phát sinh đơn hàng, lịch sử kho hoặc yêu cầu nhập hàng. Hãy ngừng kinh doanh sản phẩm.';
+export const getProductDeletionEligibility = async (id: string) => {
+    const product = await ensureProductExists(id, true);
+    const reasons = productDeleteReasons(await productRepository.getDeleteBlockers(id));
+    if (product.pendingDeleteUntil && product.pendingDeleteUntil > new Date()) {
+        reasons.push('Chưa hết thời hạn chờ xóa 7 ngày.');
     }
-
-    if (hasOrderItems) {
-        return 'Không thể xóa sản phẩm vì sản phẩm này đã có trong đơn hàng. Hãy ngừng kinh doanh sản phẩm.';
-    }
-
-    if (hasInventoryTransactions) {
-        return 'Không thể xóa sản phẩm vì sản phẩm này đã có lịch sử nhập/xuất kho.';
-    }
-
-    if (hasPurchaseRequestItems) {
-        return 'Không thể xóa sản phẩm vì sản phẩm này đã có trong yêu cầu nhập hàng.';
-    }
-
-    if (blockers.auditLogs > 0) return 'Không thể xóa sản phẩm có lịch sử cập nhật. Hãy ngừng kinh doanh sản phẩm.';
-
-    return null;
+    return { reasons };
 };
 
-const deleteProductImageForPurge = async (product: ProductRecord): Promise<void> => {
-    if (!product.imageUrl) {
-        return;
-    }
-
-    const publicId = extractCloudinaryPublicId(product.imageUrl);
-
-    if (!publicId) {
-        console.warn(`[product] Cannot extract Cloudinary public_id for product ${product.id}; image cleanup skipped.`);
-        return;
-    }
-
+const deleteProductRecord = async (id: string): Promise<ProductDto> => {
     try {
-        await deleteCloudinaryImage(publicId);
+        const deleted = await productRepository.delete(id);
+        await cleanupProductImage(productImageId(deleted));
+        return toProductDto(deleted);
     } catch (error) {
-        console.error(`[product] Failed to delete Cloudinary image for product ${product.id}. Reason: ${errorMessage(error)}`);
-        throw new HttpError(502, errorMessage(error) || 'Failed to delete product image from Cloudinary.');
+        if (error instanceof Prisma.PrismaClientKnownRequestError && ['P2003', 'P2034'].includes(error.code)) {
+            throw new HttpError(409, 'Sản phẩm đã thay đổi hoặc còn dữ liệu liên quan. Vui lòng kiểm tra lại.', 'PRODUCT_DELETE_CHANGED');
+        }
+        throw error;
+    }
+};
+
+const assertImageUrlAllowed = (imageUrl: string | null | undefined, existingUrl?: string | null): void => {
+    if (imageUrl && imageUrl !== existingUrl && extractCloudinaryPublicId(imageUrl)) {
+        throw new HttpError(400, 'Vui lòng chọn tệp ảnh để lưu lên Cloudinary.', 'PRODUCT_IMAGE_INVALID');
     }
 };
 
@@ -245,7 +225,7 @@ export const getProductById = async (id: string): Promise<ProductDto> => {
     return toProductDto(await ensureProductExists(id, true));
 };
 
-export const createProduct = async (input: CreateProductInput): Promise<ProductDto> => {
+export const createProduct = async (input: CreateProductInput, imageFile?: Express.Multer.File): Promise<ProductDto> => {
     const parsed = createProductSchema.safeParse(input);
     if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid product.');
     input = parsed.data;
@@ -254,6 +234,8 @@ export const createProduct = async (input: CreateProductInput): Promise<ProductD
 
     await ensureUniqueSku(sku);
 
+    if (!imageFile) assertImageUrlAllowed(input.imageUrl);
+    const staged = imageFile ? await stageProductImage(imageFile) : undefined;
     try {
         const product = await productRepository.create({
             name: input.name,
@@ -263,7 +245,8 @@ export const createProduct = async (input: CreateProductInput): Promise<ProductD
             costPrice: input.costPrice ?? 0,
             servingUnit: input.unit?.trim() || 'hộp',
             categoryId: input.categoryId,
-            imageUrl: normalizeOptionalString(input.imageUrl),
+            imageUrl: staged?.imageUrl ?? normalizeOptionalString(input.imageUrl),
+            ...(staged ? { imagePublicId: staged.imagePublicId } : {}),
             isActive: input.isActive ?? true,
             requiresRecipe: input.requiresRecipe ?? null,
             nutritionFacts: normalizeOptionalString(input.nutritionFacts ?? input.nutrition_facts),
@@ -276,6 +259,7 @@ export const createProduct = async (input: CreateProductInput): Promise<ProductD
 
         return toProductDto(product);
     } catch (error) {
+        if (staged) await discardStagedProductImage(staged.imagePublicId, error);
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
             throw new HttpError(409, 'Product SKU already exists.');
         }
@@ -284,8 +268,8 @@ export const createProduct = async (input: CreateProductInput): Promise<ProductD
     }
 };
 
-export const updateProduct = async (id: string, input: UpdateProductInput, actorId?: string): Promise<ProductDto> => {
-    const parsed = updateProductSchema.safeParse(input);
+export const updateProduct = async (id: string, input: UpdateProductInput, actorId?: string, imageFile?: Express.Multer.File): Promise<ProductDto> => {
+    const parsed = (imageFile ? updateProductFieldsSchema : updateProductSchema).safeParse(input);
     if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid product.');
     input = parsed.data;
     const product = await ensureProductExists(id, true);
@@ -301,6 +285,8 @@ export const updateProduct = async (id: string, input: UpdateProductInput, actor
     const sku = input.sku !== undefined ? normalizeSkuInput(input.sku) ?? (await generateUniqueSku(input.name ?? product.name, product.id)) : undefined;
     if (sku !== undefined) await ensureUniqueSku(sku, product.id);
 
+    if (!imageFile) assertImageUrlAllowed(input.imageUrl, product.imageUrl);
+    const staged = imageFile ? await stageProductImage(imageFile) : undefined;
     try {
         const updatedProduct = await productRepository.update(id, {
             ...(input.name !== undefined ? { name: input.name } : {}),
@@ -312,7 +298,8 @@ export const updateProduct = async (id: string, input: UpdateProductInput, actor
             ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
             ...(input.requiresRecipe !== undefined ? { requiresRecipe: input.requiresRecipe } : {}),
             ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
-            ...(input.imageUrl !== undefined ? { imageUrl: normalizeOptionalString(input.imageUrl) } : {}),
+            ...(staged ? staged : input.imageUrl !== undefined && normalizeOptionalString(input.imageUrl) !== product.imageUrl
+                ? { imageUrl: normalizeOptionalString(input.imageUrl), imagePublicId: null } : {}),
             ...(input.nutritionFacts !== undefined || input.nutrition_facts !== undefined ? { nutritionFacts: normalizeOptionalString(input.nutritionFacts ?? input.nutrition_facts) } : {}),
             ...(input.usageInstructions !== undefined || input.usage_instructions !== undefined ? { usageInstructions: normalizeOptionalString(input.usageInstructions ?? input.usage_instructions) } : {}),
             ...(input.storageInstructions !== undefined || input.storage_instructions !== undefined ? { storageInstructions: normalizeOptionalString(input.storageInstructions ?? input.storage_instructions) } : {}),
@@ -321,8 +308,11 @@ export const updateProduct = async (id: string, input: UpdateProductInput, actor
             ...(input.expiryInfo !== undefined || input.expiry_info !== undefined ? { expiryInfo: normalizeOptionalString(input.expiryInfo ?? input.expiry_info) } : {})
         }, expectedUpdatedAt, actorId);
 
+        const previousId = productImageId(product);
+        if (previousId !== productImageId(updatedProduct)) await cleanupProductImage(previousId);
         return toProductDto(updatedProduct);
     } catch (error) {
+        if (staged) await discardStagedProductImage(staged.imagePublicId, error);
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
             throw new HttpError(409, 'Product SKU already exists.');
         }
@@ -332,14 +322,7 @@ export const updateProduct = async (id: string, input: UpdateProductInput, actor
 };
 
 export const deleteProduct = async (id: string): Promise<ProductDto> => {
-    await ensureProductExists(id, true);
-    const blockedMessage = await getDeleteBlockedMessage(id);
-
-    if (blockedMessage) {
-        throw new HttpError(409, blockedMessage);
-    }
-
-    return toProductDto(await productRepository.delete(id));
+    return deleteProductRecord(id);
 };
 
 export const scheduleDelete = async (id: string, actorId?: string): Promise<ProductDto> => {
@@ -376,12 +359,5 @@ export const purge = async (id: string): Promise<ProductDto> => {
         throw new HttpError(400, 'Sản phẩm chỉ có thể xoá vĩnh viễn sau 7 ngày.');
     }
 
-    const blockedMessage = await getDeleteBlockedMessage(id);
-    if (blockedMessage) {
-        throw new HttpError(409, blockedMessage);
-    }
-
-    await deleteProductImageForPurge(product);
-
-    return toProductDto(await productRepository.delete(id));
+    return deleteProductRecord(id);
 };

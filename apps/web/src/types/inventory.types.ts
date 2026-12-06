@@ -20,6 +20,7 @@ export interface Inventory {
   batches?: InventoryBatch[];
   inventoryId?: string;
   sku?: string;
+  productSku?: string;
   id: string;
   productId: string;
   product_id?: string;
@@ -33,7 +34,6 @@ export interface Inventory {
     unit?: string;
     imageUrl?: string;
     sku?: string;
-    image_url?: string;
   };
   quantity: number;
   stock?: number;

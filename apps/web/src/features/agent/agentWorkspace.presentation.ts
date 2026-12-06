@@ -9,15 +9,15 @@ export const AGENT_PHASES = [
 export const EMPTY_EVIDENCE = 'Backend chưa công bố dữ liệu xác thực cho mục này.';
 
 const PURCHASING_CONDITIONS: Record<string, string> = {
-  EXISTING_PURCHASE_REQUEST: 'Nguyên liệu đang có yêu cầu nhập hàng. AI Agent sẽ đối chiếu nhu cầu hiện tại trước khi đề xuất điều chỉnh.',
+  EXISTING_PURCHASE_REQUEST: 'Agent phát hiện đã có yêu cầu nhập hàng; chưa nên lập yêu cầu mới.',
   EXISTING_PURCHASE_REQUEST_RECONCILED: 'Đã đối chiếu yêu cầu nhập hàng hiện có với nhu cầu hiện tại.',
-  PURCHASE_RECONCILIATION_ADMIN_REVIEW: 'Yêu cầu nhập hàng hiện có cần người quản lý kiểm tra bằng chứng giao dịch trước khi điều chỉnh.',
+  PURCHASE_RECONCILIATION_ADMIN_REVIEW: 'Người quản lý cần kiểm tra chứng từ của yêu cầu cũ và số lượng còn phải nhận trước khi quyết định đặt thêm.',
   PURCHASE_RECONCILIATION_EVIDENCE_MISMATCH: 'Dữ liệu yêu cầu nhập hàng và kết quả đối chiếu chưa khớp; xem Nhật ký AI Agent.',
   SUPPLIER_AVAILABILITY_UNKNOWN_REQUIRES_ADMIN_REVIEW: 'Đã xác định nhà cung cấp phù hợp nhưng chưa có xác nhận về khả năng cung ứng. Người quản lý cần kiểm tra trước khi đặt hàng.',
-  SUPPLIER_AVAILABILITY_UNVERIFIED: 'Chưa xác minh được khả năng cung ứng của nhà cung cấp; kiểm tra thông tin nhà cung cấp.',
+  SUPPLIER_AVAILABILITY_UNVERIFIED: 'Người quản lý cần hỏi nhà cung cấp có thể giao đủ số lượng cần mua và giao vào ngày nào. Hệ thống chưa có xác nhận này.',
   SUPPLIER_UNAVAILABLE_REPLAN_REQUIRED: 'Nhà cung cấp hiện không đáp ứng; cần kiểm tra nhà cung cấp thay thế.',
   SUPPLIER_EXPIRY_POLICY_UNKNOWN_REQUIRES_ADMIN_REVIEW: 'Chưa đủ thông tin để đánh giá hạn sử dụng khi nhập hàng; người quản lý cần kiểm tra trước khi đặt hàng.',
-  SUPPLIER_EXPIRY_POLICY_UNVERIFIED: 'Chưa đủ thông tin để đánh giá hạn sử dụng của nguyên liệu khi nhập hàng.',
+  SUPPLIER_EXPIRY_POLICY_UNVERIFIED: 'Người quản lý cần xác nhận hạn sử dụng tối thiểu của nguyên liệu lúc nhận, để tránh mua nhiều hơn lượng có thể dùng trước khi hết hạn.',
   REORDER_TARGET_POLICY_MISMATCH: 'Mục tiêu tồn kho từ chính sách mua hàng không khớp với kết quả phân tích; cần chạy lại sau khi kiểm tra cấu hình.',
   INBOUND_NOT_PHYSICAL: 'Đã có hàng đang nhập; cần đối chiếu cam kết còn hiệu lực trước khi đề xuất thêm.',
   PENDING_STOCKTAKE_HUMAN_REVIEW: 'Phiên kiểm kê chưa được duyệt; cần hoàn tất kiểm kê trước khi đề xuất nhập hàng.'
@@ -161,6 +161,8 @@ const AUDIT_REASON_TEXT: Record<string, string> = {
   PENDING_INBOUND_SUPPLY: 'Đã có nguồn hàng đang chờ nhập; cần đối chiếu trước khi đề xuất bổ sung.',
   PRODUCT_PENDING_DELETE: 'Sản phẩm đang chờ xóa nên không được tiếp tục xử lý theo luồng này.',
   ACTIVE_PR_EXISTS: 'Đã có yêu cầu nhập hàng đang xử lý nên không tạo thêm yêu cầu trùng.',
+  EXISTING_PURCHASE_REQUEST: 'Đã có yêu cầu nhập hàng đang xử lý. Cần đối chiếu số lượng còn phải nhận trước khi đề xuất nhập thêm.',
+  PURCHASE_RECONCILIATION_ADMIN_REVIEW: 'Cần người quản lý kiểm tra chứng từ và số lượng chưa nhận của yêu cầu nhập hàng hiện có.',
   SKIPPED_DUPLICATE: 'Bước tạo yêu cầu mới được bỏ qua để tránh trùng yêu cầu đang có.',
   EXISTING_PR_SUPPLIER_INACTIVE: 'Đã có yêu cầu nhập hàng nhưng nhà cung cấp gắn với yêu cầu không còn hoạt động.',
   ACTIVE_PR_SUPPLIER_INACTIVE: 'Yêu cầu nhập hàng đang mở có nhà cung cấp không còn hoạt động.',

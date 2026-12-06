@@ -37,8 +37,9 @@ function fixture(overrides = {}, create = createReadToolAdapter) {
 }
 const rejects = (promise, code) => assert.rejects(promise, e => e.code === code && e.message === code);
 
-test('P1 catalog: ten strict input/output contracts; five bound facade tools; writes absent', () => {
-    assert.equal(Object.keys(TOOL_CONTRACTS).length, 10);
+test('P1 catalog: thirteen strict input/output contracts; five bound facade tools; writes absent', () => {
+    assert.equal(Object.keys(TOOL_CONTRACTS).length, 13);
+    assert.equal(TOOL_CONTRACTS.getProductInventoryEvidence.status, 'IMPLEMENTED');
     assert.equal(Object.keys(fixture().tools).length, 5);
     for (const c of Object.values(TOOL_CONTRACTS)) {
         assert.ok(c.input && c.output && c.permission && c.service && c.purpose);

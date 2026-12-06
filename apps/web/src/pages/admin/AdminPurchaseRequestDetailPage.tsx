@@ -1,10 +1,14 @@
 import { schedulePageLoad } from "../../utils/schedulePageLoad";
 type SuggestedSupplier = { supplierId: string; supplierName?: string; isPreferred?: boolean; leadTimeDays?: number; moq?: number; purchasePrice?: number };
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { AlertTriangle, ArrowLeft, Ban, CheckCircle, Mail, Sparkles, PackageCheck, Send, X } from "lucide-react";
 import { purchaseRequestsApi } from "../../api/purchaseRequests.api";
+import { purchasingApi } from "../../api/purchasing.api";
+import { agentWorkspaceApi } from "../../api/agentWorkspace.api";
+import type { WorkflowRunEvidence } from "../../features/agent/agentWorkspace.types";
+import { WorkflowEvidenceDetail } from "./AdminAgentWorkspacePage";
 import { suppliersApi } from "../../api/suppliers.api";
 import type { PurchaseRequest, PurchaseRequestEmailPreview } from "../../types/purchaseRequest.types";
 import { formatDate } from "../../utils/formatDate";
@@ -109,9 +113,20 @@ export const AdminPurchaseRequestDetailPage: React.FC = () => <LegacyAdminPurcha
 
 const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const { isStaff } = useAuth();
+  const { isStaff, isAdmin } = useAuth();
   const globalToast = useToast();
   const [pr, setPr] = useState<PurchaseRequest | null>(null);
+  const [showAiEvidence, setShowAiEvidence] = useState(false);
+  const [aiEvidence, setAiEvidence] = useState<{ prId: string; run: WorkflowRunEvidence | null; error: boolean } | null>(null);
+  useEffect(() => {
+    if (!showAiEvidence || !isAdmin || !id) return;
+    let active = true;
+    agentWorkspaceApi.workflowRuns().then(data => {
+      if (active) setAiEvidence({ prId: id, run: data.runs.find(run =>
+        run.reconciliation?.purchaseRequestIds.includes(id)) ?? null, error: false });
+    }).catch(() => { if (active) setAiEvidence({ prId: id, run: null, error: true }); });
+    return () => { active = false; };
+  }, [showAiEvidence, isAdmin, id]);
   const [emailPreview, setEmailPreview] = useState<PurchaseRequestEmailPreview | null>(null);
   const [manualEmailDraft, setManualEmailDraft] = useState<PurchaseRequestEmailPreview | null>(null);
   const [storeName, setStoreName] = useState("Cafe Admin");
@@ -135,6 +150,15 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
   const [editEmailBody, setEditEmailBody] = useState("");
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [suggestedSuppliers, setSuggestedSuppliers] = useState<SuggestedSupplier[]>([]);
+  const [supplierCheck, setSupplierCheck] = useState<"unchecked" | "checking" | "valid" | "invalid">("unchecked");
+  const [supplierConfirm, setSupplierConfirm] = useState(false);
+  const [poConfirmOpen, setPoConfirmOpen] = useState(false);
+  const [poBusy, setPoBusy] = useState(false);
+  const [poUnknown, setPoUnknown] = useState(false);
+  const [poError, setPoError] = useState("");
+  const [createdPo, setCreatedPo] = useState<{ id: string; code: string } | null>(null);
+  const poIntent = useRef<Parameters<typeof purchasingApi.createOrder>[0] | null>(null);
+  const poWriteLock = useRef(false);
 
   const fetchEmailPreview = useCallback(
     async (request: PurchaseRequest) => {
@@ -230,7 +254,9 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
     try {
       const updated = await purchaseRequestsApi.approvePurchaseRequest(id);
       setPr(updated);
-      globalToast.success("Đã duyệt yêu cầu nhập hàng. Bạn có thể gửi email cho nhà cung cấp.");
+      setSupplierCheck("unchecked");
+      setSupplierConfirm(false);
+      globalToast.success("Đã duyệt yêu cầu. Tiếp theo: xác nhận nhà cung cấp rồi tạo đơn mua ngay tại trang này.");
       await fetchEmailPreview(updated);
     } catch (err) {
       globalToast.error(getErrorMessage(err) || "Không thể duyệt yêu cầu, vui lòng thử lại.");
@@ -240,6 +266,81 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
     }
   };
 
+  // Current Backend requires an eligible supplier before PR approval. This
+  // confirms that supplier; it does not silently reassign one after approval.
+  const checkApprovedSupplier = async () => {
+    if (!isAdmin || !pr || pr.status !== "APPROVED") return;
+    setSupplierCheck("checking");
+    setSupplierConfirm(false);
+    setPoError("");
+    const supplierId = pr.supplierId ?? pr.supplier?.id;
+    const items = pr.items ?? [];
+    const ingredientIds = [...new Set(items.map(item => item.ingredientId).filter((key): key is string => !!key))];
+    if (!supplierId || pr.supplier?.status === "INACTIVE" || !items.length ||
+        items.some(item => !item.ingredientId)) {
+      setSupplierCheck("invalid");
+      setPoError("Yêu cầu chưa có nhà cung cấp hợp lệ hoặc có mặt hàng không thuộc kho nguyên liệu. Không thể tạo đơn mua bằng quy trình này.");
+      return;
+    }
+    try {
+      const reports = await Promise.all(ingredientIds.map(ingredientId => purchasingApi.eligibleSuppliers(ingredientId)));
+      const eligible = reports.every(result => result.createPOAllowed &&
+        result.eligible.some(entry => entry.supplierId === supplierId));
+      setSupplierCheck(eligible ? "valid" : "invalid");
+      if (!eligible) setPoError("Nhà cung cấp không còn hợp lệ hoặc thiếu quy cách nhập cho nguyên liệu. Hãy xử lý trước khi tạo đơn mua.");
+    } catch {
+      setSupplierCheck("invalid");
+      setPoError("Không thể kiểm tra nhà cung cấp. Chưa tạo đơn mua; vui lòng thử lại khi kết nối ổn định.");
+    }
+  };
+
+  const createPurchaseOrder = async () => {
+    if (!id || !pr || !isAdmin || pr.status !== "APPROVED" ||
+        supplierCheck !== "valid" || !supplierConfirm || createdPo || poWriteLock.current) return;
+    if (poUnknown && !window.confirm(
+      "Kết quả trước chưa xác định. Chỉ kiểm tra lại bằng đúng mã yêu cầu cũ, không tạo mã mới. Tiếp tục?"
+    )) return;
+    poWriteLock.current = true;
+    setPoBusy(true);
+    setPoError("");
+    const body = poIntent.current ?? {
+      requestId: crypto.randomUUID(), purchaseRequestId: id, currency: "VND" as const
+    };
+    poIntent.current = body;
+    try {
+      const current = await purchaseRequestsApi.getPurchaseRequestById(id);
+      if (current.status !== "APPROVED" ||
+          (current.supplierId ?? current.supplier?.id) !== (pr.supplierId ?? pr.supplier?.id)) {
+        setPr(current);
+        setSupplierCheck("unchecked");
+        setSupplierConfirm(false);
+        setPoUnknown(false);
+        poIntent.current = null;
+        setPoError("Yêu cầu hoặc nhà cung cấp đã thay đổi. Kiểm tra lại trước khi lập đơn mua.");
+        return;
+      }
+      const response = await purchasingApi.createOrder(body);
+      setCreatedPo({ id: response.order.id, code: response.order.code });
+      setPoUnknown(false);
+      poIntent.current = null;
+      setPoConfirmOpen(false);
+      globalToast.success("Đã tạo đơn mua. Mở đơn để tiếp tục quản lý giao hàng và nhập kho.");
+    } catch (error) {
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      const ambiguous = !status || status === 408 || status >= 500;
+      setPoUnknown(ambiguous);
+      if (!ambiguous) poIntent.current = null;
+      setPoError(ambiguous
+        ? "Chưa xác minh được kết quả tạo đơn mua. Không tạo mã mới; hãy đối soát chứng từ, hoặc xác minh lại với cùng mã yêu cầu."
+        : status === 409
+          ? "Yêu cầu không đủ điều kiện hoặc đã có đơn mua đang xử lý. Không tạo trùng; hãy đối chiếu tại Đơn mua & nhập hàng."
+          : "Không thể tạo đơn mua. Kiểm tra trạng thái yêu cầu và nhà cung cấp rồi thử lại.");
+      setPoConfirmOpen(false);
+    } finally {
+      setPoBusy(false);
+      poWriteLock.current = false;
+    }
+  };
   const openReceiveModal = () => {
     const initQty: Record<string, number> = {};
     const initBatches: Record<string, { id: string; batchCode: string; expirationDate: string; quantity: number }[]> = {};
@@ -570,6 +671,101 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         )}
       </div>
 
+      {isAdmin && (isPending || isApproved || createdPo) && (
+        <section aria-label="Quy trình duyệt và đặt mua" className="space-y-4 border-y border-[var(--admin-line)] py-5">
+          <div>
+            <h3 className="text-lg font-semibold text-[var(--admin-ink)]">Từ yêu cầu đến đơn mua</h3>
+            <p className="mt-1 text-sm text-[var(--admin-muted)]">
+              Thực hiện ba bước ngay tại đây. Duyệt yêu cầu không tự đặt hàng, không gửi email và không tăng tồn kho.
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {([
+              { step: "01", title: "ADMIN duyệt yêu cầu", done: !isPending, active: isPending },
+              { step: "02", title: "Xác nhận nhà cung cấp", done: supplierCheck === "valid" && supplierConfirm, active: isApproved && !createdPo },
+              { step: "03", title: "Tạo đơn mua", done: !!createdPo, active: isApproved && !createdPo },
+            ] as const).map(step => (
+              <div key={step.step} className="flex items-start gap-3 border-t border-[var(--admin-line)] pt-3">
+                <span className="text-sm font-semibold text-[var(--admin-accent)]">{step.step}</span>
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold text-[var(--admin-ink)]">{step.title}</div>
+                  <div className="text-xs text-[var(--admin-muted)]">
+                    {step.done ? "Đã hoàn thành" : step.active ? "Đang thực hiện" : "Chưa đến bước"}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+          {isPending && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-[var(--admin-muted)]">
+                Kiểm tra số lượng, đơn giá và nhà cung cấp trước khi duyệt yêu cầu.
+              </p>
+              <button type="button"
+                disabled={isPendingDelete || pr.supplier?.status === "INACTIVE" || !pr.supplier || isApproving}
+                onClick={() => setShowConfirmApprove(true)}
+                className="rounded-md bg-[var(--admin-primary)] px-4 py-2.5 text-sm font-semibold text-[var(--admin-on-primary)] disabled:cursor-not-allowed disabled:opacity-50">
+                Bước 1 · Duyệt yêu cầu
+              </button>
+            </div>
+          )}
+          {isApproved && !createdPo && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-[var(--admin-muted)]">Nhà cung cấp đã chọn cho yêu cầu</p>
+                  <p className="mt-1 text-base font-semibold text-[var(--admin-ink)]">{pr.supplier?.name || "Chưa có nhà cung cấp"}</p>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--admin-muted)]">
+                    Theo quy tắc hiện tại, nhà cung cấp được chọn trước khi duyệt PR. Bước này kiểm tra và xác nhận lại; không tự đổi nhà cung cấp sau phê duyệt.
+                  </p>
+                </div>
+                <button type="button" onClick={() => { void checkApprovedSupplier(); }}
+                  disabled={supplierCheck === "checking" || poBusy || poUnknown}
+                  className="rounded-md border border-[var(--admin-line)] px-4 py-2 text-sm font-semibold text-[var(--admin-ink)] transition-colors hover:bg-[var(--admin-soft)] disabled:opacity-50">
+                  {supplierCheck === "checking" ? "Đang kiểm tra..." : supplierCheck === "valid" ? "Kiểm tra lại" : "Bước 2 · Kiểm tra nhà cung cấp"}
+                </button>
+              </div>
+              {supplierCheck === "valid" && (
+                <label className="flex cursor-pointer items-start gap-3 text-sm text-[var(--admin-ink)]">
+                  <input type="checkbox" checked={supplierConfirm} onChange={event => setSupplierConfirm(event.target.checked)}
+                    disabled={poBusy || poUnknown} className="mt-1 accent-[var(--admin-primary)]" />
+                  Tôi xác nhận chọn nhà cung cấp trên cho đơn mua này; đã đối chiếu nguyên liệu và quy cách nhập.
+                </label>
+              )}
+              {poError && <p role="alert" className="border-l-2 border-red-500 px-3 py-2 text-sm text-[var(--admin-ink)]">{poError}</p>}
+              {poUnknown ? (
+                <div className="space-y-2">
+                  <p className="text-sm text-[var(--admin-muted)]">
+                    Kiểm tra các đơn mua đã có trước khi xác minh lại. Lần xác minh sẽ giữ nguyên mã và nội dung yêu cầu cũ.
+                  </p>
+                  <button type="button" disabled={poBusy} onClick={() => { void createPurchaseOrder(); }}
+                    className="rounded-md border border-[var(--admin-line)] px-4 py-2.5 text-sm font-semibold text-[var(--admin-ink)] hover:bg-[var(--admin-soft)] disabled:opacity-50">
+                    Xác minh lại bằng mã yêu cầu cũ
+                  </button>
+                </div>
+              ) : (
+                <button type="button"
+                  disabled={supplierCheck !== "valid" || !supplierConfirm || poBusy || isPendingDelete}
+                  onClick={() => setPoConfirmOpen(true)}
+                  className="rounded-md bg-[var(--admin-primary)] px-4 py-2.5 text-sm font-semibold text-[var(--admin-on-primary)] disabled:cursor-not-allowed disabled:opacity-50">
+                  Bước 3 · Xem lại và tạo đơn mua
+                </button>
+              )}
+            </div>
+          )}
+          {createdPo && (
+            <div role="status" className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--admin-line)] pt-3">
+              <p className="text-sm font-semibold text-[var(--admin-ink)]">
+                Đã tạo đơn mua {createdPo.code}. Chưa nhận hàng vào kho.
+              </p>
+              <Link to={"/admin/purchasing?po=" + encodeURIComponent(createdPo.id)}
+                className="rounded-md bg-[var(--admin-primary)] px-4 py-2.5 text-sm font-semibold text-[var(--admin-on-primary)]">
+                Xem đơn mua và tiếp tục nhận hàng
+              </Link>
+            </div>
+          )}
+        </section>
+      )}
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1.5fr_1fr]">
         <div className="flex flex-col gap-6 rounded-3xl border border-slate-100 bg-white p-6 shadow-sm sm:p-8">
           <div className="grid grid-cols-2 gap-4 text-center sm:grid-cols-3">
@@ -691,6 +887,18 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
             <Sparkles size={14} className="text-[var(--admin-accent)]" /> Giải thích lý do từ AI Agent
           </h4>
           <p className="whitespace-pre-line break-words [overflow-wrap:anywhere] text-sm leading-relaxed text-[var(--admin-ink)]">{aiReasonText}</p>
+          {isAdmin && pr.items?.some(item => !!item.ingredientId) && <div className="space-y-2">
+            <p className="text-xs">Nội dung trên là giải thích tại thời điểm lập yêu cầu. Kiểm tra phân tích mới nhất có liên kết với yêu cầu này trước khi điều chỉnh.</p>
+            <Button variant="outline" onClick={() => { setAiEvidence(null); setShowAiEvidence(true); }}>
+              <Sparkles size={14} className="mr-1.5" /> Xem đề xuất AI Agent
+            </Button>
+          </div>}
+          <Modal isOpen={showAiEvidence && isAdmin} onClose={() => setShowAiEvidence(false)} title="Đề xuất và bằng chứng đối chiếu của AI Agent" size="lg">
+            {aiEvidence?.prId !== id ? <p>Đang tải bằng chứng đã lưu…</p> :
+              aiEvidence?.run ? <div className="agent-workspace"><WorkflowEvidenceDetail run={aiEvidence.run} /></div> :
+              <div className="space-y-3"><p>{aiEvidence?.error ? "Không tải được bằng chứng hoặc không có quyền truy cập." : "Chưa có phiên phân tích trong 30 bản ghi gần nhất liên kết với yêu cầu nhập hàng này."}</p>
+                <Link to="/admin/agent"><Button variant="outline">Mở Trung tâm AI Agent để phân tích</Button></Link></div>}
+          </Modal>
         </div>
 
 
@@ -854,21 +1062,6 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
             <Button onClick={() => setShowRejectModal(true)} variant="outline" className="w-full justify-center border-rose-200 text-rose-600 hover:bg-rose-50">
               <Ban size={14} className="mr-1.5" /> {isPending ? "Từ chối yêu cầu" : "Huỷ yêu cầu"}
             </Button>
-            {isPending && (
-              isPendingDelete ? (
-                <Button disabled className="w-full justify-center border-none bg-slate-300 text-slate-500 cursor-not-allowed" title="Không thể duyệt yêu cầu vì sản phẩm đang chờ xoá.">
-                  <CheckCircle size={14} className="mr-1.5" /> Duyệt yêu cầu (Chờ xoá)
-                </Button>
-              ) : pr.supplier?.status === 'INACTIVE' ? (
-                <Button disabled className="w-full justify-center border-none bg-slate-300 text-slate-500 cursor-not-allowed" title="Nhà cung cấp của yêu cầu này đang bị tắt. Vui lòng mở lại nhà cung cấp hoặc đổi sang nhà cung cấp khác trước khi duyệt.">
-                  <CheckCircle size={14} className="mr-1.5" /> Duyệt yêu cầu (Đã tắt)
-                </Button>
-              ) : (
-                <Button onClick={() => setShowConfirmApprove(true)} className="w-full justify-center border-none bg-amber-800 text-white hover:bg-amber-900">
-                  <CheckCircle size={14} className="mr-1.5" /> Duyệt yêu cầu
-                </Button>
-              )
-            )}
           </div>
         )}
         </div>
@@ -1075,12 +1268,40 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         </Modal>
       )}
 
+      {poConfirmOpen && (
+        <Modal isOpen={true} onClose={() => { if (!poBusy) setPoConfirmOpen(false); }}
+          title="Xác nhận tạo đơn mua" size="md">
+          <div className="space-y-4 text-sm text-[var(--admin-ink)]">
+            <p>Vui lòng kiểm tra thông tin trước khi tạo đơn mua từ yêu cầu đã được ADMIN phê duyệt.</p>
+            <div className="space-y-2 border-y border-[var(--admin-line)] py-3">
+              <p><strong>Yêu cầu:</strong> {pr.id.slice(-8).toUpperCase()}</p>
+              <p><strong>Nhà cung cấp:</strong> {pr.supplier?.name || "Chưa xác định"}</p>
+              <p><strong>Đơn vị tiền:</strong> VND</p>
+              <p><strong>Nguyên liệu:</strong> {pr.items?.map(item => item.productName + " (" + item.quantity + ")").join(", ") || "Không có"}</p>
+            </div>
+            <p className="text-xs leading-relaxed text-[var(--admin-muted)]">
+              Thao tác này chỉ tạo chứng từ đơn mua. Chưa gửi đơn cho nhà cung cấp và chưa nhập hàng vào kho.
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" disabled={poBusy} onClick={() => setPoConfirmOpen(false)}
+                className="rounded-md border border-[var(--admin-line)] px-4 py-2.5 font-semibold hover:bg-[var(--admin-soft)] disabled:opacity-50">
+                Quay lại
+              </button>
+              <button type="button" disabled={poBusy || supplierCheck !== "valid" || !supplierConfirm}
+                onClick={() => { void createPurchaseOrder(); }}
+                className="rounded-md bg-[var(--admin-primary)] px-4 py-2.5 font-semibold text-[var(--admin-on-primary)] disabled:opacity-50">
+                {poBusy ? "Đang tạo..." : "Xác nhận tạo đơn mua"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
       <ConfirmDialog
         isOpen={showConfirmApprove}
         onClose={() => setShowConfirmApprove(false)}
         onConfirm={handleApprove}
         title="Duyệt yêu cầu nhập hàng"
-        message="Sau khi duyệt, hệ thống sẽ hiển thị email đặt hàng để admin xem lại trước khi gửi."
+        message="Duyệt nhu cầu mua hàng. Sau khi duyệt, xác nhận nhà cung cấp rồi tạo đơn mua ngay tại trang này. Bước duyệt chưa gửi đơn hoặc tăng tồn kho."
         confirmText="Duyệt yêu cầu"
         cancelText="Hủy"
         type="info"

@@ -22,7 +22,7 @@ import type {
 import { duplicateReceiptItemIndex } from './purchase.receipt-validation';
 import { HttpError } from '../../common/http-error';
 import { createHash } from 'node:crypto';
-import { verifyAndLockAutomaticNeed, type VerifiedPurchaseNeed } from './purchase-need.guard';
+import { verifyAndLockAutomaticNeed, lockProductPurchaseSource, ensureNoProductPurchaseInProgress, type VerifiedPurchaseNeed } from './purchase-need.guard';
 
 export const purchaseInclude = {
     supplier: { include: { products: true, ingredients: true } },
@@ -117,6 +117,9 @@ export const purchaseRepository = {
             const inventoryIds = input.items.map((i) => i.inventoryId).filter((id): id is string => Boolean(id));
             const ingredientIds = input.items.map((i) => i.ingredientId).filter((id): id is string => Boolean(id));
 
+            for (const inventoryId of [...new Set(inventoryIds)].sort())
+                await lockProductPurchaseSource(tx, inventoryId);
+
             const inventories = inventoryIds.length > 0
                 ? await tx.inventory.findMany({
                       where: { id: { in: inventoryIds }, product: { isActive: true } },
@@ -140,14 +143,11 @@ export const purchaseRepository = {
             const supplierIngredientByIngId = new Map(supplierIngredients.map((si) => [si.ingredientId, si]));
 
             if (inventoryIds.length > 0) {
-                const activeItem = await tx.purchaseRequestItem.findFirst({
-                    where: {
-                        inventoryId: { in: inventoryIds },
-                        request: { status: { in: [...ACTIVE_PURCHASE_REQUEST_STATUSES] } }
-                    },
-                    select: { id: true }
-                });
-                if (activeItem) throw new Error(ACTIVE_PURCHASE_REQUEST_MESSAGE);
+                for (const inventory of inventories) {
+                    if (inventory.product.requiresRecipe || inventory.product.deletedAt || inventory.product.pendingDeleteUntil)
+                        throw new HttpError(409, 'Chỉ sản phẩm đóng gói đang kinh doanh mới được tạo yêu cầu nhập kho sản phẩm.');
+                    await ensureNoProductPurchaseInProgress(tx, inventory.id, inventory.productId);
+                }
             }
 
             if (ingredientIds.length > 0) {

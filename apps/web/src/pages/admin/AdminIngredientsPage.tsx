@@ -2,6 +2,9 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { ingredientsApi } from "../../api/ingredients.api";
 import { agentLogsApi } from "../../api/agentLogs.api";
+import { agentWorkspaceApi } from "../../api/agentWorkspace.api";
+import type { WorkflowRunEvidence } from "../../features/agent/agentWorkspace.types";
+import { WorkflowEvidenceDetail } from "./AdminAgentWorkspacePage";
 import type { AgentLog } from "../../types/agentLog.types";
 import type {
   Ingredient,
@@ -102,9 +105,31 @@ export const AdminIngredientsPage: React.FC = () => {
   const scanLock = useRef(false);
   const [isScanningAgent, setIsScanningAgent] = useState(false);
   const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [historyTarget, setHistoryTarget] = useState<{ id: string; name: string } | null>(null);
+  const [historyResult, setHistoryResult] = useState<{ ingredientId: string; runs: WorkflowRunEvidence[]; error: boolean } | null>(null);
+  const [historyAuditId, setHistoryAuditId] = useState("");
+  useEffect(() => {
+    if (!historyTarget || !isAdmin) return;
+    let active = true;
+    const ingredientId = historyTarget.id;
+    agentWorkspaceApi.workflowRuns(ingredientId).then(data => {
+      if (!active) return;
+      const runs = data.runs.filter(run => run.ingredients.some(item => item.id === ingredientId));
+      setHistoryResult({ ingredientId, runs, error: false });
+      setHistoryAuditId(runs[0]?.auditId ?? "");
+    }).catch(() => {
+      if (active) setHistoryResult({ ingredientId, runs: [], error: true });
+    });
+    return () => { active = false; };
+  }, [historyTarget, isAdmin]);
+  const historyRun = historyResult?.ingredientId === historyTarget?.id
+    ? historyResult?.runs.find(run => run.auditId === historyAuditId) : undefined;
   const [scanResults, setScanResults] = useState<AgentLog[]>([]);
   const [scanEvidence, setScanEvidence] = useState<{
     ingredientName: string;
+    baseUnit?: string;
+    forecast?: WorkflowRunEvidence['perception'][number];
+    stockoutBeforeLeadTime?: boolean;
     sessionId?: string;
     status?: string;
     graphId?: string;
@@ -176,6 +201,7 @@ export const AdminIngredientsPage: React.FC = () => {
         const reason = graphLog?.reason;
         setScanEvidence({
           ingredientName: ingredient.name,
+          baseUnit: ingredient.baseUnit,
           sessionId: res.scanSessionId,
           status: res.sessionStatus,
           graphId: res.graph?.id,
@@ -191,6 +217,16 @@ export const AdminIngredientsPage: React.FC = () => {
         });
         setScanResults(graphLog ? [graphLog] : []);
         setScanModalOpen(true);
+        if (res.scanSessionId && res.graph?.id) {
+          const graphId = res.graph.id;
+          try {
+            const evidence = await agentWorkspaceApi.workflowRuns(ingredient.id);
+            const run = evidence.runs.find(item => item.graphId === graphId && item.scanSessionId === res.scanSessionId);
+            const forecast = run?.perception.find(item => item.ingredientId === ingredient.id);
+            if (forecast) setScanEvidence(current => current?.sessionId === res.scanSessionId && current
+              ? { ...current, forecast, stockoutBeforeLeadTime: run?.stockoutBeforeLeadTime } : current);
+          } catch { /* Keep the scan result; do not invent historical forecast data. */ }
+        }
         if (res.sessionStatus === "GRAPH_READONLY_VERIFIED") {
           toast.success("Đã xác minh phiên phân tích chỉ đọc. Xem nhật ký AI Agent.");
         } else if (res.sessionStatus === "AWAITING_APPROVAL") {
@@ -551,6 +587,15 @@ export const AdminIngredientsPage: React.FC = () => {
                           </button>
                         )}
                         {isAdmin && (
+                          <button type="button"
+                            onClick={() => { setHistoryResult(null); setHistoryAuditId(""); setHistoryTarget({ id: ing.id, name: ing.name }); }}
+                            aria-label={`Xem kết quả quét AI đã lưu của ${ing.name}`}
+                            title="Xem lại kết quả phân tích đã lưu"
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--admin-line)] px-2.5 py-1.5 text-xs font-semibold text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]">
+                            <Eye size={14} /> Kết quả AI
+                          </button>
+                        )}
+                        {isAdmin && (
                           <button
                             onClick={() => openEditModal(ing)}
                             aria-label={`Sửa nguyên liệu ${ing.name}`}
@@ -596,7 +641,7 @@ export const AdminIngredientsPage: React.FC = () => {
         </div>
         {isAdmin && (
           <div className="ingredients-actions flex flex-wrap items-center gap-2">
-            <span className="text-sm text-slate-500">Chọn Quét AI tại dòng nguyên liệu cần phân tích.</span>
+            <span className="text-sm text-slate-500">Quét AI để phân tích mới; Kết quả AI để xem lại phiên đã lưu.</span>
             <Button
               onClick={openCreateModal}
               className="ingredients-create-action flex items-center gap-1.5"
@@ -1044,6 +1089,22 @@ export const AdminIngredientsPage: React.FC = () => {
         )}
       </Modal>
 
+      <Modal isOpen={!!historyTarget && isAdmin} onClose={() => setHistoryTarget(null)}
+        title={`Kết quả AI đã lưu — ${historyTarget?.name ?? ""}`} size="lg">
+        <div className="space-y-3 text-sm">
+          <p>Chọn phiên phân tích để xem lại kết quả tại thời điểm quét. Thao tác này không chạy AI lần nữa và không thay đổi tồn kho.</p>
+          {historyResult?.ingredientId !== historyTarget?.id ? <p role="status">Đang tải kết quả đã lưu…</p> :
+            historyResult?.error ? <p role="alert">Không tải được kết quả. Kiểm tra kết nối hoặc quyền truy cập rồi mở lại.</p> :
+            historyResult?.runs.length ? <>
+              <label className="block font-semibold" htmlFor="ingredient-ai-history">Phiên phân tích (tối đa 30 phiên gần nhất của tài khoản này)</label>
+              <select id="ingredient-ai-history" value={historyAuditId} onChange={event => setHistoryAuditId(event.target.value)}
+                className="w-full rounded-md border border-[var(--admin-line)] bg-[var(--admin-panel)] p-2 text-[var(--admin-ink)]">
+                {historyResult.runs.map(run => <option key={run.auditId} value={run.auditId}>{formatDate(run.recordedAt)} · {runStatusLabel(run.status)}</option>)}
+              </select>
+              {historyRun && <div className="agent-workspace"><WorkflowEvidenceDetail run={historyRun} /></div>}
+            </> : <p>Chưa tìm thấy phiên phân tích đã lưu có thể đối chiếu cho nguyên liệu này.</p>}
+        </div>
+      </Modal>
       {/* AI Agent Scan Result Modal */}
       <Modal
         isOpen={scanModalOpen}
@@ -1055,15 +1116,29 @@ export const AdminIngredientsPage: React.FC = () => {
           {scanEvidence ? (
             <div className="space-y-2 rounded-xl border border-slate-200 p-4">
               <p className="font-bold">{scanEvidence.ingredientName}</p>
-              <p>Trạng thái: {runStatusLabel(scanEvidence.status ?? null)}</p>
-              {scanEvidence.stock && <p>Tồn khả dụng {scanEvidence.stock.stockBase}, mục tiêu {scanEvidence.stock.targetBase}, cần bổ sung {scanEvidence.stock.shortageBase}.</p>}
-              {scanEvidence.conditions?.map(code => <p key={code}>Điều kiện: {purchasingConditionText(code)}</p>)}
+              <p className="font-semibold">{scanEvidence.status === "GRAPH_READONLY_HELD" || scanEvidence.status === "HELD_POLICY" ? "Agent đã dừng trước khi ra quyết định mua; xem kết quả bên dưới." : runStatusLabel(scanEvidence.status ?? null)}</p>
+              {scanEvidence.stock && <div className="space-y-1">
+                <p>Tồn có thể sử dụng: <b>{scanEvidence.stock.stockBase} {scanEvidence.baseUnit}</b></p>
+                <p>Mức tồn kho cần duy trì: <b>{scanEvidence.stock.targetBase} {scanEvidence.baseUnit}</b></p>
+                <p>Thiếu hụt trước khi đối chiếu hàng đang đặt: <b>{scanEvidence.stock.shortageBase} {scanEvidence.baseUnit}</b></p>
+                <p>Thời gian còn đủ dùng ước tính: <b>{scanEvidence.forecast?.projectedDaysRemaining == null ? "Chưa có dữ liệu đã lưu" : new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 }).format(scanEvidence.forecast.projectedDaysRemaining) + " ngày"}</b></p>
+                {scanEvidence.forecast?.forecastConfidence === "LOW" && <p className="font-medium">Lịch sử tiêu hao còn ít, dự báo có độ tin cậy thấp; chưa thể xác nhận đủ hàng cho một số ngày cụ thể.</p>}
+                {scanEvidence.stockoutBeforeLeadTime && <p className="font-medium">Có nguy cơ hết hàng trước thời điểm giao dự kiến.</p>}
+                <p className="text-xs">Mức tồn mục tiêu là lượng cần duy trì theo ngưỡng tối thiểu và chính sách dự trữ, không phải lượng được phép mua ngay.</p>
+              </div>}
+              {!!scanEvidence.conditions?.length && <div className="space-y-1">
+                <p className="font-semibold">AI Agent phát hiện và hướng xử lý cho người quản lý</p>
+                <ul className="list-disc space-y-1 pl-5">{scanEvidence.conditions.map(code => <li key={code}>{purchasingConditionText(code)}</li>)}</ul>
+                <p className="font-medium">Xem bằng chứng phân tích và đối chiếu yêu cầu nhập hàng trước khi quyết định.</p>
+              </div>}
               {!scanEvidence.conditions?.length && scanEvidence.reason && <p>Lý do: {knownAgentReasonText(scanEvidence.reason) || "Xem Nhật ký AI Agent để kiểm tra nguyên nhân và bằng chứng."}</p>}
               {scanEvidence.proposalId && <p>AI Agent đã tạo đề xuất nhập nguyên liệu dựa trên nhu cầu hiện tại. Đề xuất đang chờ người quản lý phê duyệt.</p>}
-              <p>Phiên quét: {scanEvidence.sessionId || "Chưa ghi nhận"}</p>
-              <p className="break-all">Mã phiên phân tích: {scanEvidence.graphId || "Chưa ghi nhận"}</p>
-              <p>Lưu tiến trình: {scanEvidence.checkpointDurable === true ? "Đã xác nhận lưu" : "Chưa xác nhận"}</p>
-              <p>Lượt truy vấn công cụ đã xác minh: {scanEvidence.registeredBackendReads ?? "Chưa ghi nhận"}</p>
+              <details className="space-y-1"><summary className="cursor-pointer font-semibold">Xem mã và bằng chứng kỹ thuật</summary>
+                <p>Phiên quét: {scanEvidence.sessionId || "Chưa ghi nhận"}</p>
+                <p className="break-all">Mã phiên phân tích: {scanEvidence.graphId || "Chưa ghi nhận"}</p>
+                <p>Lưu tiến trình: {scanEvidence.checkpointDurable === true ? "Đã xác nhận lưu" : "Chưa xác nhận"}</p>
+                <p>Lượt truy vấn công cụ đã xác minh: {scanEvidence.registeredBackendReads ?? "Chưa ghi nhận"}</p>
+              </details>
               <p className="text-xs text-slate-500">Kết quả phân tích không đồng nghĩa với việc đã phê duyệt hoặc tạo yêu cầu mua hàng.</p>
             </div>
           ) : <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -1135,7 +1210,7 @@ export const AdminIngredientsPage: React.FC = () => {
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
             {scanEvidence?.proposalId && <Link to="/admin/agent"><Button variant="outline">Xem đề xuất</Button></Link>}
             <Link to={scanEvidence?.sessionId ? `/admin/agent-logs?scanSessionId=${encodeURIComponent(scanEvidence.sessionId)}` : "/admin/agent-logs"}>
-              <Button variant="outline">Xem Nhật ký AI Agent</Button>
+              <Button variant="outline">Xem bằng chứng phân tích</Button>
             </Link>
             <Link to="/admin/purchase-requests">
               <Button className="bg-amber-800 hover:bg-amber-900 text-white">

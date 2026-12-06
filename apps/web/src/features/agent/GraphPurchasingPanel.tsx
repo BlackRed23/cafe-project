@@ -41,7 +41,7 @@ function GraphState({ graph }: { graph: PurchasingGraph }) {
   </>;
 }
 
-export function GraphPurchasingPanel({ selectedId, select }: { selectedId: string; select: (id: string) => void }) {
+export function GraphPurchasingPanel({ selectedId, select, showGraphDiagnostics = true }: { selectedId: string; select: (id: string) => void; showGraphDiagnostics?: boolean }) {
   const [page, setPage] = useState(1);
   const [refresh, setRefresh] = useState(0);
   const [response, setResponse] = useState<{
@@ -77,22 +77,22 @@ export function GraphPurchasingPanel({ selectedId, select }: { selectedId: strin
     {error && <p className="agent-error" role="alert">{error}</p>}
     {!data && !error && <p role="status" className="agent-loading">Đang tải đề xuất…</p>}
     {data && <>
-      {!data.proposals.length ? <p className="agent-unavailable">Chưa có đề xuất mua hàng trên trang này.</p> :
+      {!data.proposals.length ? <p className="agent-unavailable">Chưa có đề xuất mua hàng chính thức trên trang này. Kết quả phân tích chỉ đọc không tự tạo đề xuất hoặc yêu cầu nhập hàng.</p> :
         <div className="agent-table-scroll"><table className="agent-table">
-          <thead><tr><th>Nguyên liệu / Đề xuất</th><th>Số lượng</th><th>Tồn kho / Mục tiêu</th><th>Phiên bản</th><th>Trạng thái đề xuất</th><th>Yêu cầu mua hàng</th></tr></thead>
+          <thead><tr><th>Nguyên liệu / Đề xuất</th><th>Nhà cung cấp</th><th>Số lượng</th><th>Tồn kho / Mục tiêu</th><th>Trạng thái đề xuất</th><th>Yêu cầu mua hàng</th></tr></thead>
           <tbody>{data.proposals.map(proposal => <tr key={proposal.proposalId}>
             <td>
               <button className="agent-outline" aria-pressed={selectedId === proposal.graphId} onClick={() => select(proposal.graphId)}>
                 {proposal.ingredientName ?? proposal.ingredientId ?? 'Xem đề xuất'}
               </button>
-              <small>{proposal.proposalId}</small><small>{dateText(proposal.createdAt)}</small>
+              <small>{dateText(proposal.createdAt)}</small>
             </td>
-            <td>{proposal.quantity} {proposal.unit}</td>
+            <td>{proposal.supplierName ?? 'Chưa xác định tên nhà cung cấp'}</td>
+            <td>{proposal.quantity} {proposal.unit}<small>1 {proposal.unit} = {proposal.unitsPerPack} {proposal.baseUnit}</small></td>
             <td>{proposal.confirmedStock ? <>
               {proposal.confirmedStock.availableBase} / {proposal.confirmedStock.targetBase} {proposal.baseUnit}
               <small>Thiếu {proposal.confirmedStock.shortageBase} {proposal.baseUnit} so với mục tiêu</small>
             </> : 'Xem chi tiết'}</td>
-            <td>{proposal.version}</td>
             <td>{decisionLabels[proposal.status]}</td>
             <td><RequestLink request={proposal.purchaseRequest} /></td>
           </tr>)}</tbody>
@@ -103,6 +103,7 @@ export function GraphPurchasingPanel({ selectedId, select }: { selectedId: strin
       </div>}
     </>}
     {selectedId && <ProposalReview key={selectedId} graphId={selectedId} onDecision={() => setRefresh(value => value + 1)} />}
+    {showGraphDiagnostics && <>
     <h3 className="agent-subheading">Phiên chạy Graph gần đây</h3>
     {data && !data.graphs.length && <p className="agent-unavailable">Chưa ghi nhận phiên chạy mua hàng.</p>}
     {!!data?.graphs.length && <div className="agent-table-scroll"><table className="agent-table">
@@ -116,6 +117,7 @@ export function GraphPurchasingPanel({ selectedId, select }: { selectedId: strin
         <td>{graph.purchaseRequestId && <Link to={`/admin/purchase-requests/${encodeURIComponent(graph.purchaseRequestId)}`}>Xem yêu cầu</Link>}</td>
       </tr>)}</tbody>
     </table></div>}
+    </>}
   </section>;
 }
 
@@ -189,15 +191,10 @@ function ProposalReview({ graphId, onDecision }: { graphId: string; onDecision: 
       <dl className="agent-facts">
         <div><dt>Nguyên liệu</dt><dd>{review.ingredientName ?? review.ingredientId ?? 'Chưa ghi nhận'}</dd></div>
         <div><dt>Số lượng đề xuất</dt><dd>{review.quantity} {review.unit} · {review.unitsPerPack} {review.baseUnit}/{review.unit}</dd></div>
-        <div><dt>Đề xuất</dt><dd>{review.proposalId} · Phiên bản {review.version}</dd></div>
-        <div><dt>Mã kiểm tra nội dung</dt><dd><code>{review.contentHash}</code></dd></div>
-        <div><dt>Nhà cung cấp</dt><dd>{review.supplierName ?? review.supplierId} · Chưa xác minh khả năng cung ứng</dd></div>
-        <div><dt>Đơn giá theo quy cách mua</dt><dd>{review.unitPrice}</dd></div>
+        <div><dt>Nhà cung cấp đề xuất</dt><dd>{review.supplierName ?? 'Chưa xác định tên nhà cung cấp'} · Chưa xác minh khả năng cung ứng</dd></div>
+        <div><dt>Đơn giá theo quy cách mua (tham khảo)</dt><dd>{review.unitPrice} đ/{review.unit}</dd></div>
         <div><dt>Trạng thái đề xuất</dt><dd>{decisionLabels[review.status]}</dd></div>
         <div><dt>Yêu cầu mua hàng</dt><dd><RequestLink request={review.purchaseRequest} /></dd></div>
-        <div><dt>Graph</dt><dd>{review.graphId}</dd></div>
-        <div><dt>Trạng thái Graph</dt><dd>{review.graph ? <GraphState graph={review.graph} /> : 'Chưa xác minh'}{review.graph &&
-          <p>Cập nhật {dateText(review.graph.updatedAt)}</p>}</dd></div>
         {calculation && <>
           <div><dt>Tồn khả dụng đã xác minh tại thời điểm phân tích</dt><dd>{calculation.stockBase} {review.baseUnit}</dd></div>
           <div><dt>Lý do đề xuất</dt><dd>Lượng tồn khả dụng thấp hơn mức tồn mục tiêu</dd></div>
@@ -208,6 +205,12 @@ function ProposalReview({ graphId, onDecision }: { graphId: string; onDecision: 
         {review.source && <div><dt>Phiên bản nguồn tồn kho</dt><dd>{review.source.rowVersion} · Mốc biến động {review.source.movementCursor} · {review.source.policy}</dd></div>}
         {review.demand && <div><dt>Nhu cầu ghi nhận khi tải đề xuất</dt><dd>{review.demand.dailyRate} {review.baseUnit}/ngày · {review.demand.observedMovements} biến động · {dateText(review.demand.asOf)}</dd></div>}
       </dl>
+      <details className="agent-workflow-refs"><summary>Thông tin đối chiếu kỹ thuật</summary>
+        <p>Đề xuất: {review.proposalId} · Phiên bản {review.version}</p>
+        <p>Mã kiểm tra nội dung: <code>{review.contentHash}</code></p>
+        <p>Graph: {review.graphId}</p>
+        {review.graph && <GraphState graph={review.graph} />}
+      </details>
       {review.evidence?.warnings.length ? <p className="agent-warning">Cảnh báo chính sách · {review.evidence.warnings.join(', ')}</p> : null}
       {review.demand?.sourceChanged && <p className="agent-warning">Dữ liệu tồn kho đã thay đổi. Hệ thống cần đánh giá lại.</p>}
       {!calculation && <p className="agent-unavailable">Chưa ghi nhận bằng chứng tính toán cho phiên bản này.</p>}
@@ -226,7 +229,7 @@ function ProposalReview({ graphId, onDecision }: { graphId: string; onDecision: 
           <label htmlFor="graph-reject-reason">Lý do từ chối</label>
           <textarea id="graph-reject-reason" value={reason} maxLength={1000} onChange={event => setReason(event.target.value)} />
           <div className="agent-input-row">
-            <button type="button" disabled={busy || Boolean(error)} onClick={() => setConfirmation(review)}>Phê duyệt</button>
+            <button type="button" disabled={busy || Boolean(error)} onClick={() => setConfirmation(review)}>Phê duyệt để tạo yêu cầu nhập hàng</button>
             <button className="agent-outline" disabled={busy || Boolean(error) || reason.trim().length < 3}>Từ chối đề xuất</button>
           </div>
         </form>}

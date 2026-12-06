@@ -7,6 +7,8 @@ export function productFailure(error: unknown, action: 'read' | 'save' | 'delete
   const response = (error as { response?: { status?: number; data?: { message?: string; code?: string } } })?.response;
   const status = response?.status;
   const detail = `${response?.data?.code ?? ''} ${response?.data?.message ?? ''}`.toLowerCase();
+  if (response?.data?.code === 'PRODUCT_IMAGE_INVALID') return { kind: 'other', message: 'Hình ảnh không hợp lệ. Vui lòng chọn ảnh JPG, PNG, WebP hoặc GIF tối đa 5 MB.' };
+  if (response?.data?.code === 'PRODUCT_IMAGE_UNAVAILABLE' || response?.data?.code === 'PRODUCT_IMAGE_UPLOAD_FAILED') return { kind: 'other', message: 'Không thể lưu hình ảnh. Vui lòng thử lại sau; thông tin đang nhập được giữ nguyên.' };
   if (status === 409) {
     if (/sku/.test(detail)) return { kind: 'sku', message: 'Mã SKU đã được sử dụng. Vui lòng chọn mã khác.' };
     if (/changed|reload|stale|version|concurr|đã thay đổi|phiên bản/.test(detail)) return { kind: 'stale', message: 'Sản phẩm đã thay đổi. Tải lại dữ liệu trước khi lưu; nội dung đang nhập được giữ nguyên cho đến khi bạn tải lại.' };

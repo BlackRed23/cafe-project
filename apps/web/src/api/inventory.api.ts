@@ -69,6 +69,7 @@ const normalizeInventory = (inventory: InventoryWire): Inventory => {
     product_id: inventory?.product_id ?? productId,
     productName,
     product_name: inventory?.product_name ?? productName,
+    sku: inventory?.productSku ?? inventory?.sku ?? inventory?.product?.sku,
     quantity,
     stock: quantity,
     reservedStock,
@@ -87,9 +88,9 @@ const normalizeInventory = (inventory: InventoryWire): Inventory => {
     product: inventory?.product ?? {
       id: productId,
       name: productName,
+      sku: inventory?.productSku ?? inventory?.sku,
       unit,
       imageUrl: inventory?.productImageUrl,
-      image_url: inventory?.productImageUrl,
     },
   };
 };

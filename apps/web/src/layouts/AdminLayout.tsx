@@ -12,7 +12,7 @@ const TITLE_MAP: Record<string, string> = {
   "/admin/products/create": "Thêm sản phẩm mới",
   "/admin/ingredients": "Kho Nguyên liệu & Giá vốn",
   "/admin/stocktakes": "Phiên kiểm kê nguyên liệu",
-  "/admin/inventory": "Kho Nguyên liệu & Giá vốn",
+  "/admin/inventory": "Kho sản phẩm",
   "/admin/inventory/transactions": "Lịch sử giao dịch kho nguyên liệu",
   "/admin/suppliers": "Nhà cung cấp nguyên liệu",
   "/admin/orders": "Quản lý đơn hàng",
@@ -28,6 +28,7 @@ function getTitle(pathname: string): string {
   if (TITLE_MAP[pathname]) return TITLE_MAP[pathname];
   if (pathname.startsWith("/admin/products/") && pathname.includes("/edit")) return "Chỉnh sửa sản phẩm";
   if (pathname.startsWith("/admin/ingredients/")) return "Chi tiết nguyên liệu & Giá vốn";
+  if (pathname.startsWith("/admin/inventory/") && pathname !== "/admin/inventory/transactions") return "Chi tiết kho sản phẩm";
   if (pathname.startsWith("/admin/orders/")) return "Chi tiết đơn hàng";
   if (pathname.startsWith("/admin/purchase-requests/")) return "Chi tiết yêu cầu mua hàng";
   return "Quản trị hệ thống";

@@ -1,5 +1,5 @@
 import { requireAgentUser, requireInternalSecret } from '../internal-auth';
-import { prisma, InventoryTransactionType } from '@cafe-project/database';
+import { prisma } from '@cafe-project/database';
 import { ACTIVE_PURCHASE_REQUEST_MESSAGE, agentRepository, type AgentInventoryRecord, type AgentIngredientRecord } from '../repositories/agent.repository';
 import { recommendationService } from '../workflows/planning/recommendation-service';
 import { sanitizePublicAgentLog } from './security/agent-log-redaction';
@@ -504,6 +504,40 @@ export const agentService = {
             // real LangGraph reads current Prisma stock, persists node/edge audit and
             // RETURNS before any legacy proposal write. Until the PostgreSQL graph
             // checkpoint+approval adapter is verified there is no automatic procurement.
+            if (process.env.AGENT_GRAPH_READONLY === 'YES' && input.scope === 'PRODUCT') {
+                const { runLiveProductReadOnlyGraph, logLiveGraphHold } = await import('../workflows/orchestration/read-only-graph');
+                let productGraph;
+                let graphLog;
+                try {
+                    if (input.ingredientIds?.length || !input.productIds?.length ||
+                        input.productIds.length > 4 || new Set(input.productIds).size !== input.productIds.length)
+                        throw new Error('INVALID_INVENTORY_SCOPE');
+                    productGraph = await runLiveProductReadOnlyGraph({ scope: 'PRODUCT',
+                        productIds: input.productIds, triggerType }, userId, scanSessionId, false);
+                    graphLog = productGraph.log;
+                } catch (error) {
+                    graphLog = await logLiveGraphHold(userId, scanSessionId, error);
+                }
+                const evidenceComplete = Boolean(productGraph?.productEvidence.length === input.productIds?.length &&
+                    productGraph && productGraph.registeredBackendReads >= productGraph.productIds.length);
+                await agentRepository.updateLog(sessionLog.id, {
+                    result: evidenceComplete ? 'SUCCESS' : 'SKIPPED',
+                    reasoning: 'Packaged-product read-only inventory analysis; no purchase writes.',
+                    output: JSON.stringify({ scanSessionId, graphId: productGraph?.graphId ?? null,
+                        status: evidenceComplete ? 'PRODUCT_READONLY_REVIEW' : 'GRAPH_READONLY_HELD',
+                        graphCheckpointDurable: productGraph?.checkpointDurable === true,
+                        createdPurchaseRequestCount: 0 })
+                });
+                return { results: [toLogDto(graphLog)], createdPurchaseRequests: [], scanSessionId,
+                    sessionStatus: evidenceComplete ? 'PRODUCT_READONLY_REVIEW' : 'GRAPH_READONLY_HELD',
+                    productGraph: productGraph ? { id: productGraph.graphId,
+                        products: productGraph.productEvidence, classifications: productGraph.classifications,
+                        registeredBackendReads: productGraph.registeredBackendReads,
+                        checkpointDurable: productGraph.checkpointDurable, auditDurable: productGraph.auditDurable,
+                        evaluated: productGraph.trace.some(event => event.node === 'product_analysis'),
+                        llmSelected: productGraph.trace.some(event => event.node === 'product_llm_selection' &&
+                            event.status === 'NATIVE_TOOL_CALL_VERIFIED') } : null };
+            }
             if (process.env.AGENT_GRAPH_READONLY === 'YES') {
                 // Keep the optional graph bridge out of the default legacy import path.
                 // Mocked AgentService tests intentionally do not load Prisma.Decimal,
@@ -564,6 +598,7 @@ export const agentService = {
             }
 
             const scope: ScanInventoryScope = input.scope || 'ALL';
+            const demandAsOf = new Date();
             const inventories = scope === 'INGREDIENT' ? [] : await agentRepository.findInventories(input.productIds);
             const results = [];
             const createdPurchaseRequests: never[] = [];
@@ -577,17 +612,7 @@ export const agentService = {
 
                     const planningDays = settings.reorderPlanningDays;
 
-                    const thirtyDaysAgo = new Date();
-                    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-                    const recentSales = await prisma.inventoryTransaction.aggregate({
-                        where: {
-                            productId: product.id,
-                            type: { in: [InventoryTransactionType.ORDER, InventoryTransactionType.SIMULATE_SALE] },
-                            createdAt: { gte: thirtyDaysAgo }
-                        },
-                        _sum: { quantity: true }
-                    });
-                    const totalSold = Math.abs(Number(recentSales._sum.quantity || 0));
+                    const { totalSold30d: totalSold } = await agentRepository.getSalesData(product.id, demandAsOf);
                     const averageDailySales = totalSold / 30;
 
                     // Dùng calculateReorderPoint chung — đồng bộ tiêu chí với recommendationService
@@ -1066,9 +1091,7 @@ export const agentService = {
                     const activeSupplierLink = supplierLinks.find((sl) => isSupplierActive(sl.supplier));
                     const planningDays = settings.reorderPlanningDays;
 
-                    const consumption = agentRepository.getIngredientConsumption
-                        ? await agentRepository.getIngredientConsumption(ingredient.id, 30)
-                        : { totalConsumed7d: 0, totalConsumed30d: 0, dailyConsumption7d: 0, dailyConsumption30d: 0 };
+                    const consumption = await agentRepository.getIngredientConsumption(ingredient.id, 30, demandAsOf);
                     const averageDailyConsumption = consumption.dailyConsumption30d;
 
                     const leadTimeDays = activeSupplierLink?.leadTimeDays && activeSupplierLink.leadTimeDays > 0 ? activeSupplierLink.leadTimeDays : 0;

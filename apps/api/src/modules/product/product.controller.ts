@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import { sendSuccess } from '../../common/response';
-import { createProduct, deleteProduct, getProductById, getProducts, updateProduct, scheduleDelete, restore, purge } from './product.service';
+import { createProduct, deleteProduct, getProductById, getProducts, updateProduct, scheduleDelete, restore, purge, getProductDeletionEligibility } from './product.service';
 import type { CreateProductInput, UpdateProductInput } from './product.validator';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
 
@@ -18,13 +18,13 @@ export const findProduct = async (req: Request, res: Response): Promise<void> =>
 };
 
 export const storeProduct = async (req: Request, res: Response): Promise<void> => {
-    const product = await createProduct(req.body as CreateProductInput);
+    const product = await createProduct(req.body as CreateProductInput, req.file);
 
     sendSuccess(res, 201, 'Create product successfully.', { product });
 };
 
 export const patchProduct = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-    const product = await updateProduct(req.params.id, req.body as UpdateProductInput, req.user?.id);
+    const product = await updateProduct(req.params.id, req.body as UpdateProductInput, req.user?.id, req.file);
 
     sendSuccess(res, 200, 'Update product successfully.', { product });
 };
@@ -33,6 +33,10 @@ export const removeProduct = async (req: Request, res: Response): Promise<void> 
     const product = await deleteProduct(req.params.id);
 
     sendSuccess(res, 200, 'Delete product successfully.', { product });
+};
+
+export const checkProductDeletion = async (req: Request, res: Response): Promise<void> => {
+    sendSuccess(res, 200, 'Đã kiểm tra điều kiện xóa sản phẩm.', await getProductDeletionEligibility(req.params.id));
 };
 
 export const scheduleDeleteProduct = async (req: AuthenticatedRequest, res: Response): Promise<void> => {

@@ -3,8 +3,10 @@ import { Prisma, prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
 import { isIngredientBatchUsable } from '../../common/ingredient-batch-availability';
 import { purchaseService } from './purchase.service';
+import { emailService } from '../email/email.service';
+import nodemailer from 'nodemailer';
 import type {
-    PoCreateInput, PoDispatchInput, PoDecisionInput, PoCancelInput,
+    PoCreateInput, PoDispatchInput, PoEmailSendInput, PoDecisionInput, PoCancelInput,
     PoSelectSupplierInput, PoReceiptInput, PoDiscrepancyInput, PoReturnInput, PoInvoiceInput,
     PurchasingHoldInput, PurchasingAssignInput, PoOverdeliveryAmendmentInput,
     PoShelfLifeRuleInput, PoCancelResolutionInput, PurchasingAggregationInput
@@ -36,6 +38,38 @@ const include = { items: true, events: { orderBy: { createdAt: 'asc' as const } 
     overdeliveryAmendments: { orderBy: { createdAt: 'asc' as const } } } as const;
 const detail = async (tx: DB, id: string) =>
     tx.purchaseOrder.findUniqueOrThrow({ where: { id }, include });
+type OrderDetail = Awaited<ReturnType<typeof detail>>;
+const emailEnabled = () => process.env.PURCHASE_ORDER_SMTP_ENABLED === 'YES';
+const emailAddress = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+/** Use the persisted PO, not the editable/LLM-generated PR draft. The reviewed
+ * hash binds the exact recipient, subject, quantities, units and prices. */
+const orderEmailPreview = async (tx: DB, po: OrderDetail) => {
+    const ingredientIds = po.items.flatMap(item => item.ingredientId ? [item.ingredientId] : []);
+    const names = new Map((await tx.ingredient.findMany({
+        where: { id: { in: ingredientIds } }, select: { id: true, name: true, sku: true }
+    })).map(row => [row.id, row]));
+    const lines = [...po.items].sort((a, b) => a.id.localeCompare(b.id)).map((item, i) => {
+        const ingredient = item.ingredientId ? names.get(item.ingredientId) : undefined;
+        const label = ingredient ? ingredient.name + ' (' + ingredient.sku + ')' : item.ingredientId ?? item.purchaseRequestItemId;
+        return `${i + 1}. ${label}: ${item.quantityOrdered} ${item.unit}; đơn giá ${item.unitPrice.toFixed(2)} ${po.currency}; thành tiền ${item.unitPrice.mul(item.quantityOrdered).toFixed(2)} ${po.currency}.`;
+    });
+    const total = po.items.reduce((sum, item) => sum.add(item.unitPrice.mul(item.quantityOrdered)), zero);
+    const to = po.recipientEmail?.trim() ?? '';
+    const subject = 'Đơn mua hàng ' + po.code;
+    const body = [
+        'Kính gửi ' + po.supplierName + ',', '', 'Đơn mua hàng: ' + po.code,
+        'Mã yêu cầu: ' + po.purchaseRequestId, '', ...lines, '',
+        'Tổng giá trị đơn mua: ' + total.toFixed(2) + ' ' + po.currency,
+        '', 'Vui lòng phản hồi mã đơn mua, khả năng cung ứng, thời gian giao hàng, hạn sử dụng và mọi thay đổi về điều kiện mua.',
+        'Trân trọng.'
+    ].join('\n');
+    const previewHash = hash({ orderId: po.id, to, subject, body });
+    const canSend = po.status === 'CREATED' && po.items.length > 0 && emailEnabled() &&
+        emailAddress.test(to) && po.supplier.status === 'ACTIVE' && !po.supplier.deletedAt &&
+        po.supplier.email?.trim() === to && !po.dispatchAttempts.some(row => row.mode === 'SMTP');
+    return { orderId: po.id, code: po.code, status: po.status, to, subject, body, previewHash,
+        smtpEnabled: emailEnabled(), canSend, externalDeliveryVerified: false as const };
+};
 const demand = async (tx: DB, id: string) =>
     tx.purchaseRequest.findUniqueOrThrow({ where: { id },
         include: { items: true, supplier: { include: { ingredients: true } } } });
@@ -172,6 +206,87 @@ export const purchaseOrderService = {
         return prisma.$transaction(tx => detail(tx, id));
     },
 
+    async emailPreview(id: string, actor: Actor) {
+        onlyAdmin(actor);
+        return prisma.$transaction(async tx => {
+            const found = await tx.purchaseOrder.findUnique({ where: { id }, select: { id: true } });
+            if (!found) throw new HttpError(404, 'Không tìm thấy PO.');
+            return orderEmailPreview(tx, await detail(tx, id));
+        }, { isolationLevel: 'RepeatableRead' });
+    },
+
+    /** Manual ADMIN action only. Commit an attempt before SMTP; a crash,
+     * timeout or ambiguous result must never cause an automatic second send.
+     * SMTP acceptance is NOT delivery or supplier confirmation. */
+    async sendEmail(id: string, input: PoEmailSendInput, actor: Actor) {
+        onlyAdmin(actor);
+        if (!emailEnabled()) throw new HttpError(409, 'Gửi email thật từ PO chưa được bật.', 'BLOCKED_POLICY');
+        const smtp = await emailService.getSmtpConfig();
+        const prepared = await orderTransaction(id, async (tx, po) => {
+            const old = await tx.purchaseDispatchAttempt.findUnique({ where: { requestId: input.requestId } });
+            if (old) {
+                const proof = await tx.purchaseOrderEvent.findUnique({ where: { requestId: input.requestId } });
+                if (old.purchaseOrderId !== id || old.mode !== 'SMTP' || old.requestedById !== actor.id ||
+                    proof?.payloadHash !== hash(input))
+                    throw new HttpError(409, 'requestId đã được dùng khác nội dung.');
+                return { order: po, attempt: old, preview: null, replayed: true };
+            }
+            const request = await demand(tx, po.purchaseRequestId);
+            const preview = await orderEmailPreview(tx, po);
+            if (request.status !== 'APPROVED' || !request.approvedBy || !request.approvedAt ||
+                request.supplierId !== po.supplierId || !preview.canSend || preview.previewHash !== input.previewHash)
+                throw new HttpError(409, 'PO hoặc nội dung email không còn hợp lệ; hãy tải lại và đối chiếu.');
+            if (po.items.some(item => !item.ingredientId))
+                throw new HttpError(409, 'Chưa xác minh hợp đồng gửi PO cho mặt hàng ngoài kho nguyên liệu.');
+            await eligibleSupplier(tx, po.supplierId, po.items.map(item => item.ingredientId!));
+            const attempt = await tx.purchaseDispatchAttempt.create({ data: {
+                requestId: input.requestId, purchaseOrderId: id,
+                attemptNumber: po.dispatchAttempts.length + 1, dispatchIdentity: preview.previewHash,
+                recipientSnapshot: preview.to, mode: 'SMTP', providerStatus: 'SUBMISSION_RESERVED',
+                requestedById: actor.id
+            } });
+            await event(tx, id, input.requestId, 'SMTP_SUBMISSION_RESERVED', actor, input,
+                { previewHash: preview.previewHash, attemptId: attempt.id, externalDeliveryVerified: false });
+            await tx.purchaseOrder.update({ where: { id }, data: { status: 'DISPATCH_UNKNOWN' } });
+            return { order: await detail(tx, id), attempt, preview, replayed: false };
+        });
+        if (prepared.replayed || !prepared.preview) return { order: prepared.order, replayed: true,
+            externalDelivery: prepared.attempt.providerStatus === 'SMTP_ACCEPTED'
+                ? 'SMTP_ACCEPTED_NOT_DELIVERY_VERIFIED' : 'SUBMISSION_UNKNOWN' };
+        const preview = prepared.preview;
+        let accepted = false;
+        let providerReference: string | null = null;
+        try {
+            const transporter = nodemailer.createTransport({
+                host: smtp.host, port: smtp.port, secure: smtp.port === 465,
+                auth: { user: smtp.user, pass: smtp.pass },
+                connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 20000
+            });
+            const response = await transporter.sendMail({
+                from: smtp.from, to: preview.to, subject: preview.subject, text: preview.body
+            });
+            accepted = response.accepted.some(recipient => String(recipient).toLowerCase() === preview.to.toLowerCase()) &&
+                response.rejected.length === 0;
+            if (accepted && typeof response.messageId === 'string') providerReference = response.messageId.slice(0, 500);
+        } catch {
+            // A timeout/error cannot establish that the provider did not receive
+            // the message. Keep an unknown outcome; do not resend.
+        }
+        return orderTransaction(id, async (tx, po) => {
+            await tx.purchaseDispatchAttempt.update({ where: { id: prepared.attempt.id }, data: {
+                providerStatus: accepted ? 'SMTP_ACCEPTED' : 'UNKNOWN', providerReference
+            } });
+            await event(tx, id, randomUUID(), 'SMTP_SUBMISSION_RESULT', actor,
+                { attemptRequestId: input.requestId, accepted },
+                { attemptRequestId: input.requestId, providerStatus: accepted ? 'SMTP_ACCEPTED' : 'UNKNOWN',
+                    externalDeliveryVerified: false });
+            if (accepted && po.status === 'DISPATCH_UNKNOWN')
+                await tx.purchaseOrder.update({ where: { id }, data: { status: 'SMTP_SUBMITTED' } });
+            return { order: await detail(tx, id), replayed: false,
+                externalDelivery: accepted ? 'SMTP_ACCEPTED_NOT_DELIVERY_VERIFIED' : 'SUBMISSION_UNKNOWN' };
+        });
+    },
+
     async create(input: PoCreateInput, actor: Actor) {
         onlyAdmin(actor);
         return prisma.$transaction(async tx => {
@@ -231,6 +346,11 @@ export const purchaseOrderService = {
             }
             if (!['CREATED', 'DISPATCH_UNKNOWN', 'SANDBOX_SENT'].includes(order.status))
                 throw new HttpError(409, 'PO không ở trạng thái có thể chuẩn bị/gửi thử.');
+            if (order.dispatchAttempts.some(row => row.mode === 'SMTP'))
+                throw new HttpError(409, 'PO đã có lần gửi SMTP; cần đối soát, không điều phối lại.');
+            const preview = input.previewHash ? await orderEmailPreview(tx, order) : null;
+            if (preview && preview.previewHash !== input.previewHash)
+                throw new HttpError(409, 'Nội dung email PO đã thay đổi; hãy xem lại trước khi điều phối.');
             if (order.status === 'DISPATCH_UNKNOWN' && input.mode === 'UNKNOWN')
                 throw new HttpError(409, 'UNKNOWN chưa xác minh; chặn gửi lại có khả năng trùng tới nhà cung cấp.');
             // Zero network calls. The user has not authorized contacting a supplier.
@@ -251,7 +371,8 @@ export const purchaseOrderService = {
             await event(tx, id, input.requestId, 'DISPATCH', actor, input,
                 { adapter: 'NO_NETWORK_TEST_ONLY', outcome: input.mode === 'SANDBOX' ? 'SANDBOX_ACCEPTED' : 'UNKNOWN',
                     recipient: 'sandbox.invalid', reason: input.reason, realSupplierContacted: false,
-                    dispatchIdentity, providerReference, attemptNumber });
+                    dispatchIdentity, providerReference, attemptNumber,
+                    ...(preview ? { previewHash: preview.previewHash } : {}) });
             await tx.purchaseOrder.update({ where: { id }, data: { status } });
             return { order: await detail(tx, id), replayed: false, externalDelivery: 'NOT_VERIFIED' };
         });
@@ -268,7 +389,7 @@ export const purchaseOrderService = {
                 return { order: po, replayed: true,
                     externalConfirmation: 'ADMIN_ATTESTATION_NOT_INDEPENDENTLY_VERIFIED' };
             }
-            if (!['CREATED', 'SANDBOX_SENT', 'DISPATCH_UNKNOWN'].includes(po.status))
+            if (!['CREATED', 'SANDBOX_SENT', 'DISPATCH_UNKNOWN', 'SMTP_SUBMITTED'].includes(po.status))
                 throw new HttpError(409, 'PO đã được xác nhận/từ chối hoặc đã kết thúc.');
             const evidence = await captureSupplierEvidence(tx, po, input, actor, 'CONFIRMED');
             await event(tx, id, input.requestId, 'MANUAL_CONFIRM', actor, input,
@@ -294,7 +415,9 @@ export const purchaseOrderService = {
                     throw new HttpError(409, 'requestId đã được dùng khác nội dung.');
                 return { order: po, replayed: true };
             }
-            if (!['CREATED', 'SANDBOX_SENT', 'DISPATCH_UNKNOWN', 'CONFIRMED'].includes(po.status) ||
+            if (po.dispatchAttempts.some(row => row.mode === 'SMTP' && row.providerStatus === 'SUBMISSION_RESERVED'))
+                throw new HttpError(409, 'Lần gửi SMTP chưa có kết quả; cần đối soát trước khi từ chối hoặc đặt lại.');
+            if (!['CREATED', 'SANDBOX_SENT', 'DISPATCH_UNKNOWN', 'SMTP_SUBMITTED', 'CONFIRMED'].includes(po.status) ||
                 po.items.some(i => i.quantityReceived > 0)) throw new HttpError(409, 'Không thể từ chối PO đã nhận hàng.');
             const evidence = await captureSupplierEvidence(tx, po, input, actor, 'REJECTED');
             await event(tx, id, input.requestId, 'MANUAL_REJECT', actor, input,
@@ -382,7 +505,7 @@ export const purchaseOrderService = {
                     throw new HttpError(409, 'requestId đã dùng cho nội dung khác.');
                 return { order: po, replayed: true, remainingCancellation: 'BLOCKED_POLICY' };
             }
-            if (!['SANDBOX_SENT', 'DISPATCH_UNKNOWN', 'CONFIRMED','PARTIALLY_RECEIVED'].includes(po.status))
+            if (!['SANDBOX_SENT', 'DISPATCH_UNKNOWN', 'SMTP_SUBMITTED', 'CONFIRMED','PARTIALLY_RECEIVED'].includes(po.status))
                 throw new HttpError(409, 'Chỉ giữ hủy PO đã điều phối, xác nhận hoặc nhận một phần.');
             await event(tx, id, input.requestId, 'CANCELLATION_REQUESTED', actor, input,
                 { reason: input.reason, suppliedEvidenceReference: input.supplierEvidenceReference ?? null,

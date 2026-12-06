@@ -1,15 +1,111 @@
-import { InventoryTransactionType, type Prisma } from '@cafe-project/database';
+import { InventoryTransactionType, Prisma } from '@cafe-project/database';
 import { prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
+import { allocateSimulation, type AllocationRequest, type SaleCandidate, type SimulationDay } from './simulation-allocation';
+export type { SimulationDay } from './simulation-allocation';
 
 const inventoryInclude = { product: true } satisfies Prisma.InventoryInclude;
 export type SaleInventoryRecord = Prisma.InventoryGetPayload<{ include: typeof inventoryInclude }>;
-export type SalePlan = { inventory: SaleInventoryRecord; decrease: number };
+export type SalePlan = { inventory: SaleInventoryRecord; decrease: number; groupId?: string };
 const RESTORE_LOOKBACK_DAYS = 7;
 
 const restoreMarker = (transactionId: string) => `[restore-of:${transactionId}]`;
 
 export const simulateSaleRepository = {
+    // The simulation is an administrative data tool, not an Agent workflow.
+    // All days are applied atomically; actual timestamps remain truthful.
+    async applyScenario(days: SimulationDay[], scenarioId: string, note: string | null, userId: string) {
+        return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            const productIds = [...new Set(days.flatMap(day => day.items.map(item => item.productId)))].sort();
+            const locked = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+                SELECT id FROM "Product" WHERE id IN (${Prisma.join(productIds)}) ORDER BY id FOR SHARE
+            `);
+            if (locked.length !== productIds.length) throw new HttpError(404, 'Không tìm thấy sản phẩm mô phỏng.');
+            const products = await tx.product.findMany({
+                where: { id: { in: productIds }, isActive: true, deletedAt: null, pendingDeleteUntil: null },
+                include: { inventory: { include: inventoryInclude } }
+            });
+            const byId = new Map(products.map(product => [product.id, product]));
+            if (products.length !== productIds.length || products.some(product => product.requiresRecipe === null)) {
+                throw new HttpError(409, 'Sản phẩm không khả dụng hoặc chưa phân loại pha chế/đóng gói.');
+            }
+            const results = [];
+            for (const [dayIndex, day] of days.entries()) {
+                const affectedProducts = [];
+                for (const [itemIndex, item] of day.items.entries()) {
+                    const product = byId.get(item.productId)!;
+                    const groupId = `${scenarioId}:${dayIndex}:${itemIndex}`;
+                    const dayNote = `[sim-scenario:${scenarioId}] [sim-date:${day.date}]${note ? ' ' + note : ''}`;
+                    if (product.requiresRecipe === true) {
+                        const rows = await this.applyRecipeSale([{ productId: item.productId, decrease: item.quantity, groupId }], dayNote, userId, tx);
+                        affectedProducts.push(...rows.map(row => ({ ...row, stockKind: 'INGREDIENT' as const, simulatedDate: day.date })));
+                    } else {
+                        if (!product.inventory) throw new HttpError(409, `Sản phẩm đóng gói "${product.name}" chưa có kho sản phẩm.`);
+                        const rows = await this.applySale([{ inventory: product.inventory, decrease: item.quantity, groupId }], dayNote, userId, tx);
+                        affectedProducts.push(...rows.map(row => ({ ...row, stockKind: 'PRODUCT' as const, simulatedDate: day.date })));
+                    }
+                }
+                results.push({ date: day.date, affectedProducts });
+            }
+            return results;
+        }, { timeout: 60000 });
+    },
+
+    async previewAllocation(dates: string[], request: AllocationRequest) {
+        // Build a read-only snapshot. Shared ingredients are budgeted across every
+        // product and day, not independently by each product's displayed capacity.
+        const now = new Date();
+        const today = new Date(now);
+        today.setHours(0, 0, 0, 0);
+        const products = await prisma.product.findMany({
+            where: { isActive: true, deletedAt: null, pendingDeleteUntil: null, requiresRecipe: { not: null } },
+            select: {
+                id: true,
+                requiresRecipe: true,
+                inventory: { select: { quantity: true, reservedStock: true, batches: {
+                    where: { quantity: { gt: 0 }, expirationDate: { gte: today } },
+                    select: { quantity: true }
+                } } },
+                recipes: { where: { isActive: true }, select: {
+                    yieldQuantity: true, effectiveFrom: true, effectiveTo: true,
+                    ingredients: { select: { quantityBase: true, isOptional: true, ingredient: {
+                        select: { id: true, isActive: true, deletedAt: true, quantity: true, reserved: true, batches: {
+                            where: { qualityStatus: 'AVAILABLE', quantityRemaining: { gt: 0 },
+                                OR: [{ expirationDate: null }, { expirationDate: { gt: now } }] },
+                            select: { quantityRemaining: true }
+                        } }
+                    } } }
+                } }
+            }
+        });
+        const remaining = new Map<string, number>();
+        const candidates: SaleCandidate[] = [];
+        for (const product of products) {
+            const candidate: SaleCandidate = { productId: product.id, needs: [] };
+            candidates.push(candidate);
+            if (product.requiresRecipe === false && product.inventory) {
+                const inv = product.inventory;
+                const key = 'p:' + product.id;
+                remaining.set(key, Math.max(0, Math.min(inv.quantity, inv.batches.reduce((sum, batch) => sum + batch.quantity, 0)) - inv.reservedStock));
+                candidate.needs = [{ key, perUnit: 1 }];
+            } else if (product.requiresRecipe === true && product.recipes.length === 1) {
+                const recipe = product.recipes[0]!;
+                const yieldQty = Number(recipe.yieldQuantity);
+                if (yieldQty <= 0 || recipe.effectiveFrom > now || (recipe.effectiveTo && recipe.effectiveTo <= now) ||
+                    recipe.ingredients.some(line => Number(line.quantityBase) <= 0 || !line.ingredient.isActive || line.ingredient.deletedAt)) continue;
+                const needs = recipe.ingredients.filter(line => !line.isOptional).map(line => {
+                    const ingredient = line.ingredient;
+                    const key = 'i:' + ingredient.id;
+                    remaining.set(key, Math.max(0, Math.min(Number(ingredient.quantity),
+                        ingredient.batches.reduce((sum, batch) => sum + Number(batch.quantityRemaining), 0)) - Number(ingredient.reserved)));
+                    return { key, perUnit: Number(line.quantityBase) / yieldQty };
+                });
+                candidate.needs = needs;
+            }
+        }
+        return allocateSimulation(dates, candidates, remaining, request);
+    },
+
     async findInventories(): Promise<SaleInventoryRecord[]> { return prisma.inventory.findMany({ where: { product: { isActive: true } }, include: inventoryInclude }); },
     async findInventoryByProductId(productId: string): Promise<SaleInventoryRecord | null> {
         return prisma.inventory.findUnique({ where: { productId }, include: inventoryInclude });
@@ -77,10 +173,10 @@ export const simulateSaleRepository = {
             };
         });
     },
-    async applySale(plans: SalePlan[], note: string | null, userId: string) {
+    async applySale(plans: SalePlan[], note: string | null, userId: string, existingTx?: Prisma.TransactionClient) {
         const startOfToday = new Date();
         startOfToday.setHours(0, 0, 0, 0);
-        return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const work = async (tx: Prisma.TransactionClient) => {
             const affected = [];
             for (const plan of [...plans].sort((a, b) => a.inventory.id.localeCompare(b.inventory.id))) {
                 if (!Number.isInteger(plan.decrease) || plan.decrease <= 0) throw new HttpError(400, 'Số lượng mô phỏng phải là số nguyên dương.');
@@ -99,7 +195,7 @@ export const simulateSaleRepository = {
                 });
 
                 const totalSellable = batches.reduce((sum: number, b) => sum + b.quantity, 0);
-                if (totalSellable < decreaseQuantity) {
+                if (totalSellable - current.reservedStock < decreaseQuantity) {
                     throw new HttpError(400, `Không đủ lô hàng còn hạn. Yêu cầu: ${decreaseQuantity}, Có thể xuất: ${totalSellable}.`);
                 }
 
@@ -115,7 +211,8 @@ export const simulateSaleRepository = {
                     });
                     
                     const txn = await tx.inventoryTransaction.create({
-                        data: { productId: plan.inventory.productId, performedBy: userId, type: InventoryTransactionType.SIMULATE_SALE, quantity: -deduction, reason: note ?? 'Simulate sale', legacyBatchId: batch.id }
+                        data: { productId: plan.inventory.productId, performedBy: userId, type: InventoryTransactionType.SIMULATE_SALE, quantity: -deduction, reason: note ?? 'Simulate sale', legacyBatchId: batch.id,
+                            ...(plan.groupId ? { referenceType: 'SimulateSaleProduct', referenceId: plan.groupId } : {}) }
                     });
                     deductionTransactions.push(txn);
                     remainingToDeduct -= deduction;
@@ -135,11 +232,13 @@ export const simulateSaleRepository = {
                     previousQuantity,
                     decreasedQuantity: decreaseQuantity,
                     stockAfter: newQuantity,
-                    newQuantity
+                    newQuantity,
+                    minThreshold: current.minThreshold
                 });
             }
             return affected;
-        });
+        };
+        return existingTx ? work(existingTx) : prisma.$transaction(work);
     },
     async restoreSale(transactionId: string, userId: string) {
         return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
@@ -345,10 +444,8 @@ export const simulateSaleRepository = {
         const res = await this.applyRecipeSale([{ productId, decrease: quantity }], note, userId);
         return res[0] ?? null;
     },
-    async applyRecipeSale(plans: Array<{ productId: string; decrease: number }>, note: string | null, userId: string) {
-        const startOfToday = new Date();
-        startOfToday.setHours(0, 0, 0, 0);
-        return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    async applyRecipeSale(plans: Array<{ productId: string; decrease: number; groupId?: string }>, note: string | null, userId: string, existingTx?: Prisma.TransactionClient) {
+        const work = async (tx: Prisma.TransactionClient) => {
             const affected: Array<{
                 productId: string;
                 inventoryId: string;
@@ -359,19 +456,18 @@ export const simulateSaleRepository = {
                 decreasedQuantity: number;
                 stockAfter: number;
                 newQuantity: number;
-                minThreshold: number;
                 ingredientIds: string[];
             }> = [];
 
-            const computeDrinkAvailableCups = (recipe: { ingredients: Array<{ quantityBase: Prisma.Decimal; ingredient?: { quantity: Prisma.Decimal; reserved: Prisma.Decimal } | null }> } | null | undefined): number => {
+            const computeDrinkAvailableCups = (recipe: { yieldQuantity: Prisma.Decimal; ingredients: Array<{ isOptional: boolean; quantityBase: Prisma.Decimal; ingredient?: { quantity: Prisma.Decimal; reserved: Prisma.Decimal } | null }> } | null | undefined): number => {
                 if (!recipe || !Array.isArray(recipe.ingredients) || recipe.ingredients.length === 0) return 0;
-                const capacities = recipe.ingredients.map((ri) => {
-                    const req = Number(ri.quantityBase || 0);
+                const capacities = recipe.ingredients.filter(ri => !ri.isOptional).map((ri) => {
+                    const req = Number(ri.quantityBase || 0) / Number(recipe.yieldQuantity);
                     if (req <= 0) return 999999;
                     const avail = Math.max(0, Number(ri.ingredient?.quantity || 0) - Number(ri.ingredient?.reserved || 0));
                     return Math.floor(avail / req);
                 });
-                return Math.max(0, Math.min(...capacities));
+                return capacities.length ? Math.max(0, Math.min(...capacities)) : 0;
             };
 
             for (const plan of plans) {
@@ -384,15 +480,17 @@ export const simulateSaleRepository = {
                         recipes: {
                             where: { isActive: true },
                             include: { ingredients: { include: { ingredient: true } } },
-                            take: 1
                         }
                     }
                 });
-                if (!product || !product.isActive) {
+                if (!product || !product.isActive || product.deletedAt || product.pendingDeleteUntil || product.requiresRecipe !== true) {
                     throw new HttpError(404, 'Không tìm thấy sản phẩm pha chế đang hoạt động.');
                 }
                 const recipe = product.recipes?.[0];
-                if (!recipe || recipe.ingredients.length === 0) {
+                if (!recipe || product.recipes.length !== 1 || !recipe.ingredients.some(ri => !ri.isOptional) ||
+                    Number(recipe.yieldQuantity) <= 0 || recipe.effectiveFrom > new Date() ||
+                    (recipe.effectiveTo && recipe.effectiveTo <= new Date()) ||
+                    recipe.ingredients.some(ri => Number(ri.quantityBase) <= 0 || !ri.ingredient.isActive || ri.ingredient.deletedAt)) {
                     throw new HttpError(400, `Món "${product.name}" chưa có công thức định mức (Recipe BOM) để mô phỏng trừ kho nguyên liệu.`);
                 }
 
@@ -404,19 +502,19 @@ export const simulateSaleRepository = {
                     );
                 }
 
-                const simGroupId = `SIM-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+                const simGroupId = plan.groupId ?? `SIM-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
                 let firstTxnId = '';
                 const ingredientIds: string[] = [];
 
-                for (const ri of recipe.ingredients) {
+                for (const ri of recipe.ingredients.filter(ri => !ri.isOptional).sort((a, b) => a.ingredientId.localeCompare(b.ingredientId))) {
                     const ingId = ri.ingredientId;
                     ingredientIds.push(ingId);
-                    const neededBase = Math.round(plan.decrease * Number(ri.quantityBase || 0) * 1000) / 1000;
-                    if (neededBase <= 0) continue;
+                    const neededBase = Math.round(plan.decrease * Number(ri.quantityBase || 0) / Number(recipe.yieldQuantity) * 1000) / 1000;
+                    if (neededBase <= 0) throw new HttpError(409, 'Định mức pha chế không hợp lệ.');
 
                     await tx.$queryRaw`SELECT "id" FROM "Ingredient" WHERE "id" = ${ingId} FOR UPDATE`;
                     const currentIng = await tx.ingredient.findUnique({ where: { id: ingId } });
-                    if (!currentIng) {
+                    if (!currentIng || !currentIng.isActive || currentIng.deletedAt) {
                         throw new HttpError(404, 'Không tìm thấy nguyên liệu trong kho.');
                     }
 
@@ -506,13 +604,13 @@ export const simulateSaleRepository = {
                     decreasedQuantity: plan.decrease,
                     stockAfter,
                     newQuantity: stockAfter,
-                    minThreshold: 5,
                     ingredientIds
                 });
             }
 
             return affected;
-        });
+        };
+        return existingTx ? work(existingTx) : prisma.$transaction(work);
     },
     async findPendingRestore(userId: string) {
         const createdAfter = new Date();

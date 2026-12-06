@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { demandForecastSchema } from '../../tools/contracts/tool-contracts';
 
 /** Pure read-only Backend risk contract. Safe to import in offline/mock Graph tests. */
 export type BackendRiskObservation = {
@@ -11,6 +12,7 @@ export type BackendRiskObservation = {
     forecastConfidence: 'LOW' | 'MEDIUM' | 'HIGH';
     demandWindowDays: number;
     observedConsumptionMovements: number;
+    forecast?: z.infer<typeof demandForecastSchema>;
     incomingPurchaseOrders: { purchaseOrderId: string; unreceivedBase: string;
         confirmationSource: string; estimatedLate: boolean }[];
     outstandingPurchaseRequests: { id: string; status: 'PENDING' | 'APPROVED' | 'SENT';
@@ -32,6 +34,7 @@ export const backendRiskEvidenceSchema = z.strictObject({
         forecastConfidence: z.enum(['LOW', 'MEDIUM', 'HIGH']),
         demandWindowDays: z.literal(30),
         observedConsumptionMovements: z.number().int().nonnegative(),
+        forecast: demandForecastSchema.optional(),
         incomingPurchaseOrders: z.array(z.strictObject({
             purchaseOrderId: z.string().min(1).max(120),
             unreceivedBase: z.string().regex(/^(0|[1-9]\d{0,17})(\.\d{1,4})?$/),

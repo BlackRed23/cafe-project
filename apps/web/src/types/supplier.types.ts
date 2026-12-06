@@ -35,3 +35,20 @@ export interface SupplierProduct {
   conversionTargetUnit?: string | null;
   conversion_target_unit?: string | null;
 }
+
+export type SupplyEvidenceInput =
+  | { kind: "POLICY"; minimumShelfLifeDays: number; evidenceReference: string }
+  | { kind: "CONFIRMATION"; availablePacks: number; deliveryAt: string | null;
+      validUntil: string; minimumShelfLifeDays: number | null; evidenceReference: string };
+
+export interface SupplierSupplyEvidence {
+  mapping: { mappingId: string; itemType: "INGREDIENT" | "PRODUCT"; purchaseUnit: string | null;
+    conversionQuantity: number; baseUnit: string; active: boolean; mappingUpdatedAt: string };
+  policy: { minimumShelfLifeDays: number; recordedAt: string } | null;
+  confirmation: { availablePacks: number; deliveryAt: string | null; validUntil: string;
+    minimumShelfLifeDays: number | null; recordedAt: string; source: "ADMIN_RECORDED"; externallyVerified: false } | null;
+  expiredOrPastDelivery: boolean;
+  history: Array<{ id: string; kind: "POLICY" | "CONFIRMATION"; minimumShelfLifeDays: number | null;
+    availablePacks: number | null; deliveryAt: string | null; validUntil: string | null;
+    evidenceReference: string; recordedAt: string; mappingUpdatedAt: string }>;
+}

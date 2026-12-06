@@ -1,6 +1,7 @@
 import type { Prisma } from '@cafe-project/database';
 import { z } from 'zod';
 import type { InventoryRow } from '../planning/replenishment';
+import { demandForecastSchema } from '../../tools/contracts/tool-contracts';
 
 // The backend's canonical ingredient lot rules: only AVAILABLE and unexpired
 // batches are eligible; a null expiry is accepted for legacy non-expiring stock.
@@ -31,6 +32,7 @@ export const perceptionContextSchema = z.strictObject({
     forecastConfidence: z.enum(['LOW', 'MEDIUM', 'HIGH']).optional(),
     demandWindowDays: z.number().int().positive().optional(),
     observedConsumptionMovements: z.number().int().nonnegative().optional(),
+    forecast: demandForecastSchema.optional(),
     incomingPurchaseOrders: z.array(z.strictObject({
         purchaseOrderId: id, unreceivedBase: quantity,
         confirmationSource: z.string().min(1).max(120), estimatedLate: z.boolean()

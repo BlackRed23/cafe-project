@@ -10,6 +10,7 @@ import type { HandoffResult, HandoffScope } from '../evaluation/observation-hand
 import type { DurableAnmRepHandoff } from '../evaluation/observation-anomaly-replanning';
 import type { ProposalReviewReference, ProposalReviewObservation } from '../../integrations/backend/proposal-review';
 import { z } from 'zod';
+import { productInventoryEvidenceSchema } from '../../tools/contracts/tool-contracts';
 import { inventoryScaledQuantity, perceptionContextSchema, type PerceptionContext } from '../perception/inventory-perception';
 import { backendRiskEvidenceSchema, type BackendRiskEvidence } from '../../integrations/backend/risk-evidence';
 import { calculateHeldStocktakeScenario, stocktakeScenarioSourceSchema,
@@ -25,6 +26,7 @@ export type AgentGraphInput = {
     mode: 'PLAN' | 'RESUME';
     replenishment?: ReplenishmentInput;
     readTools?: { name: string; input: unknown; version?: string }[];
+    productIds?: string[];
     /** Isolated read-only AI18 inspection; never authorizes a purchase. */
     proposalReview?: ProposalReviewReference;
     /** Explicit read-only join: trusted inventory/risk/tool evidence + Backend proposal read, one execution/trace. */
@@ -123,6 +125,7 @@ export type AgentGraphResult = {
     proposalReference?: GraphPurchaseReference;
     purchaseRequestId?: string;
     d4ThresholdScenario?: D4ThresholdScenario;
+    productEvidence?: z.infer<typeof productInventoryEvidenceSchema>[];
 };
 
 type Operations = {
@@ -229,6 +232,7 @@ const State = Annotation.Root({
     approvalBoundary: Annotation<ProposalReviewObservation | undefined>(),
     proposalReference: Annotation<GraphPurchaseReference | undefined>(),
     purchaseRequestId: Annotation<string | undefined>(),
+    productEvidence: Annotation<z.infer<typeof productInventoryEvidenceSchema>[]>({ reducer: (_left, right) => right, default: () => [] }),
     scenarioAnalysis: Annotation<StocktakeScenarioAnalysis | undefined>(),
     d4Context: Annotation<D4Context | undefined>(),
     d4Plan: Annotation<D4Plan | undefined>(),
@@ -325,7 +329,8 @@ export function compileAgentLangGraph(ops: Operations) {
                 await ops.authorize(state.request.actorId, 'agent.run');
                 return { ...await emit(state, 'intake',
                     state.request.proposalReview && !state.request.jointReview ?
-                        'backend_proposal_review' : 'data_collector', 'AUTHORIZED') };
+                        'backend_proposal_review' : state.request.productIds?.length ?
+                            'product_collector' : 'data_collector', 'AUTHORIZED') };
             } catch (error) {
                 return { ...await emit(state, 'intake', 'audit', 'DENIED', errorCode(error)),
                     status: 'HELD_POLICY' as const, errorCode: errorCode(error) };
@@ -369,6 +374,116 @@ export function compileAgentLangGraph(ops: Operations) {
                     status: 'HELD_POLICY' as const, errorCode: 'BACKEND_PROPOSAL_UNVERIFIED' };
             }
         })
+        .addNode('product_collector', async state => {
+            const ids = state.request.productIds ?? [];
+            if (!ids.length || ids.length > 4 || new Set(ids).size !== ids.length ||
+                ids.some(id => !/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(id))) {
+                return { ...await emit(state, 'product_collector', 'audit', 'SCOPE_REJECTED',
+                    'INVALID_INVENTORY_SCOPE'), status: 'HELD_POLICY' as const,
+                    errorCode: 'INVALID_INVENTORY_SCOPE' };
+            }
+            const evidence: z.infer<typeof productInventoryEvidenceSchema>[] = [];
+            const outcomes: ToolOutcome[] = [];
+            for (const productId of ids) {
+                const result = await ops.dispatchRead(state.request.actorId,
+                    'getProductInventoryEvidence', { productId }, '1.0.0');
+                outcomes.push(result);
+                const parsed = result.ok ? productInventoryEvidenceSchema.safeParse(result.output) : null;
+                if (!result.ok || !result.evidence.validated ||
+                    result.evidence.mode !== 'BACKEND' || !parsed?.success ||
+                    parsed.data.productId !== productId ||
+                    parsed.data.available !== parsed.data.physical - parsed.data.reserved ||
+                    parsed.data.batches.reduce((sum, batch) => sum + batch.quantity, 0) !== parsed.data.physical) {
+                    return { ...await emit(state, 'product_collector', 'audit',
+                        'BACKEND_READ_REJECTED', 'PRODUCT_EVIDENCE_UNVERIFIED'),
+                        toolResults: outcomes, status: 'HELD_POLICY' as const,
+                        errorCode: 'PRODUCT_EVIDENCE_UNVERIFIED' };
+                }
+                evidence.push(parsed.data);
+            }
+            return { ...await emit(state, 'product_collector', 'product_analysis',
+                'BACKEND_READ_VERIFIED'), productEvidence: evidence, toolResults: outcomes };
+        })
+        .addNode('product_analysis', async state => {
+            const now = ops.now();
+            const codes = new Set<string>();
+            for (const row of state.productEvidence) {
+                const usable = Math.max(0, row.batches.filter(batch => Date.parse(batch.expirationDate) > now)
+                    .reduce((sum, batch) => sum + batch.quantity, 0) - row.reserved);
+                if (usable <= row.minThreshold) codes.add('PRODUCT_LOW_STOCK');
+                if (usable <= 0) codes.add('PRODUCT_OUT_OF_STOCK');
+                if (row.batches.some(batch => Date.parse(batch.expirationDate) <= now && batch.quantity > 0))
+                    codes.add('PRODUCT_EXPIRED_BATCH');
+                if (row.batches.some(batch => Date.parse(batch.expirationDate) > now &&
+                    Date.parse(batch.expirationDate) <= now + 7 * 86400000 && batch.quantity > 0))
+                    codes.add('PRODUCT_NEAR_EXPIRY');
+                if (!row.suppliers.length) codes.add('PRODUCT_SUPPLIER_MISSING');
+                else if (!row.suppliers.some(supplier => supplier.purchaseUnit &&
+                    supplier.conversionQuantity && supplier.conversionTargetUnit === row.unit &&
+                    supplier.price > 0)) codes.add('PRODUCT_SUPPLIER_TERMS_UNVERIFIED');
+                if (row.openPurchaseRequests.length) codes.add('PRODUCT_OPEN_PURCHASE_REQUEST');
+                if (row.outstandingPurchaseOrders.some(order => order.outstandingBase > 0))
+                    codes.add('PRODUCT_INBOUND_UNVERIFIED');
+                if (!row.forecast || row.forecast.validationStatus !== 'VALIDATED_ON_OBSERVED_USAGE')
+                    codes.add('PRODUCT_SPARSE_DEMAND');
+            }
+            const classifications = [...codes].sort();
+            const hold = !codes.has('PRODUCT_LOW_STOCK') ||
+                classifications.some(code => ['PRODUCT_EXPIRED_BATCH', 'PRODUCT_NEAR_EXPIRY',
+                    'PRODUCT_SUPPLIER_MISSING', 'PRODUCT_SUPPLIER_TERMS_UNVERIFIED',
+                    'PRODUCT_OPEN_PURCHASE_REQUEST',
+                    'PRODUCT_INBOUND_UNVERIFIED', 'PRODUCT_SPARSE_DEMAND'].includes(code));
+            if (hold) return { ...await emit(state, 'product_analysis', 'audit',
+                'POLICY_HOLD', classifications[0] ?? 'PRODUCT_NO_PURCHASE_NEEDED'),
+                classifications, status: 'HELD_POLICY' as const };
+            return { ...await emit(state, 'product_analysis', 'product_llm_selection',
+                'ANALYSIS_VERIFIED'), classifications };
+        })
+        .addNode('product_llm_selection', async state => {
+            const row = state.productEvidence[0];
+            if (!row || state.productEvidence.length !== 1 || !ops.selectD4LlmRead) {
+                return { ...await emit(state, 'product_llm_selection', 'audit',
+                    'POLICY_HOLD', 'PRODUCT_LLM_SELECTION_UNAVAILABLE'),
+                    status: 'HELD_POLICY' as const };
+            }
+            try {
+                const selected = await ops.selectD4LlmRead(state.request.actorId,
+                    [{ id: 'product-read', tool: 'getProductInventoryEvidence', version: '1.0.0',
+                        input: { productId: row.productId }, dependsOn: [] }],
+                    'Verify current packaged-product stock before read-only purchasing review.');
+                if (selected.tool !== 'getProductInventoryEvidence' || !selected.proof)
+                    throw new Error('PRODUCT_LLM_SELECTION_UNVERIFIED');
+                const event: AgentGraphEvent = { node: 'product_llm_selection', edge: 'product_registry',
+                    status: 'NATIVE_TOOL_CALL_VERIFIED', at: new Date().toISOString(),
+                    tool: selected.tool, nativeSelection: selected.proof };
+                await ops.checkpoint(event);
+                return { trace: [event] };
+            } catch {
+                return { ...await emit(state, 'product_llm_selection', 'audit',
+                    'NATIVE_TOOL_CALL_HELD', 'PRODUCT_LLM_SELECTION_UNVERIFIED'),
+                    status: 'HELD_POLICY' as const };
+            }
+        })
+        .addNode('product_registry', async state => {
+            const row = state.productEvidence[0]!;
+            const result = await ops.dispatchRead(state.request.actorId,
+                'getProductInventoryEvidence', { productId: row.productId }, '1.0.0');
+            const parsed = result.ok ? productInventoryEvidenceSchema.safeParse(result.output) : null;
+            if (!result.ok || !result.evidence.validated || result.evidence.mode !== 'BACKEND' ||
+                !parsed?.success || parsed.data.productId !== row.productId ||
+                parsed.data.sourceVersion !== row.sourceVersion) {
+                return { ...await emit(state, 'product_registry', 'audit',
+                    'OBSERVATION_HELD', 'PRODUCT_SOURCE_CHANGED'),
+                    toolResults: [...state.toolResults, result], status: 'HELD_POLICY' as const };
+            }
+            return { ...await emit(state, 'product_registry', 'product_evaluation',
+                'REGISTERED_READ_VERIFIED'), toolResults: [...state.toolResults, result] };
+        })
+        .addNode('product_evaluation', async state => ({
+            ...await emit(state, 'product_evaluation', 'audit',
+                'HUMAN_REVIEW_REQUIRED_NO_WRITE', 'PRODUCT_PURCHASING_POLICY_UNAPPROVED'),
+            status: 'HELD_POLICY' as const
+        }))
         .addNode('data_collector', async state => {
             try {
                 await ops.authorize(state.request.actorId, 'inventory.read');
@@ -1019,6 +1134,7 @@ export function compileAgentLangGraph(ops: Operations) {
                             forecastConfidence: observation.forecastConfidence,
                             demandWindowDays: observation.demandWindowDays,
                             observedConsumptionMovements: observation.observedConsumptionMovements,
+                            ...(observation.forecast ? { forecast: observation.forecast } : {}),
                             incomingPurchaseOrders: observation.incomingPurchaseOrders,
                             outstandingPurchaseRequests: observation.outstandingPurchaseRequests,
                             outstandingPurchaseRequestsTruncated: observation.outstandingPurchaseRequestsTruncated,
@@ -1578,8 +1694,14 @@ export function compileAgentLangGraph(ops: Operations) {
         .addConditionalEdges('intake', s => s.errorCode ? 'audit' :
             s.request.purchaseFlow && s.request.mode === 'RESUME' && s.proposalReference
                 ? 'd4_proposal_observe' :
-            s.request.proposalReview && !s.request.jointReview ? 'backend_proposal_review' : 'data_collector')
+            s.request.proposalReview && !s.request.jointReview ? 'backend_proposal_review' :
+                s.request.productIds?.length ? 'product_collector' : 'data_collector')
         .addEdge('backend_proposal_review', 'audit')
+        .addConditionalEdges('product_collector', s => s.errorCode ? 'audit' : 'product_analysis')
+        .addConditionalEdges('product_analysis', s => s.status === 'HELD_POLICY' ? 'audit' : 'product_llm_selection')
+        .addConditionalEdges('product_llm_selection', s => s.status === 'HELD_POLICY' ? 'audit' : 'product_registry')
+        .addConditionalEdges('product_registry', s => s.status === 'HELD_POLICY' ? 'audit' : 'product_evaluation')
+        .addEdge('product_evaluation', 'audit')
         .addConditionalEdges('data_collector', s => s.errorCode ? 'audit' : 'perception_collection')
         .addConditionalEdges('perception_collection', s => s.errorCode ? 'audit' : 'inventory_analysis')
         .addConditionalEdges('inventory_analysis', s =>
@@ -1649,6 +1771,7 @@ export function graphResult(state: typeof State.State): AgentGraphResult {
         ...(state.anomalies.length ? { anomalies: state.anomalies } : {}),
         ...(state.replanning.length ? { replanning: state.replanning } : {}),
         ...(state.perception.length ? { perception: state.perception } : {}),
+        ...(state.productEvidence.length ? { productEvidence: state.productEvidence } : {}),
         ...(state.execution ? { execution: state.execution } : {}),
         ...(state.approvalBoundary ? { approvalBoundary: state.approvalBoundary } : {}),
         ...(state.scenarioAnalysis ? { scenarioAnalysis: state.scenarioAnalysis } : {}),

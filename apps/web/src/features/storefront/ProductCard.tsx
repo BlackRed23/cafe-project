@@ -12,7 +12,7 @@ interface ProductCardProps {
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }) => {
-  const imgUrl = [product.imageUrl, product.image_url].find((url) => typeof url === "string" && url.trim())?.trim();
+  const imgUrl = product.imageUrl?.trim();
   const [failedImage, setFailedImage] = useState<string | undefined>();
   const isActive = product.isActive !== false && product.is_active !== false;
   const isOutOfStock = isProductOutOfStock(product);

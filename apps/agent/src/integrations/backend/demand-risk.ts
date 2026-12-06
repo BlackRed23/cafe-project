@@ -3,6 +3,7 @@ import { requireAgentUser, requireInternalSecret } from '../../internal-auth';
 import { requireRestrictedReadScope, restrictedReadToken } from './restricted-read-identity';
 import type { InventoryRow } from '../../workflows/planning/replenishment';
 import type { BackendRiskEvidence, BackendRiskObservation } from './risk-evidence';
+import { demandForecastSchema } from '../../tools/contracts/tool-contracts';
 export { backendRiskEvidenceSchema } from './risk-evidence';
 
 /**
@@ -24,7 +25,8 @@ const risk = z.object({
         observedConsumptionDays: z.number().int().nonnegative(),
         dailyRate: z.number().finite().nonnegative(),
         confidence: z.enum(['LOW', 'MEDIUM', 'HIGH']),
-        trend: z.enum(['RISING', 'FALLING', 'STABLE', 'UNKNOWN'])
+        trend: z.enum(['RISING', 'FALLING', 'STABLE', 'UNKNOWN']),
+        forecast: demandForecastSchema.optional()
     }),
     supplyTiming: z.object({ codes: z.array(code).max(40) }),
     inboundOutstandingBase: z.number().finite().nonnegative(),
@@ -72,18 +74,25 @@ export async function fetchBackendRiskJson(url: URL, token: string): Promise<unk
     // paths, proposals, approvals, purchasing writes or supplier dispatches.
     const allowedRead =
         /^\/api\/agent\/internal\/demand-risk\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(url.pathname) ||
+        /^\/api\/agent\/internal\/products\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}\/inventory-evidence$/.test(url.pathname) ||
         /^\/api\/agent\/internal\/ingredients\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}\/(open-purchase-requests|reconcile-purchase-demand)$/.test(url.pathname) ||
         /^\/api\/agent\/internal\/ingredients\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}\/supplier-eligibility$/.test(url.pathname);
     if (!['127.0.0.1', 'localhost', 'api', 'cafe-api', 'host.docker.internal'].includes(url.hostname) ||
         !['http:', 'https:'].includes(url.protocol) || !allowedRead ||
         url.username || url.password || url.hash || !token) throw new Error('BACKEND_RISK_UNVERIFIED');
     for (let attempt = 0; attempt < 2; attempt++) {
+        const started = Date.now();
+        const diagnostic = (status: string, details: { httpStatus?: number; errorType?: string } = {}) =>
+            console.info('[AgentBackendRead]', JSON.stringify({ path: url.pathname, method: 'GET',
+                attempt: attempt + 1, status, timeoutMs: 4500, durationMs: Date.now() - started, ...details }));
+        diagnostic('START');
         try {
             const result = await fetch(url, {
                 headers: { 'x-agent-internal-token': token, accept: 'application/json',
                     ...(restrictedReadToken() ? { 'x-agent-read-attestation': restrictedReadToken()! } : {}) },
                 redirect: 'error', signal: AbortSignal.timeout(4500)
             });
+            diagnostic('HTTP_RESPONSE', { httpStatus: result.status });
             if (result.status === 503 && attempt === 0) continue;
             if (result.status !== 200 || !result.headers.get('content-type')?.includes('application/json')) {
                 throw new Error('BACKEND_RISK_UNVERIFIED');
@@ -91,10 +100,13 @@ export async function fetchBackendRiskJson(url: URL, token: string): Promise<unk
             if (Number(result.headers.get('content-length') ?? 0) > 65536) throw new Error('BACKEND_RISK_UNVERIFIED');
             const raw = await result.text();
             if (Buffer.byteLength(raw, 'utf8') > 65536) throw new Error('BACKEND_RISK_UNVERIFIED');
-            return JSON.parse(raw);
+            const data = JSON.parse(raw);
+            diagnostic('JSON_READ');
+            return data;
         } catch (error) {
             const timeoutOrNetwork = error instanceof Error &&
                 (['TimeoutError', 'AbortError', 'TypeError'].includes(error.name));
+            diagnostic('FAILED', { errorType: timeoutOrNetwork && error instanceof Error ? error.name : 'UNVERIFIED_RESPONSE' });
             if (attempt === 0 && timeoutOrNetwork) continue;
             throw new Error('BACKEND_RISK_UNVERIFIED');
         }
@@ -149,6 +161,7 @@ export async function readBackendPerceptionRisk(actorId: string, inventory: Inve
             forecastConfidence: data.demand.confidence,
             demandWindowDays: data.demand.evidenceWindowDays,
             observedConsumptionMovements: data.demand.observedMovements,
+            ...(data.demand.forecast ? { forecast: data.demand.forecast } : {}),
             incomingPurchaseOrders: data.incoming.map(item => ({
                 purchaseOrderId: item.purchaseOrderId,
                 unreceivedBase: String(item.unreceivedBase),

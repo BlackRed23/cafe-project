@@ -13,6 +13,37 @@ import { createD4LiveToolBindings } from './d4-tool-bindings';
 import { requireInternalSecret } from '../../internal-auth';
 import { backendReadBaseUrl, fetchBackendRiskJson } from '../../integrations/backend/demand-risk';
 import { TOOL_CONTRACTS } from '../contracts/tool-contracts';
+import { requireRestrictedProductReadScope } from '../../integrations/backend/restricted-read-identity';
+
+export function createLiveProductReadRegistry(productIds: readonly string[], principal = 'SYSTEM_READ_ONLY') {
+    const scope = new Set(productIds);
+    if (!scope.size || scope.size > 4 ||
+        [...scope].some(id => !/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(id)))
+        throw new Error('INVALID_INVENTORY_SCOPE');
+    return createToolRegistry({
+        authorize: async (actor, permission) => {
+            if (actor !== principal || permission !== 'inventory.read')
+                throw Object.assign(new Error('FORBIDDEN'), { statusCode: 403 });
+            return principal === 'SYSTEM_READ_ONLY' ? actor : requireAgentUser(actor, ['ADMIN']);
+        },
+        productInventory: async productId => {
+            if (!scope.has(productId))
+                throw Object.assign(new Error('FORBIDDEN'), { statusCode: 403 });
+            if (principal === 'SYSTEM_READ_ONLY') requireRestrictedProductReadScope(principal, productId);
+            else await requireAgentUser(principal, ['ADMIN']);
+            const url = new URL(`/api/agent/internal/products/${encodeURIComponent(productId)}/inventory-evidence`,
+                backendReadBaseUrl());
+            url.searchParams.set('actorId', principal);
+            const payload = await fetchBackendRiskJson(url, requireInternalSecret());
+            const parsed = TOOL_CONTRACTS.getProductInventoryEvidence.output.safeParse(
+                (payload as { data?: unknown } | null)?.data);
+            if (!parsed.success || parsed.data.productId !== productId ||
+                Math.abs(Date.now() - Date.parse(parsed.data.capturedAt)) > 300000)
+                throw new Error('PRODUCT_EVIDENCE_UNVERIFIED');
+            return parsed.data;
+        }
+    }, 'BACKEND');
+}
 
 const bounded = (value: Prisma.Decimal | number): number => {
     const number = Number(value);

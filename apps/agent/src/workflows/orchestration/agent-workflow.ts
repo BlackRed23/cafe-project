@@ -317,6 +317,8 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
             prompt: z.string().trim().min(1).max(10000),
             budget: z.number().int().nonnegative().max(1000000),
             mode: z.enum(['PLAN', 'RESUME']),
+            productIds: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/))
+                .min(1).max(4).optional(),
             replenishment: z.strictObject({
                 supplierId: z.string().trim().min(1),
                 unitCosts: z.record(z.string(), z.string())
@@ -370,6 +372,7 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
         const inputHash = createHash('sha256').update(canonical({
             actorId: request.actorId, prompt: request.prompt, budget: request.budget,
             replenishment: request.replenishment ?? null, readTools: request.readTools ?? [],
+            productIds: request.productIds ?? [],
             proposalReview: request.proposalReview ?? null,
             ...(request.jointReview ? { jointReview: true } : {}),
             ...(request.d4Intelligence ? { d4Intelligence: true } : {}),
@@ -504,7 +507,7 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                     },
                     proposalReview: this.readBusiness.inspectProposal
                 } : {}),
-            ...(request.d4Intelligence && this.readOnlyGraphExecution &&
+            ...((request.d4Intelligence || request.productIds?.length) && this.readOnlyGraphExecution &&
                 process.env.AGENT_GRAPH_LLM_READ_PLANNER === 'YES' && this.llm.planDynamic
                 ? { selectD4LlmRead: async (actor: string,
                     steps: import('../planning/d4-purchasing-intelligence').D4PlanStep[],
@@ -534,8 +537,18 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                         'This is analysis only: no purchase, approval, or writes. Allowed verified inputs: ' +
                         JSON.stringify(steps.map(step => ({ tool: step.tool, input: step.input })));
                     let diagnostic: import('../../integrations/llm/native-tool-planner').NativePlannerDiagnostic | undefined;
+                    console.info('[AgentLLM]', JSON.stringify({ graphId, requestId: request.requestId,
+                        status: 'START', candidates: allowed.map(tool => tool.name) }));
                     const proposal = await this.llm.planDynamic!(prompt, allowed,
-                        { toolChoicePolicy: 'REQUIRES_TOOL', onDiagnostic: event => { diagnostic = event; } });
+                        { toolChoicePolicy: 'REQUIRES_TOOL', onDiagnostic: event => {
+                            diagnostic = event;
+                            console.info('[AgentLLM]', JSON.stringify({ graphId, requestId: request.requestId,
+                                providerRequestId: event.requestId, status: event.validationStatus,
+                                httpStatus: event.httpStatus, selectedTool: event.selectedTool,
+                                toolCallsCount: event.toolCallsCount, durationMs: event.durationMs,
+                                argumentsValidation: event.argumentsValidation,
+                                dynamicPlanValidation: event.dynamicPlanValidation }));
+                        } });
                     validateDynamicPlan(proposal);
                     if (proposal.steps.length !== 1 || proposal.steps[0]!.dependsOn.length !== 0 ||
                         !steps.some(step => step.tool === proposal.steps[0]!.tool &&
@@ -998,6 +1011,16 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                     }
                     run.updatedAt = this.clock().toISOString();
                 });
+                if (this.readOnlyGraphExecution && (request.d4Intelligence || request.productIds?.length)) {
+                    console.info('[AgentGraph]', JSON.stringify({ graphId, requestId: request.requestId,
+                        node: event.node, next: event.edge, status: event.status, code: event.code,
+                        tool: event.tool, attempt: event.d4Step?.attempt ?? event.attempt,
+                        durationMs: event.d4Step?.evidence.durationMs,
+                        plannedTools: event.d4Plan?.steps.map(step => step.tool),
+                        decision: event.d4Recommendation?.status,
+                        reasons: event.d4Recommendation?.reasons,
+                        recordedAt: event.at }));
+                }
             }
         });
         try {

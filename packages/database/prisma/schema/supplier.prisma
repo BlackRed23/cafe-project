@@ -60,3 +60,24 @@ model SupplierProduct {
 
   @@unique([supplierId, productId])
 }
+
+// Append-only sourcing observations. The mapping snapshot is retained even
+// when a catalog link is later edited or removed; old records are not offers.
+model SupplierSupplyEvidence {
+  id                   String   @id @default(cuid())
+  mappingId            String
+  itemType             String
+  itemId               String
+  supplierId           String
+  mappingUpdatedAt     DateTime
+  kind                 String
+  minimumShelfLifeDays Int?
+  availablePacks       Int?
+  deliveryAt           DateTime?
+  validUntil           DateTime?
+  evidenceReference    String
+  recordedById         String
+  recordedAt           DateTime @default(now())
+
+  @@index([mappingId, itemType, kind, recordedAt])
+}

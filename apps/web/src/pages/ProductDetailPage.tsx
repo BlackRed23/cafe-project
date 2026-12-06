@@ -88,7 +88,7 @@ export const ProductDetailPage: React.FC = () => {
     );
   }
 
-  const imgUrl = [product.imageUrl, product.image_url].find((url) => typeof url === "string" && url.trim())?.trim();
+  const imgUrl = product.imageUrl?.trim();
   const stockCount = product.inventory?.quantity;
   const isOutOfStock = stockCount !== undefined && stockCount <= 0;
   const cartQuantity = items.find(item => item.product.id === product.id)?.quantity || 0;

@@ -11,8 +11,7 @@ export interface Product {
   price: number;
   costPrice?: number;
   unit: string;
-  imageUrl?: string;
-  image_url?: string;
+  imageUrl?: string | null;
   categoryId?: string;
   category_id?: string;
   category?: Category;

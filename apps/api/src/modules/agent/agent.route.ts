@@ -16,13 +16,16 @@ import { purchaseProposalService } from './purchase-proposal.service';
 import { readIngredientDemandRisk } from './ingredient-demand-risk';
 import { sendSuccess } from '../../common/response';
 import { HttpError } from '../../common/http-error';
-import { prisma } from '@cafe-project/database';
+import { prisma, demandWindow, readVerifiedDemandLedger, readDemandForecast, consumedLedgerQuantity, DemandHistoryError } from '@cafe-project/database';
 import { z } from 'zod';
 import { createAgentFrontendSummaryRouter } from './agent-frontend-summary.route';
 import { readIngredientSupplierEligibility } from '../supplier/supplier-eligibility.read';
 import { createGraphPurchasingAdminRouter } from './graph-purchasing-admin';
 import { getOpenPurchaseRequests, reconcilePurchaseDemand } from '../purchase/purchase.service';
 import { authorizeRestrictedAgentRead } from './agent-read-attestation';
+import { authorizeRestrictedAgentProductRead } from './agent-read-attestation';
+import { createHash } from 'node:crypto';
+import { automaticDraftSchema, createAutomaticPurchaseDraft } from '../purchase/automatic-purchase-draft.service';
 
 const router = Router();
 router.use(createAgentFrontendSummaryRouter());
@@ -40,6 +43,96 @@ const readActor = async (req: Request, actorId: string, ingredientId: string) =>
     if (!actor?.isActive || actor.role !== 'ADMIN') throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
 };
 const agentReadQuery = z.strictObject({ actorId: z.string().trim().min(1).max(120) });
+router.post('/internal/pending-purchase-requests', requireProposalService,
+    asyncHandler(async (req, res) => {
+        const parsed = automaticDraftSchema.safeParse(req.body);
+        if (!parsed.success) throw new HttpError(400, 'Dữ liệu yêu cầu nhập tự động không hợp lệ.');
+        if (process.env.AGENT_AUTO_PENDING_PR !== 'YES')
+            throw new HttpError(403, 'Chưa bật chế độ tự động lập PR chờ duyệt.');
+        const input = parsed.data;
+        let requesterId = input.actorId;
+        if (input.actorId === 'SYSTEM_READ_ONLY') {
+            const claim = input.itemType === 'INGREDIENT'
+                ? await authorizeRestrictedAgentRead(req, input.itemId)
+                : await authorizeRestrictedAgentProductRead(req, input.itemId);
+            requesterId = claim.businessActorId ?? process.env.AGENT_AUTO_PR_REQUESTER_ID ?? '';
+            if (!requesterId) throw new HttpError(409, 'Chưa cấu hình người phụ trách PR định kỳ.');
+            sendSuccess(res, 200, 'Kết quả lập PR chờ duyệt.',
+                await createAutomaticPurchaseDraft(input, { requesterId, scanSessionId: claim.scanSessionId }));
+        } else {
+            const actor = await prisma.user.findUnique({ where: { id: requesterId }, select: { role: true, isActive: true } });
+            if (actor?.role !== 'ADMIN' || !actor.isActive) throw new HttpError(403, 'Không có quyền phân tích.');
+            sendSuccess(res, 200, 'Kết quả lập PR chờ duyệt.',
+                await createAutomaticPurchaseDraft(input, { requesterId }));
+        }
+    }));
+router.get('/internal/products/:productId/inventory-evidence', requireProposalService,
+    asyncHandler(async (req, res) => {
+        const parsed = agentReadQuery.safeParse(req.query);
+        if (!parsed.success)
+            throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
+        const productId = req.params.productId;
+        if (parsed.data.actorId === 'SYSTEM_READ_ONLY') await authorizeRestrictedAgentProductRead(req, productId);
+        else await readActor(req, parsed.data.actorId, productId);
+        const inventory = await prisma.inventory.findUnique({ where: { productId },
+            include: { product: { include: { supplierProducts: { include: { supplier: true } } } },
+                batches: { orderBy: [{ expirationDate: 'asc' }, { id: 'asc' }] } } });
+        if (!inventory || inventory.product.requiresRecipe !== false || !inventory.product.isActive || inventory.product.deletedAt)
+            throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
+        const asOf = new Date();
+        const { windowStart: since } = demandWindow(asOf, 30);
+        const [requests, orders, demandHistory] = await Promise.all([
+            prisma.purchaseRequestItem.findMany({ where: { productId,
+                request: { status: { in: ['PENDING', 'APPROVED', 'SENT'] } } },
+                select: { id: true, requestId: true, quantity: true, quantityReceived: true,
+                    request: { select: { status: true } } } }),
+            prisma.purchaseOrderItem.findMany({ where: { requestItem: { productId },
+                purchaseOrder: { status: { notIn: ['CANCELLED', 'REJECTED', 'COMPLETED'] } } },
+                select: { id: true, purchaseOrderId: true, quantityOrdered: true, quantityReceived: true,
+                    conversionToBase: true } }),
+            prisma.$transaction(async tx => ({
+                consumed: await readVerifiedDemandLedger(tx, 'PRODUCT', productId, since, asOf),
+                forecast: await readDemandForecast(tx, 'PRODUCT', productId, asOf)
+            }),
+                { isolationLevel: 'RepeatableRead', timeout: 4000 }).catch(error => {
+                    if (error instanceof DemandHistoryError) throw new HttpError(409, error.code, 'BLOCKED');
+                    throw error;
+                })
+        ]);
+        const { consumed, forecast } = demandHistory;
+        const physical = inventory.quantity, reserved = inventory.reservedStock;
+        const batches = inventory.batches.map(batch => ({ id: batch.id, quantity: batch.quantity,
+            expirationDate: batch.expirationDate.toISOString() }));
+        if (physical < 0 || reserved < 0 || reserved > physical ||
+            batches.reduce((sum, batch) => sum + batch.quantity, 0) !== physical)
+            throw new HttpError(409, 'ANOMALOUS_INVENTORY');
+        const evidence = {
+            productId, inventoryId: inventory.id, sku: inventory.product.sku,
+            unit: inventory.unit, physical, reserved, available: physical - reserved,
+            minThreshold: inventory.minThreshold, batches,
+            suppliers: inventory.product.supplierProducts.filter(link =>
+                link.supplier.status === 'ACTIVE' && !link.supplier.deletedAt).map(link => ({
+                supplierId: link.supplierId, leadTimeDays: link.leadTimeDays,
+                minOrderQuantity: link.minOrderQuantity, purchaseUnit: link.purchaseUnit,
+                conversionQuantity: link.conversionQuantity,
+                conversionTargetUnit: link.conversionTargetUnit,
+                price: Number(link.price) })).sort((a, b) => a.supplierId.localeCompare(b.supplierId)),
+            openPurchaseRequests: requests.map(item => ({ requestItemId: item.id, requestId: item.requestId,
+                status: item.request.status, outstanding: Math.max(0, item.quantity - item.quantityReceived) }))
+                .sort((a, b) => a.requestItemId.localeCompare(b.requestItemId)),
+            outstandingPurchaseOrders: orders.map(item => ({ purchaseOrderItemId: item.id,
+                purchaseOrderId: item.purchaseOrderId,
+                outstandingBase: Math.max(0, item.quantityOrdered - item.quantityReceived) *
+                    Number(item.conversionToBase) }))
+                .sort((a, b) => a.purchaseOrderItemId.localeCompare(b.purchaseOrderItemId)),
+            consumed30d: consumedLedgerQuantity(consumed).toNumber(),
+            consumptionMovements30d: consumed.length,
+            forecast
+        };
+        const sourceVersion = createHash('sha256').update(JSON.stringify(evidence)).digest('hex');
+        sendSuccess(res, 200, 'Verified product inventory evidence; read only.',
+            { ...evidence, sourceVersion, capturedAt: new Date().toISOString() });
+    }));
 router.get('/internal/ingredients/:ingredientId/open-purchase-requests', requireProposalService,
     asyncHandler(async (req, res) => {
         const parsed = agentReadQuery.safeParse(req.query);

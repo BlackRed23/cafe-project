@@ -650,7 +650,6 @@ const LegacyAdminDashboardPage: React.FC = () => {
               {trendingCoffee.map((prod, idx) => {
                 const img =
                   prod.imageUrl ||
-                  prod.image_url ||
                   "/images/product-fallback.jpg";
                 return (
                   <div

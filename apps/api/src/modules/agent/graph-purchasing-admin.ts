@@ -167,6 +167,11 @@ export function createGraphPurchasingAdminRouter() {
             select: { id: true, name: true },
         });
         const names = new Map(ingredients.map(row => [row.id, row.name]));
+        const supplierIds = [...new Set(snapshots.map(({ snapshot }) => snapshot.supplierId))];
+        const suppliers = supplierIds.length ? await prisma.supplier.findMany({
+            where: { id: { in: supplierIds } }, select: { id: true, name: true },
+        }) : [];
+        const supplierNames = new Map(suppliers.map(row => [row.id, row.name]));
         const graphRecords = logs.map(parseLog);
         const graphs = new Map<string, ReturnType<typeof publicGraph>>();
         for (const graph of graphRecords) {
@@ -179,6 +184,7 @@ export function createGraphPurchasingAdminRouter() {
                 const calculation = graph?.d4Recommendation?.confirmed;
                 return {
                     ...publicRevision(revision, snapshot, names.get(snapshot.ingredientId ?? '')),
+                    supplierName: supplierNames.get(snapshot.supplierId) ?? null,
                     graphId: revision.proposalId.slice('graph-'.length),
                     confirmedStock: calculation ? {
                         availableBase: calculation.stockBase, targetBase: calculation.targetBase,

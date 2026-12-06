@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AlertCircle, CheckCircle, Clock, Eye, Info, PauseCircle } from "lucide-react";
 import { agentLogsApi } from "../../api/agentLogs.api";
+import { agentWorkspaceApi } from "../../api/agentWorkspace.api";
+import type { WorkflowRunEvidence } from "../../features/agent/agentWorkspace.types";
 import type { AgentLog, AgentLogsPagination, AgentLogStatus } from "../../types/agentLog.types";
 import { formatDate } from "../../utils/formatDate";
 import { Loading } from "../../components/common/Loading";
@@ -44,6 +46,49 @@ const getLogScanSessionId = (log: AgentLog): string => {
   const value = log.scanSessionId || asRecord(log.input).scanSessionId || asRecord(log.output).scanSessionId;
   return typeof value === "string" ? value : "";
 };
+
+// Keep audit activity separate from the purchasing advice shown in the inventory workspace.
+function WorkflowActivitySummary({ run }: { run: WorkflowRunEvidence }) {
+  const reads = run.events.filter(event => event.verifiedRead);
+  const failed = run.events.filter(event => event.title === "Thực thi công cụ" && event.state === "held");
+  const collected = run.events.some(event => event.title === "Thu thập dữ liệu" && event.state === "verified");
+  const selected = [...new Set(run.events.filter(event =>
+    event.title.startsWith("Mô hình AI chọn công cụ") && event.state === "verified" && event.tool)
+    .map(event => event.tool!))];
+  const recommendation = run.recommendation;
+  return <div className="space-y-3">
+    <p className="font-semibold">{run.ingredients.map(item => item.name || "Nguyên liệu").join(", ") || "Phiên phân tích"}</p>
+    <ol className="space-y-2 list-decimal pl-5">
+      {collected && <li><b>Đọc dữ liệu tồn kho.</b> {run.perception.map(p =>
+        `${run.ingredients.find(item => item.id === p.ingredientId)?.name || "Nguyên liệu"}: tồn khả dụng ${p.availableQuantity} ${p.baseUnit}, đang giữ chỗ ${p.reservedQuantity} ${p.baseUnit}.`).join(" ")}</li>}
+      {run.planVerified && <li><b>Lập và kiểm tra kế hoạch truy vấn.</b> {selected.length > 0 ? `Mô hình AI chọn: ${selected.join("; ")}.` : "Chưa có bằng chứng lựa chọn từ mô hình AI."}</li>}
+      {reads.length > 0 && <li><b>Thực thi và xác minh {reads.length} lượt truy vấn.</b> {[...new Set(reads.map(event => event.tool).filter(Boolean))].join("; ")}.</li>}
+      {failed.length > 0 && <li><b>Ghi nhận {failed.length} lượt truy vấn chưa thành công.</b> Xem thời gian và kết quả từng lần bên dưới.</li>}
+      {run.evaluated && <li><b>Đánh giá dữ liệu nghiệp vụ.</b> {recommendation?.confirmed && run.perception.length === 1
+        ? `Thiếu ${recommendation.confirmed.shortageBase} ${run.perception[0].baseUnit} so với mức tồn mục tiêu trước đối chiếu hàng đang đặt.`
+        : "Đã lưu kết quả đánh giá."}</li>}
+      {run.decisionRecorded && <li><b>Ghi nhận quyết định.</b> {recommendation?.status === "HOLD"
+        ? "Chuyển người quản lý xem xét, chưa đủ căn cứ đặt hàng."
+        : recommendation?.status === "NO_PURCHASE_NEEDED" ? "Chưa cần bổ sung theo đánh giá."
+        : "Đã ghi nhận phương án cần xem xét."} {run.readOnly && "Phiên chỉ đọc, không tự tạo yêu cầu mua hàng."}</li>}
+      {run.auditRecorded && run.checkpointDurable && <li><b>Lưu tiến trình và nhật ký kiểm toán.</b> Đã ghi nhận bằng chứng của phiên.</li>}
+    </ol>
+    {!run.evaluated && <p>{run.reason || "Chưa có bằng chứng hoàn tất đánh giá nghiệp vụ."}</p>}
+    {recommendation?.status === "HOLD" && recommendation.reasons.length > 0 &&
+      <p><b>Lý do dừng:</b> {recommendation.reasons.join(" ")}</p>}
+    {run.replayCached && <p>Phiên sử dụng lại bằng chứng đã lưu, không xác nhận lời gọi công cụ mới.</p>}
+    <details className="space-y-2 rounded-md border border-[var(--admin-line)] p-3">
+      <summary className="cursor-pointer font-semibold">Chi tiết lượt truy vấn và mã đối chiếu</summary>
+      {run.events.filter(event => event.verifiedRead || event.title === "Thực thi công cụ" && event.state === "held")
+        .map(event => <p key={event.order}>{event.tool || event.title} · {event.verifiedRead ? "Đã xác minh" : "Chưa thành công"}
+          {event.attempt !== null ? ` · Lần ${event.attempt}` : ""}{event.durationMs !== null ? ` · ${event.durationMs} ms` : ""}{event.reason ? ` · ${event.reason}` : ""}</p>)}
+      <p className="break-all">Mã phiên quét: {run.scanSessionId}</p>
+      <p className="break-all">Mã phân tích: {run.graphId}</p>
+      <p className="break-all">Mã nhật ký: {run.auditId}</p>
+      <p>Lưu tiến trình: {run.checkpointDurable ? "Đã xác nhận" : "Chưa xác minh"} · Nhật ký kiểm toán: {run.auditRecorded ? "Đã ghi nhận" : "Chưa xác minh"}</p>
+    </details>
+  </div>;
+}
 
 const getAgentActionLabel = (log: AgentLog) => {
   const action = log.action;
@@ -370,6 +415,23 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
   const [showSessionLogs, setShowSessionLogs] = useState(false);
   const [page, setPage] = useState(1);
   const [selectedLog, setSelectedLog] = useState<AgentLog | null>(null);
+  const [selectedEvidence, setSelectedEvidence] = useState<{ logId: string; run: WorkflowRunEvidence | null; error: boolean } | null>(null);
+  const evidenceLog = selectedLog && (selectedLog.action.startsWith("AGENT_LANGGRAPH_") ||
+    selectedLog.action === "SCAN_INVENTORY_SESSION") ? selectedLog : null;
+  useEffect(() => {
+    if (!evidenceLog) return;
+    let active = true;
+    const sessionId = getLogScanSessionId(evidenceLog);
+    agentWorkspaceApi.workflowRuns().then(data => {
+      if (!active) return;
+      const run = data.runs.find(item => item.auditId === evidenceLog.id ||
+        (evidenceLog.action === "SCAN_INVENTORY_SESSION" && !!sessionId && item.scanSessionId === sessionId)) ?? null;
+      setSelectedEvidence({ logId: evidenceLog.id, run, error: false });
+    }).catch(() => {
+      if (active) setSelectedEvidence({ logId: evidenceLog.id, run: null, error: true });
+    });
+    return () => { active = false; };
+  }, [evidenceLog]);
 
   const scanSessionIdParam = searchParams.get("scanSessionId") || "";
   const productIdParam = searchParams.get("productId") || "";
@@ -962,7 +1024,8 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
               <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--admin-ink)]">
                 <Info size={14} className="text-[var(--admin-accent)]" /> Thông tin xử lý
               </h4>
-              <p className="font-semibold text-[var(--admin-ink)]">{getAgentLogDisplayDescription(selectedLog)}</p>
+              {!(evidenceLog && selectedEvidence?.logId === evidenceLog.id && selectedEvidence.run) &&
+                <p className="font-semibold text-[var(--admin-ink)]">{getAgentLogDisplayDescription(selectedLog)}</p>}
               <div className="grid gap-2 text-xs text-[var(--admin-muted)] sm:grid-cols-2">
                 <span>Trạng thái: <b>{getAgentStatusLabel(selectedLog)}</b></span>
                 <span>Hoạt động: <b>{getAgentActionLabel(selectedLog)}</b></span>
@@ -970,6 +1033,13 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
                 <span>Thời gian: <b>{selectedLog.createdAt ? formatDate(selectedLog.createdAt) : "Chưa ghi nhận"}</b></span>
               </div>
             </div>
+
+            {evidenceLog && <section className="space-y-3 rounded-xl border border-[var(--admin-line)] p-4">
+              <h4 className="font-semibold">AI Agent đã thực hiện</h4>
+              {selectedEvidence?.logId !== evidenceLog.id ? <p>Đang tải bằng chứng đã lưu…</p> :
+                selectedEvidence.run ? <WorkflowActivitySummary run={selectedEvidence.run} /> :
+                <p>{selectedEvidence.error ? "Không tải được bằng chứng hoặc không có quyền truy cập." : "Chưa tìm thấy bản ghi phân tích tương ứng trong 30 phiên gần nhất thuộc tài khoản này."} Không suy diễn dữ liệu từ nhật ký khác.</p>}
+            </section>}
 
             {selectedLog.reason === "AGENT_SERVICE_TIMEOUT" && (
               <div className="space-y-1.5">
@@ -980,11 +1050,11 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
               </div>
             )}
 
-            <details className="rounded-xl border border-[var(--admin-line)] p-3 text-xs text-[var(--admin-muted)]">
+            {!(evidenceLog && selectedEvidence?.logId === evidenceLog.id && selectedEvidence.run) && <details className="rounded-xl border border-[var(--admin-line)] p-3 text-xs text-[var(--admin-muted)]">
               <summary className="cursor-pointer font-semibold">Thông tin đối chiếu nhật ký</summary>
               <p className="mt-2 break-all">Mã nhật ký: {selectedLog.id}</p>
               {getLogScanSessionId(selectedLog) && <p className="break-all">Mã phiên kiểm tra: {getLogScanSessionId(selectedLog)}</p>}
-            </details>
+            </details>}
 
 
 

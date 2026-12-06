@@ -1,8 +1,7 @@
 import { HttpError } from '../../common/http-error';
-import { prisma } from '@cafe-project/database';
+import { prisma, Prisma, demandWindow, readDemandLedger, readVerifiedDemandLedger, consumedLedgerQuantity, DemandHistoryError } from '@cafe-project/database';
 import { inventoryRepository, type InventoryRecord, type InventoryTransactionRecord } from './inventory.repository';
 import type { AdjustInventoryInput, ImportInventoryInput, UpdateThresholdInput } from './inventory.validator';
-import { InventoryTransactionType } from '@cafe-project/database';
 import { scanCommittedBusinessEvent, createAgentLogViaAgentService } from '../agent/agent.client';
 import { randomUUID } from 'node:crypto';
 export type InventoryStatus = 'OUT_OF_STOCK' | 'LOW_STOCK' | 'IN_STOCK';
@@ -248,7 +247,7 @@ const getThresholdWarnings = (inputThreshold: number, leadTimeDemand: number, re
     return warnings;
 };
 
-export const getInventories = async (): Promise<InventoryDto[]> => {
+export const getInventories = async (salesAsOf = new Date()): Promise<InventoryDto[]> => {
     const inventories = await inventoryRepository.findMany();
 
     const openPRs = await prisma.purchaseRequestItem.findMany({
@@ -271,24 +270,20 @@ export const getInventories = async (): Promise<InventoryDto[]> => {
         }
     }
 
-    const productIds = inventories.map(inv => inv.productId);
+    const productIds = inventories.filter(inv => inv.product.requiresRecipe === false).map(inv => inv.productId);
     const salesWindowDays = 30;
     const bufferDays = 2;
     const delayBufferDays = 2;
-    const salesWindowStart = new Date();
-    salesWindowStart.setDate(salesWindowStart.getDate() - salesWindowDays);
-
-    const salesGroups = await prisma.inventoryTransaction.groupBy({
-        by: ['productId'],
-        where: {
-            productId: { in: productIds },
-            type: { in: [InventoryTransactionType.ORDER, InventoryTransactionType.SIMULATE_SALE] },
-            createdAt: { gte: salesWindowStart }
-        },
-        _sum: { quantity: true }
-    });
-
-    const salesMap = new Map<string | null, number>(salesGroups.map((g) => [g.productId, Math.abs(Number(g._sum.quantity ?? 0))]));
+    const { windowStart: salesWindowStart, windowEnd } = demandWindow(salesAsOf, salesWindowDays);
+    const salesHistory = await prisma.$transaction(tx =>
+        readDemandLedger(tx, 'PRODUCT', productIds, salesWindowStart, windowEnd),
+        { isolationLevel: 'RepeatableRead', timeout: 4000 });
+    const salesMap = new Map<string, Prisma.Decimal>();
+    for (const row of salesHistory.rows) {
+        if (row.productId) {
+            salesMap.set(row.productId, (salesMap.get(row.productId) ?? new Prisma.Decimal(0)).minus(row.quantity));
+        }
+    }
 
     const supplierProducts = await prisma.supplierProduct.findMany({
         where: {
@@ -308,7 +303,17 @@ export const getInventories = async (): Promise<InventoryDto[]> => {
     return inventories.map(inv => {
         const dto = toInventoryDto(inv);
         const openPR = openPRMap.get(inv.id);
-        
+        const requestFields = {
+            hasOpenPurchaseRequest: !!openPR,
+            openPurchaseRequestId: openPR?.id,
+            openPurchaseRequestCode: openPR?.requestNumber,
+            openPurchaseRequestStatus: openPR?.status
+        };
+        // Keep physical inventory visible. An incomplete demand history must
+        // not produce an apparently verified suggested threshold.
+        if (inv.product.requiresRecipe !== false || salesHistory.truncated ||
+            salesHistory.unverifiedItemIds.has(inv.productId)) return { ...dto, ...requestFields };
+
         const totalSalesInWindow = Number(salesMap.get(inv.productId) ?? 0);
         const avgDailySales = totalSalesInWindow / salesWindowDays;
         const baseDailySales = avgDailySales > 0 ? avgDailySales : 1;
@@ -323,10 +328,7 @@ export const getInventories = async (): Promise<InventoryDto[]> => {
 
         return {
             ...dto,
-            hasOpenPurchaseRequest: !!openPR,
-            openPurchaseRequestId: openPR?.id,
-            openPurchaseRequestCode: openPR?.requestNumber,
-            openPurchaseRequestStatus: openPR?.status,
+            ...requestFields,
             safetyStock,
             leadTimeDemand,
             recommendedThreshold
@@ -508,9 +510,18 @@ export const updateInventoryThreshold = async (input: UpdateThresholdInput): Pro
         throw new HttpError(400, 'Ngưỡng không được âm.');
     }
 
-    const suggestion = await getInventoryThresholdSuggestion(input.inventoryId);
+    let warnings: ThresholdWarning[];
+    try {
+        const suggestion = await getInventoryThresholdSuggestion(input.inventoryId);
+        warnings = getThresholdWarnings(input.minThreshold, suggestion.leadTimeDemand, suggestion.recommendedThreshold);
+    } catch (error) {
+        // A missing/unverified demand history prevents an automatic suggestion,
+        // not the manager's existing manual threshold-setting operation.
+        if (!(error instanceof HttpError) || error.statusCode !== 409 ||
+            !['DEMAND_PROVENANCE_UNVERIFIED', 'DEMAND_HISTORY_TRUNCATED', 'DEMAND_SUBJECT_UNSUPPORTED'].includes(error.code ?? '')) throw error;
+        warnings = [{ level: 'warning', message: 'Lưu ngưỡng do người quản lý thiết lập; chưa có đề xuất ngưỡng từ lịch sử tiêu hao đã xác minh.' }];
+    }
     const updatedInventory = await inventoryRepository.updateThreshold(inventory, input.minThreshold);
-    const warnings = getThresholdWarnings(input.minThreshold, suggestion.leadTimeDemand, suggestion.recommendedThreshold);
     const dto = toInventoryDto(updatedInventory);
 
     return {
@@ -522,8 +533,10 @@ export const updateInventoryThreshold = async (input: UpdateThresholdInput): Pro
     };
 };
 
-export const getInventoryThresholdSuggestion = async (inventoryId: string) => {
+export const getInventoryThresholdSuggestion = async (inventoryId: string, salesAsOf = new Date()) => {
     const inventory = await ensureInventoryExists(inventoryId);
+    if (inventory.product.requiresRecipe !== false)
+        throw new HttpError(409, 'Chỉ tính ngưỡng nhập cho sản phẩm quản lý kho trực tiếp.', 'DEMAND_SUBJECT_UNSUPPORTED');
     const salesWindowDays = 30;
     const bufferDays = 2;
     const delayBufferDays = 2;
@@ -534,19 +547,16 @@ export const getInventoryThresholdSuggestion = async (inventoryId: string) => {
     const leadTimeDays = primarySupplierProduct?.leadTimeDays || 3;
     const effectiveLeadTimeDays = leadTimeDays + delayBufferDays;
 
-    const salesWindowStart = new Date();
-    salesWindowStart.setDate(salesWindowStart.getDate() - salesWindowDays);
+    const { windowStart: salesWindowStart, windowEnd } = demandWindow(salesAsOf, salesWindowDays);
+    const salesTransactions = await prisma.$transaction(tx =>
+        readVerifiedDemandLedger(tx, 'PRODUCT', inventory.productId, salesWindowStart, windowEnd),
+        { isolationLevel: 'RepeatableRead', timeout: 4000 }).catch(error => {
+            if (error instanceof DemandHistoryError) throw new HttpError(409,
+                'Chưa đủ dữ liệu tiêu hao đã xác minh để đề xuất ngưỡng tồn kho.', error.code);
+            throw error;
+        });
 
-    const salesTransactions = await prisma.inventoryTransaction.aggregate({
-        where: {
-            productId: inventory.productId,
-            type: { in: [InventoryTransactionType.ORDER, InventoryTransactionType.SIMULATE_SALE] },
-            createdAt: { gte: salesWindowStart }
-        },
-        _sum: { quantity: true }
-    });
-
-    const totalSalesInWindow = Math.abs(Number(salesTransactions._sum.quantity ?? 0));
+    const totalSalesInWindow = consumedLedgerQuantity(salesTransactions).toNumber();
     const avgDailySales = totalSalesInWindow / salesWindowDays;
     const baseDailySales = avgDailySales > 0 ? avgDailySales : 1;
     

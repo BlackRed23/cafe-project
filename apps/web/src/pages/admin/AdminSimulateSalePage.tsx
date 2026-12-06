@@ -1,1216 +1,511 @@
-import { schedulePageLoad } from "../../utils/schedulePageLoad";
-import type { SimulationAgentLog, SimulationPurchaseRequest } from "../../api/simulateSale.api";
-
-type PendingRestoreGroup = {
-  productId: string;
-  productName?: string;
-  unit: string;
-  totalDecreasedQuantity: number;
-  transactionIds: string[];
-  stockAfter?: number;
-};
-
-type SimulationProductResult = {
-  productId: string;
-  productName: string;
-  unit: string;
-  simulatedQuantity: number;
-  stockBefore?: number;
-  stockAfter?: number;
-  reservedStock: number;
-  availableBefore?: number;
-  availableAfter?: number;
-  decreasedQuantity: number;
-  minThreshold: number;
-  agentStatus: string;
-  agentMessage: string;
-  agentLogs: SimulationAgentLog[];
-  purchaseRequest?: SimulationPurchaseRequest;
-  transactionId?: string;
-  inventoryId?: string;
-  ingredientIds: string[];
-  scanSessionId?: string;
-};
-
-import { isAxiosError } from "axios";
-import React, { useState, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { CalendarDays, Coffee, Info, Package, Play, Plus, RefreshCw, Shuffle, Trash2 } from "lucide-react";
 import { productsApi } from "../../api/products.api";
-import { inventoryApi } from "../../api/inventory.api";
 import { simulateSaleApi } from "../../api/simulateSale.api";
+import type { PendingRestore, SimulationDay, SimulationItem, SimulationPreview, SimulationResult } from "../../api/simulateSale.api";
+import { getErrorMessage } from "../../api/client";
 import type { Product } from "../../types/product.types";
-import type { Inventory } from "../../types/inventory.types";
 import { Button } from "../../components/common/Button";
-import { Loading } from "../../components/common/Loading";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
-import { Play, Terminal, Mail, RefreshCw, Info } from "lucide-react";
-
+import { Loading } from "../../components/common/Loading";
 import { useToast } from "../../contexts/ToastContext";
+import { schedulePageLoad } from "../../utils/schedulePageLoad";
 
-const LAST_SIMULATION_TRANSACTION_KEY = "lastSimulationTransactionId";
+type Mode = "MANUAL" | "MULTI" | "RANDOM";
+type Period = "ONE_DAY" | "WEEK" | "MONTH" | "CUSTOM_RANGE";
+type Busy = "preview" | "apply" | "restore" | "refresh" | null;
+type Confirmation = { kind: "apply"; days: SimulationDay[]; note: string } |
+  { kind: "restore"; rows: PendingRestore[] };
 
-export const AdminSimulateSalePage: React.FC = () => {
-  const [products, setProducts] = useState<Product[]>([]);
-  const [inventories, setInventories] = useState<Inventory[]>([]);
-  const [selectedProductId, setSelectedProductId] = useState("");
-  const [multiMode, setMultiMode] = useState(false);
-  const [items, setItems] = useState<Array<{ productId: string; quantity: number }>>([]);
-  // inputMode: "MANUAL" = 1 sản phẩm thủ công, "MULTI" = nhiều sản phẩm thủ công, "RANDOM" = random preview
-  const [inputMode, setInputMode] = useState<'MANUAL' | 'MULTI' | 'RANDOM'>('MANUAL');
-  const [randomProductCount, setRandomProductCount] = useState(3);
-  const [randomMinQty, setRandomMinQty] = useState(1);
-  const [randomMaxQty, setRandomMaxQty] = useState(10);
-  const [randomPreviewReady, setRandomPreviewReady] = useState(false);
-  const [simulationMode, setSimulationMode] = useState<"ONE_DAY" | "WEEK" | "MONTH" | "CUSTOM_RANGE">("ONE_DAY");
-  const [dailySimulatedQuantity, setDailySimulatedQuantity] = useState(5);
-  const [startDate, setStartDate] = useState("");
-  const [endDate, setEndDate] = useState("");
-  const [note, setNote] = useState("");
+const MAX_DAYS = 90;
+const MAX_LINES = 2000;
+const MAX_QUANTITY = 1000000;
+const DAY_MS = 86400000;
+const field = "w-full min-w-0 rounded-md border border-[var(--admin-line)] bg-[var(--admin-soft)]! px-3 py-2.5 text-sm font-medium text-[var(--admin-ink)] outline-none transition-colors placeholder:text-[var(--admin-muted)] hover:border-[var(--admin-accent)] focus:border-[var(--admin-accent)] focus:ring-2 focus:ring-[var(--admin-accent)]/25 disabled:opacity-60";
+const label = "mb-1.5 block text-[13px] font-semibold text-[var(--admin-ink)]";
+const panel = "rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-5 sm:p-6";
+const number = (value: number) => value.toLocaleString("vi-VN");
+const dateText = (value: string) => value.split("-").reverse().join("/");
+const today = () => {
+  const parts = new Intl.DateTimeFormat("en", { timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  return ["year", "month", "day"].map(type => parts.find(part => part.type === type)?.value ?? "").join("-");
+};
+const validQty = (value: number) => Number.isSafeInteger(value) && value >= 1 && value <= MAX_QUANTITY;
+const countItems = (days: SimulationDay[]) => days.reduce((sum, day) => sum + day.items.length, 0);
+const sumQuantity = (days: SimulationDay[]) => days.reduce(
+  (sum, day) => sum + day.items.reduce((n, item) => n + item.quantity, 0), 0
+);
+const formatTimestamp = (value?: string) => {
+  if (!value) return "Không có thời điểm";
+  const time = new Date(value);
+  return Number.isFinite(time.getTime()) ? time.toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }) : "Không có thời điểm";
+};
 
-  const [isLoading, setIsLoading] = useState(true);
-  const [showConfirm, setShowConfirm] = useState(false);
-  const [isSimulating, setIsSimulating] = useState(false);
-  const [isRestoring, setIsRestoring] = useState(false);
-  const [apiError, setApiError] = useState<string | null>(null);
+function scenarioDates(period: Period, start: string, end: string): string[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return [];
+  const first = Date.parse(start + "T00:00:00Z");
+  if (!Number.isFinite(first) || new Date(first).toISOString().slice(0, 10) !== start) return [];
+  const count = period === "ONE_DAY" ? 1 : period === "WEEK" ? 7 : period === "MONTH" ? 30 :
+    /^\d{4}-\d{2}-\d{2}$/.test(end) ? (Date.parse(end + "T00:00:00Z") - first) / DAY_MS + 1 : 0;
+  if (!Number.isInteger(count) || count < 1 || count > MAX_DAYS) return [];
+  return Array.from({ length: count }, (_, i) => new Date(first + i * DAY_MS).toISOString().slice(0, 10));
+}
 
+const stockLabel = (kind: "INGREDIENT" | "PRODUCT") => kind === "INGREDIENT" ? "Kho nguyên liệu" : "Kho sản phẩm";
+const productKind = (product?: Product) => product?.requiresRecipe === true ? "INGREDIENT" :
+  product?.requiresRecipe === false ? "PRODUCT" : undefined;
+
+function StockBadge({ kind }: { kind?: "INGREDIENT" | "PRODUCT" }) {
+  return kind ? (
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold ${kind === "INGREDIENT" ? "bg-[light-dark(#fff6df,#40341e)] text-[var(--admin-accent)]" : "bg-[var(--admin-soft)] text-[var(--admin-ink)]"}`}>
+      {kind === "INGREDIENT" ? <Coffee size={13} /> : <Package size={13} />}{stockLabel(kind)}
+    </span>
+  ) : <span className="text-xs text-[var(--admin-muted)]">Chưa xác định loại kho</span>;
+}
+
+export const AdminSimulateSalePage = () => {
   const toast = useToast();
+  const [products, setProducts] = useState<Product[]>([]);
+  const [pending, setPending] = useState<PendingRestore[]>([]);
+  const [catalogReady, setCatalogReady] = useState(false);
+  const [restoreReady, setRestoreReady] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<Busy>(null);
+  const operationLock = useRef(false);
+  const [catalogError, setCatalogError] = useState("");
+  const [restoreError, setRestoreError] = useState("");
+  const [error, setError] = useState("");
+  const [reconcile, setReconcile] = useState(false);
+  const [mode, setMode] = useState<Mode>("MANUAL");
+  const [period, setPeriod] = useState<Period>("ONE_DAY");
+  const [start, setStart] = useState(today);
+  const [end, setEnd] = useState(today);
+  const [manual, setManual] = useState<SimulationItem>({ productId: "", quantity: 5 });
+  const [items, setItems] = useState<SimulationItem[]>([{ productId: "", quantity: 1 }]);
+  const [randomCount, setRandomCount] = useState(3);
+  const [randomMin, setRandomMin] = useState(1);
+  const [randomMax, setRandomMax] = useState(10);
+  const [preview, setPreview] = useState<SimulationPreview | null>(null);
+  const [note, setNote] = useState("");
+  const [result, setResult] = useState<SimulationResult | null>(null);
+  const [restoreProduct, setRestoreProduct] = useState("");
+  const [selectedTransactions, setSelectedTransactions] = useState<string[]>([]);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [restoreOutcome, setRestoreOutcome] = useState("");
 
-  // Multi-product simulation results
-  const [simulationProductResults, setSimulationProductResults] = useState<SimulationProductResult[]>([]);
-
-  const [pendingRestores, setPendingRestores] = useState<PendingRestoreGroup[]>([]);
-  const [selectedRestoreId, setSelectedRestoreId] = useState("");
-
-  const loadData = async (hydratePendingRestore = false) => {
-    try {
-      setIsLoading(true);
-      const [prods, invs, pendingResponse] = await Promise.all([
-        productsApi.getProducts(),
-        inventoryApi.getInventories().catch(() => [] as Inventory[]),
-        hydratePendingRestore ? simulateSaleApi.getPendingRestore().catch(() => null) : Promise.resolve(null),
-      ]);
-      setProducts(prods.filter((p) => p.isActive !== false));
-      setInventories(invs);
-
-      const pendingList = pendingResponse?.pendingRestores || [];
-      if (pendingList.length > 0) {
-        const grouped = new Map<string, PendingRestoreGroup>();
-        for (const t of pendingList) {
-          if (!grouped.has(t.productId)) {
-            grouped.set(t.productId, {
-              productId: t.productId,
-              productName: t.productName,
-              unit: t.unit || "đơn vị",
-              totalDecreasedQuantity: 0,
-              transactionIds: [],
-              stockAfter: t.stockAfter,
-            });
-          }
-          const g = grouped.get(t.productId)!;
-          g.totalDecreasedQuantity += t.decreasedQuantity;
-          g.transactionIds.push(t.transactionId);
-        }
-        setPendingRestores(Array.from(grouped.values()));
-        localStorage.setItem(LAST_SIMULATION_TRANSACTION_KEY, pendingList[0].transactionId);
-      } else {
-        setPendingRestores([]);
-        if (hydratePendingRestore) {
-          localStorage.removeItem(LAST_SIMULATION_TRANSACTION_KEY);
-        }
-      }
-    } catch {
-      setApiError("Không thể tải thông tin sản phẩm và kho.");
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    return schedulePageLoad(() => loadData(true));
-  }, []);
-
-  const getProductAvailableStock = (productId: string): number => {
-    const inv = inventories.find((i) => i.productId === productId);
-    if (inv && typeof inv.sellableQuantity === "number") return inv.sellableQuantity;
-    const prod = products.find((p) => p.id === productId);
-    return Number(prod?.availableStock ?? prod?.inventory?.quantity ?? 0);
-  };
-
-  const selectedInventory = inventories.find((inv) => inv.productId === selectedProductId);
-  const selectedProduct = products.find((p) => p.id === selectedProductId);
-
-  const currentQty = selectedInventory?.quantity ?? selectedProduct?.inventory?.quantity ?? selectedProduct?.availableStock ?? 0;
-  const threshold = selectedInventory?.minThreshold ?? selectedInventory?.min_threshold ?? selectedProduct?.inventory?.min_threshold ?? 5;
-  // Compute availableStock per rules
-  const availableStock = getProductAvailableStock(selectedProductId);
-  const unit = selectedProduct?.unit || "Ly";
-
-  let localNumberOfDays = 1;
-  if (simulationMode === "WEEK") localNumberOfDays = 7;
-  else if (simulationMode === "MONTH") localNumberOfDays = 30;
-  else if (simulationMode === "CUSTOM_RANGE" && startDate && endDate) {
-    const start = new Date(startDate);
-    const end = new Date(endDate);
-    const diffTime = end.getTime() - start.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-    localNumberOfDays = diffDays >= 0 ? diffDays + 1 : 0;
-  } else if (simulationMode === "CUSTOM_RANGE") {
-    localNumberOfDays = 0;
-  }
-  const localSimulatedDemand = localNumberOfDays * (dailySimulatedQuantity || 0);
-
-  const handleSimulate = async () => {
-    // Validate before simulation
-    if (isSimulating) {
-      return;
-    }
-    if (multiMode) {
-      const validItems = items.filter(i => i.productId?.trim() && i.quantity > 0);
-      if (validItems.length === 0) {
-        toast.error('Vui lòng chọn ít nhất một sản phẩm để mô phỏng.');
-        return;
-      }
-      const duplicated = validItems.find((item, idx) =>
-        validItems.findIndex(i => i.productId === item.productId) !== idx
-      );
-      if (duplicated) {
-        toast.error('Không được chọn trùng sản phẩm trong cùng một lần mô phỏng.');
-        return;
-      }
-      const overStock = validItems.find(item => {
-        const available = getProductAvailableStock(item.productId);
-        return item.quantity > (available ?? 0);
-      });
-      if (overStock) {
-        toast.error('Số lượng mô phỏng không được vượt quá tồn kho khả dụng.');
-        return;
-      }
+  const loadData = async () => {
+    setCatalogReady(false);
+    setRestoreReady(false);
+    setPreview(null);
+    setCatalogError("");
+    setRestoreError("");
+    const [catalog, restores] = await Promise.allSettled([
+      productsApi.getProducts(), simulateSaleApi.getPendingRestore()
+    ]);
+    if (catalog.status === "fulfilled") {
+      setProducts(catalog.value.filter(product => product.isActive !== false && !product.deletedAt &&
+        !product.pendingDeleteUntil && typeof product.requiresRecipe === "boolean"));
+      setCatalogReady(true);
     } else {
-      if (!selectedProductId) {
-        toast.error('Vui lòng chọn sản phẩm để mô phỏng.');
-        return;
-      }
-      if (localSimulatedDemand <= 0) {
-        toast.error('Số lượng mô phỏng phải lớn hơn 0.');
-        return;
-      }
-      const available = getProductAvailableStock(selectedProductId);
-      if (localSimulatedDemand > (available ?? 0)) {
-        toast.error('Số lượng mô phỏng không được vượt quá tồn kho khả dụng.');
-        return;
-      }
+      setCatalogError("Không tải được danh mục sản phẩm: " + getErrorMessage(catalog.reason));
     }
-    setIsSimulating(true);
-    setApiError(null);
-    setSimulationProductResults([]);
-
-    try {
-      // Prepare payload based on mode
-      const validSubmittedItems = items.filter(i => i.productId?.trim() && i.quantity > 0);
-      const payload = multiMode
-        ? { items: validSubmittedItems, ...(note.trim() ? { note: note.trim() } : {}) }
-        : { productId: selectedProductId, quantity: localSimulatedDemand, ...(note.trim() ? { note: note.trim() } : {}) };
-      // Call simulate sale API
-      const res = await simulateSaleApi.simulateSale(payload);
-
-      const affectedProducts = res?.affectedProducts ?? (res?.affectedProduct ? [res.affectedProduct] : []);
-      const allLogs = res?.agentLogs ?? res?.agentResults ?? [];
-      const createdPRs = res?.createdPurchaseRequests ?? [];
-      const scanSessionId = res?.scanSessionId;
-
-      // Helper to parse JSON safely
-      const parseJson = (value: unknown): Record<string, unknown> => {
-        if (typeof value === 'string') {
-          try { value = JSON.parse(value); } catch { return {}; }
-        }
-        return value && typeof value === 'object' ? value as Record<string, unknown> : {};
-      };
-
-      // Helper to resolve agent status from logs
-      const resolveAgentStatus = (logs: SimulationAgentLog[]): string => {
-        for (const log of logs) {
-          const output = parseJson(log.output);
-          if (log.result === 'CREATED_PURCHASE_REQUEST' || log.action === 'CREATE_PURCHASE_REQUEST' || output?.action === 'CREATE_PURCHASE_REQUEST') return 'CREATED_PURCHASE_REQUEST';
-        }
-        for (const log of logs) {
-          const output = parseJson(log.output);
-          if (log.result === 'SKIPPED_DUPLICATE' || output?.reason === 'ACTIVE_PR_EXISTS' || log.reasonCode === 'ACTIVE_PR_EXISTS' || log.result === 'ACTIVE_PR_EXISTS') return 'SKIPPED_DUPLICATE';
-        }
-        for (const log of logs) {
-          const output = parseJson(log.output);
-          if (log.result === 'NO_SUPPLIER' || log.result === 'SUPPLIER_NOT_FOUND' || log.result === 'SUPPLIER_PRODUCTS_EMPTY' || output?.reason === 'NO_SUPPLIERS_MAPPED' || output?.reason === 'SUPPLIERS_INACTIVE' || output?.reason === 'SUPPLIER_MISSING') return 'NO_SUPPLIER';
-        }
-        for (const log of logs) {
-          if (log.status === 'FAILED') return 'FAILED';
-        }
-        for (const log of logs) {
-          if (log.reason === 'STOCK_OK' || log.result === 'STOCK_OK' || log.reason === 'ABOVE_THRESHOLD' || log.result === 'ABOVE_THRESHOLD') return 'STOCK_OK';
-        }
-        return logs.length > 0 ? 'PROCESSED' : 'UNKNOWN';
-      };
-
-      // Helper to resolve agent message
-      const resolveAgentMessage = (status: string): string => {
-        switch (status) {
-          case 'CREATED_PURCHASE_REQUEST': return 'Đã tạo yêu cầu nhập hàng';
-          case 'SKIPPED_DUPLICATE': return 'Đã có yêu cầu nhập hàng đang xử lý';
-          case 'NO_SUPPLIER': return 'Thiếu nhà cung cấp hợp lệ';
-          case 'FAILED': return 'Xử lý thất bại';
-          case 'STOCK_OK': return 'Tồn kho an toàn';
-          case 'PROCESSED': return 'Đã xử lý';
-          default: return 'Chưa có kết quả';
-        }
-      };
-
-      // Build submitted items list
-      const submittedItems = multiMode
-        ? items.filter(i => i.productId?.trim() && i.quantity > 0)
-        : [{ productId: selectedProductId, quantity: localSimulatedDemand }];
-
-      // Build per-product results
-      const productResults = submittedItems.map((item) => {
-        const product = products.find(p => p.id === item.productId);
-        const affected = affectedProducts.find((x) => x.productId === item.productId);
-        const inv = inventories.find(i => i.productId === item.productId);
-
-        // Filter agent logs for this product (including its recipe ingredient logs)
-        const productIngredientIds: string[] = Array.isArray(affected?.ingredientIds) ? affected.ingredientIds : [];
-        const productLogs = allLogs.filter((log) => {
-          const input = parseJson(log.input);
-          const output = parseJson(log.output);
-          const logIngId = log.ingredientId || input?.ingredientId || output?.ingredientId;
-          return (
-            log.productId === item.productId ||
-            input?.productId === item.productId ||
-            output?.productId === item.productId ||
-            log.productName === product?.name ||
-            input?.productName === product?.name ||
-            output?.productName === product?.name ||
-            (typeof logIngId === "string" && productIngredientIds.includes(logIngId))
-          );
-        });
-
-        // Find purchase request for this product (or any of its recipe ingredients)
-        const pr = createdPRs.find((p) =>
-          p.productId === item.productId ||
-          p.inventory?.productId === item.productId ||
-          p.items?.some((prItem) =>
-            prItem.inventory?.productId === item.productId ||
-            (prItem.ingredientId && productIngredientIds.includes(prItem.ingredientId))
-          )
-        );
-
-        const agentStatus = resolveAgentStatus(productLogs);
-        const pUnit = product?.unit || affected?.unit || 'Ly';
-
-        const stockBefore = affected?.stockBefore ?? affected?.previousQuantity;
-        const stockAfter = affected?.stockAfter ?? affected?.newQuantity;
-        const reservedBefore = inv?.reservedStock ?? inv?.reserved_stock ?? 0;
-        const availableBefore = stockBefore != null ? stockBefore - reservedBefore : undefined;
-        const availableAfter = stockAfter != null ? stockAfter - reservedBefore : undefined;
-
-        return {
-          productId: item.productId,
-          productName: product?.name ?? affected?.productName ?? 'Sản phẩm',
-          unit: pUnit,
-          simulatedQuantity: item.quantity,
-          stockBefore,
-          stockAfter,
-          reservedStock: reservedBefore,
-          availableBefore,
-          availableAfter,
-          decreasedQuantity: affected?.decreasedQuantity ?? item.quantity,
-          minThreshold: affected?.minThreshold ?? inv?.minThreshold ?? inv?.min_threshold ?? 5,
-          agentStatus,
-          agentMessage: resolveAgentMessage(agentStatus),
-          agentLogs: productLogs,
-          purchaseRequest: pr,
-          transactionId: affected?.transactionId,
-          inventoryId: affected?.inventoryId,
-          ingredientIds: productIngredientIds,
-          scanSessionId: productLogs[0]?.scanSessionId || scanSessionId,
-        };
-      });
-
-      setSimulationProductResults(productResults);
-
-      /* ─── Toast notifications based on response ─── */
-      if (multiMode) {
-        toast.success("Mô phỏng thành công", `Đã mô phỏng ${submittedItems.length} sản phẩm. Xem kết quả chi tiết bên dưới.`);
-      } else {
-        const singleAfter = productResults[0]?.stockAfter ?? 0;
-        toast.success("Mô phỏng thành công", `Tồn kho còn ${singleAfter} ${unit}.`);
-      }
-
-      if (createdPRs.length > 0) {
-        const prCount = createdPRs.length;
-        toast.success("Tạo yêu cầu tự động", prCount === 1
-          ? `AI Agent đã tạo yêu cầu nhập hàng: ${createdPRs[0]?.requestNumber || createdPRs[0]?.id || ''}.`
-          : `AI Agent đã tạo ${prCount} yêu cầu nhập hàng.`);
-      } else {
-        const hasNoSupplier = productResults.some(p => p.agentStatus === 'NO_SUPPLIER');
-        const hasDuplicate = productResults.some(p => p.agentStatus === 'SKIPPED_DUPLICATE');
-        if (hasNoSupplier) {
-          toast.warning("Chưa có nhà cung cấp", "Có sản phẩm chưa được liên kết với nhà cung cấp nên AI Agent không thể tạo yêu cầu nhập hàng.");
-        }
-        if (hasDuplicate) {
-          toast.info("Yêu cầu nhập hàng tồn tại", "Có sản phẩm đã có yêu cầu nhập hàng đang chờ xử lý.");
-        }
-      }
-
-      // Stock warnings
-      const lowStockProducts = productResults.filter(p => (p.stockAfter ?? 0) <= 0);
-      const nearThreshold = productResults.filter(p => (p.stockAfter ?? 0) > 0 && (p.stockAfter ?? 0) < (p.minThreshold ?? 0));
-      if (lowStockProducts.length > 0) {
-        toast.error("Sản phẩm hết hàng", lowStockProducts.length === 1
-          ? `${lowStockProducts[0].productName} đã hết hàng. Vui lòng kiểm tra yêu cầu nhập hàng.`
-          : `${lowStockProducts.length} sản phẩm hết hàng. Vui lòng kiểm tra yêu cầu nhập hàng.`);
-      }
-      if (nearThreshold.length > 0) {
-        toast.warning("Sản phẩm sắp hết hàng", nearThreshold.length === 1
-          ? `${nearThreshold[0].productName} dưới ngưỡng cảnh báo.`
-          : `${nearThreshold.length} sản phẩm dưới ngưỡng cảnh báo.`);
-      }
-
-      // Save transaction ID for restore
-      const firstTransactionId = affectedProducts[0]?.transactionId ?? res?.transactionId;
-      if (firstTransactionId) {
-        localStorage.setItem(LAST_SIMULATION_TRANSACTION_KEY, firstTransactionId);
-      }
-      await loadData(true);
-    } catch (err) {
-      // Case Error toasts
-      const response = isAxiosError<{ message?: string }>(err) ? err.response : undefined;
-      const status = response?.status;
-      const message = response?.data?.message || (err instanceof Error ? err.message : undefined) || "";
-
-      if (status === 400 && (message.toLowerCase().includes("not enough") || message.toLowerCase().includes("inventory") || message.toLowerCase().includes("stock") || message.toLowerCase().includes("không đủ"))) {
-        toast.error("Không đủ tồn kho", message || `Không đủ tồn kho để mô phỏng bán hàng. Tồn kho hiện tại: ${currentQty} ${unit}, yêu cầu: ${localSimulatedDemand} ${unit}.`);
-      } else {
-        toast.error("Lỗi giả lập", "Không thể mô phỏng bán hàng. Vui lòng kiểm tra kết nối server.");
-      }
-
-      setApiError(message || "Lỗi khi chạy giả lập bán hàng.");
-    } finally {
-      setIsSimulating(false);
-      setShowConfirm(false);
-    }
-  };
-
-  const handleRestoreSimulation = async () => {
-    if (!selectedRestoreId || isRestoring) return;
-
-    const itemToRestore = pendingRestores.find(r => r.productId === selectedRestoreId);
-    if (!itemToRestore || !itemToRestore.transactionIds.length) return;
-
-    setIsRestoring(true);
-    setApiError(null);
-
-    try {
-      for (const tId of itemToRestore.transactionIds) {
-        await simulateSaleApi.restoreSimulation(tId);
-      }
-      toast.success("Khôi phục sản phẩm mô phỏng thành công.");
-
-      setSelectedRestoreId("");
-      localStorage.removeItem(LAST_SIMULATION_TRANSACTION_KEY);
-      await loadData(true);
-    } catch (err) {
-      const response = isAxiosError<{ message?: string }>(err) ? err.response : undefined;
-      const status = response?.status;
-      const message = response?.data?.message || (err instanceof Error ? err.message : undefined) || "Không thể khôi phục mô phỏng.";
-      if (status === 409) {
-        toast.warning("Mô phỏng đã được khôi phục", message);
-      } else {
-        toast.error("Khôi phục thất bại", message);
-      }
-      setApiError(message);
-    } finally {
-      setIsRestoring(false);
-    }
-  };
-
-
-  // ---- Random Mode: generate preview items[] ----
-  const handleGenerateRandom = () => {
-    // Validate inputs
-    if (!randomProductCount || randomProductCount < 1) {
-      toast.error('Số sản phẩm không hợp lệ', 'Vui lòng nhập số sản phẩm cần random (tối thiểu 1).');
-      return;
-    }
-    if (!randomMinQty || randomMinQty < 1 || !randomMaxQty || randomMaxQty < 1) {
-      toast.error('Số lượng random không hợp lệ', 'Số lượng tối thiểu và tối đa phải lớn hơn 0.');
-      return;
-    }
-    if (randomMinQty > randomMaxQty) {
-      toast.error('Số lượng không hợp lệ', 'Số lượng tối thiểu không được lớn hơn số lượng tối đa.');
-      return;
-    }
-
-    // Build pool of valid products
-    const validPool = products
-      .filter((p) => p.isActive !== false && !p.pendingDeleteUntil)
-      .map((p) => {
-        const available = getProductAvailableStock(p.id);
-        if (available <= 0) return null;
-        return { product: p, available };
-      })
-      .filter(Boolean) as { product: Product; available: number }[];
-
-    if (validPool.length === 0) {
-      toast.error('Không có sản phẩm khả dụng', 'Không có sản phẩm nào có tồn kho khả dụng để random.');
-      return;
-    }
-
-    // Shuffle
-    const shuffled = [...validPool].sort(() => Math.random() - 0.5);
-    const selected = shuffled.slice(0, Math.min(randomProductCount, shuffled.length));
-    const actualCount = selected.length;
-
-    // Generate random quantities
-    const randomInt = (min: number, max: number) => Math.floor(Math.random() * (max - min + 1)) + min;
-    const randomItems = selected.map(({ product, available }) => {
-      const effectiveMax = Math.min(randomMaxQty, available);
-      const effectiveMin = Math.min(randomMinQty, effectiveMax);
-      const qty = randomInt(effectiveMin, effectiveMax);
-      return { productId: product.id, quantity: qty };
-    });
-
-    // Apply to items list and switch to MULTI mode so the table shows
-    setItems(randomItems);
-    setMultiMode(true);
-    setRandomPreviewReady(true);
-
-    if (actualCount < randomProductCount) {
-      toast.warning(
-        'Không đủ sản phẩm hợp lệ',
-        `Chỉ random được ${actualCount} sản phẩm do số lượng tồn khả dụng không đủ. Vui lòng kiểm tra preview trước khi Apply.`
-      );
+    if (restores.status === "fulfilled") {
+      setPending(restores.value.pendingRestores);
+      setSelectedTransactions([]);
+      setRestoreReady(true);
     } else {
-      toast.info(
-        'Đã tạo danh sách mô phỏng random',
-        `Đã tạo ${actualCount} sản phẩm ngẫu nhiên. Chưa trừ kho — vui lòng kiểm tra và chỉnh sửa trước khi Apply Simulation.`
-      );
+      setRestoreError("Không tải được giao dịch chờ khôi phục: " + getErrorMessage(restores.reason));
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => schedulePageLoad(loadData), []);
+
+  const productById = new Map(products.map(product => [product.id, product]));
+  const dates = scenarioDates(period, start, end);
+  const currentItems = mode === "MANUAL" ? [manual] : items;
+  const manualValid = currentItems.length > 0 &&
+    currentItems.every(item => productById.has(item.productId) && validQty(item.quantity)) &&
+    new Set(currentItems.map(item => item.productId)).size === currentItems.length &&
+    currentItems.length * dates.length <= MAX_LINES;
+  const randomValid = validQty(randomCount) && randomCount <= products.length &&
+    validQty(randomMin) && validQty(randomMax) && randomMin <= randomMax &&
+    randomCount * dates.length <= MAX_LINES;
+  const configValid = dates.length > 0 && (mode === "RANDOM" ? randomValid : manualValid);
+  const plannedDays = preview?.days ?? [];
+  const planValid = configValid && preview !== null && countItems(plannedDays) > 0 &&
+    plannedDays.every(day => day.items.every(item => productById.has(item.productId)));
+  const validNote = note.length <= 500 && !/\[(?:sim-|restore-of:)/i.test(note);
+  const canApply = catalogReady && !busy && !reconcile && planValid && validNote;
+  const visibleRestores = pending.filter(row => !restoreProduct || row.productId === restoreProduct);
+  const selectedRows = visibleRestores.filter(row => selectedTransactions.includes(row.transactionId));
+  const restoreProducts = [...new Map(pending.map(row => [row.productId, row.productName || row.productId])).entries()];
+  const invalidating = () => { setPreview(null); setError(""); };
+
+  const refresh = async () => {
+    if (operationLock.current) return;
+    operationLock.current = true;
+    setBusy("refresh");
+    try { await loadData(); }
+    finally { operationLock.current = false; setBusy(null); }
+  };
+
+  const generatePreview = async () => {
+    if (operationLock.current || !catalogReady || !configValid) return;
+    operationLock.current = true;
+    setBusy("preview");
+    setError("");
+    setPreview(null);
+    try {
+      const data = await simulateSaleApi.previewAllocation(mode === "RANDOM" ?
+        { dates, productCount: randomCount, minQuantity: randomMin, maxQuantity: randomMax } :
+        { dates, items: currentItems });
+      setPreview(data);
+      if (!data.totalQuantity) toast.warning("Không đủ tồn khả dụng", "Không có giao dịch phù hợp với cấu hình mô phỏng.");
+      else toast.success("Đã tạo kịch bản", "Xem trước theo từng ngày; chưa thay đổi tồn kho.");
+    } catch (err) {
+      setError(getErrorMessage(err));
+      toast.error("Không tạo được kịch bản", getErrorMessage(err));
+    } finally {
+      operationLock.current = false;
+      setBusy(null);
     }
   };
 
-  if (isLoading) {
-    return <Loading message="Đang tải cấu hình bán giả lập..." />;
-  }
+  const apply = async (days: SimulationDay[], submittedNote: string) => {
+    if (operationLock.current) return;
+    operationLock.current = true;
+    setBusy("apply");
+    setError("");
+    setResult(null);
+    setPreview(null);
+    try {
+      const data = await simulateSaleApi.simulateSale({ days, ...(submittedNote ? { note: submittedNote } : {}) });
+      setResult(data);
+      toast.success("Đã cập nhật kho mô phỏng", `Đã ghi nhận ${number(data.totalQuantity)} đơn vị bán trong kịch bản.`);
+      await loadData();
+    } catch (err) {
+      setError(getErrorMessage(err) + " Hãy kiểm tra lịch sử giao dịch trước khi Apply lại.");
+      setReconcile(true);
+      toast.error("Chưa xác nhận được kết quả mô phỏng", getErrorMessage(err));
+      await loadData();
+    } finally {
+      operationLock.current = false;
+      setBusy(null);
+    }
+  };
+
+  const restore = async (rows: PendingRestore[]) => {
+    if (operationLock.current || !rows.length) return;
+    operationLock.current = true;
+    setBusy("restore");
+    setRestoreError("");
+    setRestoreOutcome("");
+    let completed = 0;
+    let failed = "";
+    try {
+      for (const row of rows) {
+        await simulateSaleApi.restoreSimulation(row.transactionId);
+        completed++;
+      }
+    } catch (err) {
+      failed = getErrorMessage(err);
+    }
+    await loadData();
+    if (failed) {
+      setRestoreOutcome(`Đã xác nhận ${completed}/${rows.length} giao dịch. Dừng tại giao dịch chưa xác nhận: ${failed}. Kiểm tra danh sách đã tải lại trước khi tiếp tục.`);
+      toast.warning("Khôi phục chưa hoàn tất", "Không tự động gửi lại giao dịch chưa xác nhận.");
+    } else {
+      setRestoreOutcome(`Đã xác nhận khôi phục ${completed}/${rows.length} giao dịch đã chọn.`);
+      toast.success("Khôi phục thành công", `Đã xác nhận ${completed} giao dịch.`);
+    }
+    operationLock.current = false;
+    setBusy(null);
+  };
+
+  const productSelect = (value: string, change: (value: string) => void, ariaLabel: string) => (
+    <select className={field} aria-label={ariaLabel} value={value} onChange={event => change(event.target.value)}>
+      <option value="">Chọn sản phẩm</option>
+      <optgroup label="Pha chế · trừ kho nguyên liệu">
+        {products.filter(p => p.requiresRecipe === true).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </optgroup>
+      <optgroup label="Đóng gói · trừ kho sản phẩm">
+        {products.filter(p => p.requiresRecipe === false).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </optgroup>
+    </select>
+  );
+
+  const itemEditor = (item: SimulationItem, change: (value: SimulationItem) => void, index: number, remove?: () => void) => (
+    <div className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)]/35 p-3" key={index}>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="min-w-[180px] flex-1">
+          <span className={label}>Sản phẩm</span>
+          {productSelect(item.productId, productId => change({ ...item, productId }), `Sản phẩm ${index + 1}`)}
+        </div>
+        <label className="w-28">
+          <span className={label}>Tổng SL cả kỳ</span>
+          <input className={field} type="number" min={1} max={MAX_QUANTITY} step={1} value={item.quantity || ""}
+            onChange={event => change({ ...item, quantity: Number(event.target.value) })} />
+        </label>
+        {remove && <Button type="button" variant="ghost" className="mb-0.5 text-[var(--admin-ink)]! hover:bg-[var(--admin-soft)]! hover:text-[var(--admin-ink)]!" onClick={remove} aria-label={`Xóa dòng ${index + 1}`}><Trash2 size={16} /></Button>}
+      </div>
+      {item.productId && <div className="mt-2 flex flex-wrap items-center gap-2">
+        <StockBadge kind={productKind(productById.get(item.productId))} />
+        <span className="text-xs text-[var(--admin-muted)]">Đơn vị: {productById.get(item.productId)?.unit || "đơn vị"}</span>
+      </div>}
+    </div>
+  );
+
+  if (loading) return <Loading message="Đang tải công cụ mô phỏng..." />;
 
   return (
-    <div className="max-w-7xl mx-auto flex flex-col gap-6">
-      {apiError && (
-        <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold rounded-2xl">
-          {apiError}
+    <div className="mx-auto max-w-7xl space-y-6 pb-8 text-[var(--admin-ink)]">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="mb-1 text-xs font-semibold uppercase tracking-widest text-[var(--admin-accent)]">Công cụ kiểm thử</p>
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--admin-ink)]">Mô phỏng bán hàng</h1>
+          <p className="mt-1 text-sm text-[var(--admin-muted)]">Tạo kịch bản bán hàng, đối chiếu biến động kho và khôi phục giao dịch mô phỏng.</p>
         </div>
-      )}
+        <Button variant="outline" className="text-[var(--admin-ink)]! hover:bg-[var(--admin-soft)]! hover:text-[var(--admin-ink)]!" onClick={refresh} disabled={!!busy || !!confirmation} isLoading={busy === "refresh"}>
+          <RefreshCw size={16} className="mr-2" /> Tải lại dữ liệu
+        </Button>
+      </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        {/* Left Column: Mô phỏng bán */}
-        <section className="bg-white border border-slate-100 rounded-3xl p-6 sm:p-8 shadow-sm flex flex-col h-fit">
-          <div className="border-b border-slate-100 pb-3 mb-6">
-            <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
-              <Play size={20} className="text-amber-800" /> Mô phỏng bán
-            </h3>
-            {/* ===== Mode Selector Tabs ===== */}
-            <div className="mt-4 mb-2">
-              <p className="text-xs font-semibold text-slate-500 mb-2 uppercase tracking-wide">Chế độ mô phỏng</p>
-              <div className="flex gap-1 p-1 bg-slate-100 rounded-xl">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInputMode('MANUAL');
-                    setMultiMode(false);
-                    setRandomPreviewReady(false);
-                  }}
-                  className={`flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all ${
-                    inputMode === 'MANUAL'
-                      ? 'bg-white text-slate-800 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  Thủ công
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInputMode('MULTI');
-                    setMultiMode(true);
-                    setRandomPreviewReady(false);
-                    if (items.length === 0) setItems([{ productId: '', quantity: 0 }]);
-                  }}
-                  className={`flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all ${
-                    inputMode === 'MULTI'
-                      ? 'bg-white text-slate-800 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  Đa sản phẩm
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInputMode('RANDOM');
-                    setMultiMode(true);
-                    setRandomPreviewReady(false);
-                  }}
-                  className={`flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all ${
-                    inputMode === 'RANDOM'
-                      ? 'bg-white text-amber-800 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  Random
-                </button>
+      <div className="flex items-start gap-3 rounded-xl border border-[light-dark(#b59a60,#af9359)] bg-[light-dark(#fff6df,#40341e)] p-4 text-sm text-[light-dark(#785009,#f0cd87)]">
+        <Info size={20} className="mt-0.5 shrink-0" />
+        <div><strong>Công cụ ngoài luồng bán hàng thực tế.</strong> Apply cập nhật kho đang sử dụng, chỉ dùng trên dữ liệu kiểm thử. Không tạo đơn hàng, thanh toán hay doanh thu, không gọi Agent trực tiếp. Ngày kịch bản là nhãn mô phỏng; thời điểm ghi kho và điều kiện lô hàng vẫn theo thực tế.</div>
+      </div>
+      {catalogError && <div role="alert" className="rounded-xl border border-[light-dark(#cd8e98,#bc7b86)] bg-[light-dark(#fff0f1,#47272e)] p-3 text-sm text-[light-dark(#9f1239,#ffb5bf)]">{catalogError}</div>}
+      {error && <div role="alert" className="rounded-xl border border-[light-dark(#cd8e98,#bc7b86)] bg-[light-dark(#fff0f1,#47272e)] p-3 text-sm text-[light-dark(#9f1239,#ffb5bf)]">{error}</div>}
+      {reconcile && <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[light-dark(#b59a60,#af9359)] bg-[light-dark(#fff6df,#40341e)] p-3 text-sm text-[var(--admin-accent)]">
+        <span>Apply tạm khóa để tránh ghi lặp. Chỉ mở lại sau khi bạn đã đối soát lịch sử kho.</span>
+        <Button variant="outline" size="sm" className="text-[var(--admin-ink)]! hover:bg-[var(--admin-soft)]! hover:text-[var(--admin-ink)]!" disabled={!!busy || !catalogReady || !restoreReady} onClick={() => { setReconcile(false); setError(""); }}>Tôi đã đối soát</Button>
+      </div>}
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)]">
+        <section className={panel}>
+          <div className="mb-4 flex items-center gap-2"><CalendarDays size={20} className="text-[var(--admin-accent)]" /><h2 className="text-base font-bold text-[var(--admin-ink)]">1. Cấu hình kịch bản</h2></div>
+          <fieldset disabled={!!busy || !!confirmation || !catalogReady} className="space-y-5">
+            <div className="grid grid-cols-3 gap-1 rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-1">
+              {([{ value: "MANUAL", text: "Thủ công" }, { value: "MULTI", text: "Đa sản phẩm" }, { value: "RANDOM", text: "Random" }] as const).map(tab =>
+                <button type="button" key={tab.value} aria-pressed={mode === tab.value}
+                  className={`min-h-10 rounded-md px-2 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--admin-accent)] ${mode === tab.value ? "border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] shadow-sm" : "border border-transparent text-[var(--admin-muted)] hover:border-[var(--admin-line)] hover:bg-[var(--admin-panel)] hover:text-[var(--admin-ink)]"}`}
+                  onClick={() => { setMode(tab.value); invalidating(); }}>{tab.text}</button>)}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label><span className={label}>Thời gian mô phỏng</span>
+                <select className={field} value={period} onChange={event => { setPeriod(event.target.value as Period); invalidating(); }}>
+                  <option value="ONE_DAY">1 ngày</option><option value="WEEK">1 tuần (7 ngày)</option>
+                  <option value="MONTH">1 tháng (30 ngày)</option><option value="CUSTOM_RANGE">Khoảng tùy chọn</option>
+                </select>
+              </label>
+              <label><span className={label}>Từ ngày</span>
+                <input className={field} type="date" value={start} onChange={event => { setStart(event.target.value); invalidating(); }} />
+              </label>
+              {period === "CUSTOM_RANGE" && <label><span className={label}>Đến ngày</span>
+                <input className={field} type="date" min={start} value={end} onChange={event => { setEnd(event.target.value); invalidating(); }} />
+              </label>}
+              <div className="self-end rounded-xl bg-[var(--admin-soft)] px-3 py-2.5 text-sm text-[var(--admin-ink)]">
+                {dates.length ? <><strong>{dates.length} ngày</strong> · {dateText(dates[0])} – {dateText(dates[dates.length - 1])}</> :
+                  <span className="text-[light-dark(#9f1239,#ffb5bf)]">Chọn khoảng hợp lệ (1–90 ngày).</span>}
               </div>
             </div>
 
-            {/* ===== MANUAL mode: single product select ===== */}
-            {inputMode === 'MANUAL' && (
-              <div>
-                <label className="block text-sm font-medium text-slate-750 mb-1.5 font-semibold">Chọn sản phẩm</label>
-                <select
-                  value={selectedProductId}
-                  onChange={(e) => { setSelectedProductId(e.target.value); }}
-                  className="block w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                >
-                  <option value="">-- Chọn sản phẩm cần mô phỏng --</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
-                  ))}
-                </select>
+            {mode === "MANUAL" && itemEditor(manual, value => { setManual(value); invalidating(); }, 0)}
+            {mode === "MULTI" && <div className="space-y-2">
+              {items.map((item, index) => itemEditor(item, value => {
+                setItems(rows => rows.map((row, i) => i === index ? value : row)); invalidating();
+              }, index, () => { setItems(rows => rows.filter((_, i) => i !== index)); invalidating(); }))}
+              <Button variant="outline" size="sm" className="text-[var(--admin-ink)]! hover:bg-[var(--admin-soft)]! hover:text-[var(--admin-ink)]!" disabled={items.length >= products.length} onClick={() => {
+                setItems(rows => [...rows, { productId: "", quantity: 1 }]); invalidating();
+              }}><Plus size={16} className="mr-1" /> Thêm sản phẩm</Button>
+              <p className="text-xs text-[var(--admin-muted)]">Nhập tổng số lượng từng sản phẩm cho cả kỳ. Không chọn trùng sản phẩm.</p>
+            </div>}
+            {mode === "RANDOM" && <div className="space-y-3 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)] p-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label><span className={label}>Sản phẩm / ngày</span>
+                  <input className={field} type="number" min={1} max={products.length} step={1} value={randomCount || ""}
+                    onChange={event => { setRandomCount(Number(event.target.value)); invalidating(); }} />
+                </label>
+                <label><span className={label}>SL mục tiêu từ</span>
+                  <input className={field} type="number" min={1} max={MAX_QUANTITY} step={1} value={randomMin || ""}
+                    onChange={event => { setRandomMin(Number(event.target.value)); invalidating(); }} />
+                </label>
+                <label><span className={label}>SL mục tiêu đến</span>
+                  <input className={field} type="number" min={1} max={MAX_QUANTITY} step={1} value={randomMax || ""}
+                    onChange={event => { setRandomMax(Number(event.target.value)); invalidating(); }} />
+                </label>
               </div>
-            )}
+              <p className="text-xs leading-relaxed text-[var(--admin-muted)]">Danh mục hiện có {products.length} sản phẩm đã phân loại. Mỗi ngày chọn đủ số sản phẩm theo cấu hình nếu danh mục đáp ứng, ưu tiên sản phẩm có tồn khả dụng. Sản phẩm chưa phân bổ được vẫn xuất hiện với số lượng 0; không tạo giao dịch trừ kho.</p>
+              {!randomValid && <p className="text-xs text-[light-dark(#9f1239,#ffb5bf)]">Kiểm tra số sản phẩm, khoảng số lượng và giới hạn {number(MAX_LINES)} dòng mỗi kịch bản.</p>}
+            </div>}
+            <p className="text-xs leading-relaxed text-[var(--admin-muted)]">Số lượng khả dụng được phân bổ ngẫu nhiên trên toàn khoảng thời gian, ưu tiên trải ra nhiều ngày. Ngày không bán vẫn hiển thị; không phát sinh giao dịch trừ kho.</p>
+            <Button variant="outline" className="w-full border-[var(--admin-line)] text-[var(--admin-ink)]! hover:bg-[var(--admin-soft)]! hover:text-[var(--admin-ink)]!" onClick={generatePreview} disabled={!configValid || !!busy} isLoading={busy === "preview"}>
+              <Shuffle size={16} className="mr-2" /> {preview ? "Phân bổ lại" : "Tạo kịch bản phân bổ"}
+            </Button>
 
-            {/* ===== RANDOM mode: config inputs + generate button ===== */}
-            {inputMode === 'RANDOM' && (
-              <div className="space-y-4">
-                <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl">
-                  <p className="text-xs font-semibold text-amber-800 mb-3">
-                    Cấu hình Random
-                  </p>
-                  <div className="grid grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">Số sản phẩm</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={products.length}
-                        value={randomProductCount}
-                        onChange={(e) => setRandomProductCount(parseInt(e.target.value) || 1)}
-                        className="block w-full px-3 py-2 rounded-lg border border-amber-200 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">SL tối thiểu</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={randomMinQty}
-                        onChange={(e) => setRandomMinQty(parseInt(e.target.value) || 1)}
-                        className="block w-full px-3 py-2 rounded-lg border border-amber-200 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">SL tối đa</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={randomMaxQty}
-                        onChange={(e) => setRandomMaxQty(parseInt(e.target.value) || 1)}
-                        className="block w-full px-3 py-2 rounded-lg border border-amber-200 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleGenerateRandom}
-                    className="mt-3 w-full py-2.5 px-4 bg-amber-700 hover:bg-amber-800 active:bg-amber-900 text-white text-sm font-semibold rounded-lg transition-colors"
-                  >
-                    Tạo danh sách random
-                  </button>
-                </div>
+            <label className="block"><span className={label}>Ghi chú (tùy chọn)</span>
+              <textarea className={field} rows={2} maxLength={500} value={note} onChange={event => setNote(event.target.value)} placeholder="Mục đích của lần mô phỏng..." />
+            </label>
+            {!validNote && <p className="text-xs text-[light-dark(#9f1239,#ffb5bf)]">Ghi chú không được chứa mã kỹ thuật của giao dịch mô phỏng.</p>}
+          </fieldset>
 
-                {randomPreviewReady && items.length > 0 && (
-                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 font-medium flex items-center gap-2">
-                    <Info size={14} className="shrink-0 text-amber-600" />
-                    Danh sách random chỉ là preview, chưa trừ kho. Bấm Apply Simulation để mô phỏng bán.
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* ===== MULTI / RANDOM: shared item list table ===== */}
-            {(inputMode === 'MULTI' || (inputMode === 'RANDOM' && randomPreviewReady)) && items.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between mb-1">
-                  <p className="text-xs font-semibold text-slate-600">
-                    {inputMode === 'RANDOM' ? `Danh sách random (${items.length} sản phẩm)` : `Danh sách sản phẩm (${items.length})`}
-                  </p>
-                  {inputMode === 'MULTI' && (
-                    <button
-                      type="button"
-                      onClick={() => setItems([...items, { productId: '', quantity: 0 }])}
-                      className="text-xs px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-medium transition-colors"
-                    >
-                      + Thêm dòng
-                    </button>
-                  )}
-                </div>
-                {/* Header row */}
-                <div className="grid grid-cols-[1fr_100px_44px] gap-2 px-1">
-                  <span className="text-[10px] font-semibold text-slate-400 uppercase">Sản phẩm</span>
-                  <span className="text-[10px] font-semibold text-slate-400 uppercase text-center">Số lượng</span>
-                  <span />
-                </div>
-                {items.map((item, idx) => {
-                  const available = item.productId ? getProductAvailableStock(item.productId) : 0;
-                  const isOverStock = item.quantity > available && available > 0;
-                  return (
-                    <div key={idx} className="grid grid-cols-[1fr_100px_44px] gap-2 items-center">
-                      <select
-                        value={item.productId}
-                        onChange={(e) => {
-                          const newItems = [...items];
-                          newItems[idx] = { ...newItems[idx], productId: e.target.value };
-                          setItems(newItems);
-                        }}
-                        className="block w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                      >
-                        <option value="">-- Chọn --</option>
-                        {products.map((p) => (
-                          <option key={p.id} value={p.id}>{p.name}</option>
-                        ))}
-                      </select>
-                      <div className="relative">
-                        <input
-                          type="number"
-                          min={1}
-                          value={item.quantity || ''}
-                          onChange={(e) => {
-                            const val = parseInt(e.target.value) || 0;
-                            const newItems = [...items];
-                            newItems[idx] = { ...newItems[idx], quantity: val };
-                            setItems(newItems);
-                          }}
-                          placeholder="SL"
-                          className={`block w-full px-2 py-2 rounded-lg border text-sm text-center outline-none focus:ring-2 ${
-                            isOverStock
-                              ? 'border-rose-400 bg-rose-50 focus:ring-rose-200'
-                              : 'border-slate-300 focus:ring-amber-700/20 focus:border-amber-700'
-                          }`}
-                        />
-                        {item.productId && available > 0 && (
-                          <span className="absolute -bottom-4 left-0 text-[9px] text-slate-400">max {available}</span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setItems(items.filter((_, i) => i !== idx))}
-                        className="w-9 h-9 flex items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 transition-colors text-sm font-bold"
-                        title="Xóa dòng"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  );
-                })}
-                {inputMode === 'MULTI' && (
-                  <button
-                    type="button"
-                    onClick={() => setItems([...items, { productId: '', quantity: 0 }])}
-                    className="mt-1 w-full py-2 border-2 border-dashed border-slate-300 text-slate-500 text-sm rounded-lg hover:border-amber-400 hover:text-amber-700 transition-colors"
-                  >
-                    + Thêm sản phẩm
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Placeholder when RANDOM but not generated yet */}
-            {inputMode === 'RANDOM' && !randomPreviewReady && (
-              <div className="flex flex-col items-center justify-center py-8 border-2 border-dashed border-amber-200 rounded-xl bg-amber-50">
-                <p className="text-sm text-amber-800 font-medium">Nhập cấu hình và bấm <strong>Tạo danh sách random</strong></p>
-                <p className="text-xs text-amber-600 mt-1">Danh sách sẽ hiển thị để kiểm tra trước khi Apply</p>
-              </div>
-            )}
-            <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-              Chọn sản phẩm và nhập số lượng để mô phỏng bán hàng. Hệ thống sẽ dùng logic mô phỏng hiện có và kích hoạt AI Agent sau khi tồn kho thay đổi.
-            </p>
-          </div>
-
-          <div className="flex-1 space-y-6">
-            {!multiMode && selectedProductId && (
-              <div className="space-y-6">
-                {/* Inventory Card */}
-                <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl mb-4">
-                  <div className="grid grid-cols-3 gap-2 text-sm">
-                    <div>
-                      <span className="block text-xs text-slate-600">Tồn kho thật</span>
-                      <strong className="block text-base text-slate-800">{currentQty} {unit}</strong>
-                    </div>
-                    <div>
-                      <span className="block text-xs text-slate-600">Đang giữ</span>
-                      <strong className="block text-base text-slate-800">{selectedInventory?.reservedStock ?? selectedInventory?.reserved_stock ?? 0} {unit}</strong>
-                    </div>
-                    <div>
-                      <span className="block text-xs text-slate-600">Khả dụng</span>
-                      <strong className="block text-base text-slate-800">{availableStock} {unit}</strong>
-                    </div>
-                  </div>
-                  {selectedInventory?.minThreshold ?? selectedInventory?.min_threshold ? (
-                    <p className="mt-2 text-xs text-slate-600">Ngưỡng tối thiểu: {threshold} {unit}</p>
-                  ) : null}
-                  <p className="mt-1 text-xs font-medium">
-                    Trạng thái: 
-                    {availableStock <= 0 ? "Hết hàng" : availableStock < threshold ? "Dưới ngưỡng" : availableStock === threshold ? "Sắp chạm ngưỡng" : "Còn hàng"}
-                  </p>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-750 mb-1.5 font-semibold">Số lượng dự kiến bán mỗi ngày</label>
-                  <div className="flex gap-2 items-center">
-                    <input
-                      type="number"
-                      min={1}
-                      value={dailySimulatedQuantity || ""}
-                      onChange={(e) => { setDailySimulatedQuantity(parseInt(e.target.value) || 0); }}
-                      disabled={availableStock <= 0}
-                      className="block w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                    />
-                    <span className="text-sm font-medium text-slate-600 whitespace-nowrap">{unit}/ngày</span>
-                  </div>
-                  <p className="mt-1 text-xs text-slate-500">Có thể mô phỏng tối đa: {availableStock} {unit}</p>
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-slate-750 mb-1.5 font-semibold">Thời gian mô phỏng</label>
-                    <select
-                      value={simulationMode}
-                      onChange={(e) => { setSimulationMode(e.target.value as typeof simulationMode); }}
-                      className="block w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                    >
-                      <option value="ONE_DAY">1 Ngày</option>
-                      <option value="WEEK">1 Tuần (7 ngày)</option>
-                      <option value="MONTH">1 Tháng (30 ngày)</option>
-                      <option value="CUSTOM_RANGE">Tùy chọn khoảng thời gian</option>
-                    </select>
-                  </div>
-                  {simulationMode === "CUSTOM_RANGE" && (
-                    <div className="flex gap-2 items-end">
-                      <div className="flex-1">
-                        <label className="block text-xs font-medium text-slate-500 mb-1">Từ ngày</label>
-                        <input
-                          type="date"
-                          value={startDate}
-                          onChange={(e) => { setStartDate(e.target.value); }}
-                          className="block w-full px-2 py-2.5 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-amber-700/20"
-                        />
-                      </div>
-                      <div className="flex-1">
-                        <label className="block text-xs font-medium text-slate-500 mb-1">Đến ngày</label>
-                        <input
-                          type="date"
-                          value={endDate}
-                          onChange={(e) => { setEndDate(e.target.value); }}
-                          className="block w-full px-2 py-2.5 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-amber-700/20"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-slate-750 mb-1.5 font-semibold">Ghi chú (Tùy chọn)</label>
-                  <input
-                    type="text"
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder="Vd: Mô phỏng bán dịp lễ"
-                    className="block w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                  />
-                </div>
-
-                <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl mb-4">
-                  <div className="flex items-start gap-2">
-                    <Info size={18} className="text-amber-600 mt-0.5 shrink-0" />
-                    <p className="text-sm text-amber-800 font-medium">
-                      Apply Simulation sẽ cập nhật tồn kho thật và kích hoạt Agent scan. Chức năng này không tạo Order, không tạo Payment và không tính doanh thu.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="p-5 bg-slate-50 border border-slate-200 rounded-xl">
-                  <h4 className="text-sm font-semibold text-slate-700 mb-3">Tính toán dự kiến</h4>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div className="bg-white p-3 rounded-lg border border-slate-150">
-                      <span className="text-xs text-slate-400 font-medium block">Số ngày mô phỏng</span>
-                      <strong className="text-base text-slate-700">{localNumberOfDays} ngày</strong>
-                    </div>
-                    <div className="bg-white p-3 rounded-lg border border-slate-150">
-                      <span className="text-xs text-slate-400 font-medium block">Dự kiến bán</span>
-                      <strong className="text-base text-slate-700">{dailySimulatedQuantity} {unit}/ngày</strong>
-                    </div>
-                    <div className="bg-white p-3 rounded-lg border border-amber-200">
-                      <span className="text-xs text-slate-400 font-medium block">Tổng nhu cầu mô phỏng</span>
-                      <strong className="text-lg text-amber-600">{localSimulatedDemand} {unit}</strong>
-                    </div>
-                  </div>
-                  {localSimulatedDemand <= 0 && (
-                    <p className="text-sm text-rose-600 mt-2 font-medium">Số lượng mô phỏng phải lớn hơn 0.</p>
-                  )}
-                  {localSimulatedDemand > availableStock && (
-                    <p className="text-sm text-rose-600 mt-2 font-medium">Số lượng mô phỏng không được vượt quá tồn kho khả dụng ({availableStock} {unit}).</p>
-                  )}
-                </div>
-              </div>
-            )}
-                
-                <div className="pt-4 flex justify-end">
-                  <Button
-                    onClick={() => setShowConfirm(true)}
-                    className="px-6 py-3"
-                    disabled={
-                      isSimulating ||
-                      (inputMode === 'MANUAL' && (!selectedProductId || localSimulatedDemand <= 0 || localSimulatedDemand > availableStock)) ||
-                      ((inputMode === 'MULTI' || inputMode === 'RANDOM') && (items.length === 0 || items.some(i => !i.productId || i.quantity <= 0))) ||
-                      (inputMode === 'RANDOM' && !randomPreviewReady)
-                    }
-                  >
-                    Apply Simulation
-                  </Button>
-                </div>
-
-            {/* ═══ Simulation Results Section ═══ */}
-            {simulationProductResults.length > 0 && (
-              <div className="mt-6 border-t border-slate-100 pt-6 space-y-4">
-                {/* Summary */}
-                <div className="mb-4 p-4 border border-emerald-200 rounded-xl bg-emerald-50 shadow-sm">
-                  <div className="flex items-center justify-between mb-3">
-                    <h4 className="text-sm font-bold text-slate-800">Kết quả mô phỏng</h4>
-                    <div className="flex gap-2">
-                      {simulationProductResults[0]?.scanSessionId && (
-                        <Link to={`/admin/agent-logs?scanSessionId=${simulationProductResults[0].scanSessionId}`}>
-                          <Button size="sm" variant="outline" className="text-[10px] h-7 px-2 flex items-center gap-1 border-slate-300 bg-white text-slate-700 hover:bg-slate-50">
-                            <Terminal size={12} /> Xem Nhật ký Agent
-                          </Button>
-                        </Link>
-                      )}
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
-                    <div className="bg-white p-2 border border-slate-100 rounded">
-                      <span className="block text-slate-400">Số sản phẩm</span>
-                      <strong className="text-slate-700">{simulationProductResults.length}</strong>
-                    </div>
-                    <div className="bg-white p-2 border border-slate-100 rounded">
-                      <span className="block text-slate-400">Tổng mô phỏng</span>
-                      <strong className="text-amber-600">{simulationProductResults.reduce((s, p) => s + (p.simulatedQuantity ?? 0), 0)} đơn vị</strong>
-                    </div>
-                    <div className="bg-white p-2 border border-slate-100 rounded">
-                      <span className="block text-slate-400">Trạng thái</span>
-                      <strong className={`truncate block ${
-                        simulationProductResults.some(p => p.agentStatus === 'FAILED') ? 'text-rose-600' :
-                        simulationProductResults.some(p => p.agentStatus === 'NO_SUPPLIER') ? 'text-amber-600' :
-                        'text-emerald-600'
-                      }`}>
-                        {simulationProductResults.some(p => p.agentStatus === 'FAILED') ? 'Có lỗi Agent' :
-                         simulationProductResults.some(p => p.agentStatus === 'NO_SUPPLIER') ? 'Có cảnh báo' :
-                         'Thành công'}
-                      </strong>
-                    </div>
-                    <div className="bg-white p-2 border border-slate-100 rounded">
-                      <span className="block text-slate-400">PR đã tạo</span>
-                      <strong className="text-slate-700">{simulationProductResults.filter(p => p.purchaseRequest).length}</strong>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Runtime trace */}
-                <div className="p-5 border border-slate-200 rounded-xl bg-white shadow-sm">
-                  <h4 className="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2 mb-4">Luồng chạy thực tế</h4>
-                  <div className="max-h-[250px] overflow-y-auto pr-2 custom-scrollbar">
-                    <div className="relative pl-6 space-y-4 before:absolute before:inset-0 before:ml-[11px] before:-translate-x-px md:before:mx-auto md:before:translate-x-0 before:h-full before:w-0.5 before:bg-gradient-to-b before:from-slate-200 before:via-slate-200 before:to-transparent">
-                      {/* Step 1 */}
-                      <div className="relative">
-                        <div className="absolute -left-6 bg-emerald-500 w-2 h-2 rounded-full ring-2 ring-emerald-100 mt-1.5"></div>
-                        <div className="text-sm">
-                          <strong className="text-slate-800 text-xs block">1. Nhận danh sách sản phẩm mô phỏng</strong>
-                          <div className="text-slate-500 text-[10px] mt-0.5">Thành công · {simulationProductResults.length} sản phẩm · {simulationProductResults.reduce((s, p) => s + (p.simulatedQuantity ?? 0), 0)} đơn vị</div>
-                        </div>
-                      </div>
-                      {/* Step 2 */}
-                      <div className="relative">
-                        <div className="absolute -left-6 bg-emerald-500 w-2 h-2 rounded-full ring-2 ring-emerald-100 mt-1.5"></div>
-                        <div className="text-sm">
-                          <strong className="text-slate-800 text-xs block">2. Kiểm tra tồn kho khả dụng</strong>
-                          <div className="text-slate-500 text-[10px] mt-0.5">Thành công · Đủ tồn kho cho tất cả sản phẩm</div>
-                        </div>
-                      </div>
-                      {/* Step 3 */}
-                      <div className="relative">
-                        <div className="absolute -left-6 bg-emerald-500 w-2 h-2 rounded-full ring-2 ring-emerald-100 mt-1.5"></div>
-                        <div className="text-sm">
-                          <strong className="text-slate-800 text-xs block">3. Trừ tồn kho mô phỏng</strong>
-                          <div className="text-slate-500 text-[10px] mt-0.5">Thành công · Đã cập nhật {simulationProductResults.length} sản phẩm</div>
-                        </div>
-                      </div>
-                      {/* Step 4 */}
-                      <div className="relative">
-                        <div className={`absolute -left-6 w-2 h-2 rounded-full ring-2 mt-1.5 ${
-                          simulationProductResults.some(p => p.agentStatus === 'FAILED') ? 'bg-rose-500 ring-rose-100' : 'bg-emerald-500 ring-emerald-100'
-                        }`}></div>
-                        <div className="text-sm">
-                          <strong className="text-slate-800 text-xs block">4. Kích hoạt AI Agent scan tồn kho</strong>
-                          <div className={`text-[10px] mt-0.5 ${
-                            simulationProductResults.some(p => p.agentStatus === 'FAILED') ? 'text-rose-600' : 'text-slate-500'
-                          }`}>
-                            {simulationProductResults[0]?.scanSessionId ? 'Đã kích hoạt' : 'Chưa có phản hồi'}
-                          </div>
-                        </div>
-                      </div>
-                      {/* Step 5 */}
-                      <div className="relative">
-                        <div className={`absolute -left-6 w-2 h-2 rounded-full ring-2 mt-1.5 ${
-                          simulationProductResults.some(p => p.purchaseRequest) ? 'bg-amber-500 ring-amber-100' :
-                          simulationProductResults.some(p => p.agentStatus === 'FAILED') ? 'bg-rose-500 ring-rose-100' :
-                          'bg-blue-500 ring-blue-100'
-                        }`}></div>
-                        <div className="text-sm">
-                          <strong className="text-slate-800 text-xs block">5. AI Agent đánh giá từng sản phẩm</strong>
-                          <div className="text-slate-500 text-[10px] mt-0.5">
-                            {(() => {
-                              const prCreated = simulationProductResults.filter(p => p.agentStatus === 'CREATED_PURCHASE_REQUEST').length;
-                              const stockOk = simulationProductResults.filter(p => p.agentStatus === 'STOCK_OK').length;
-                              const skipped = simulationProductResults.filter(p => p.agentStatus === 'SKIPPED_DUPLICATE').length;
-                              const noSupplier = simulationProductResults.filter(p => p.agentStatus === 'NO_SUPPLIER').length;
-                              const failed = simulationProductResults.filter(p => p.agentStatus === 'FAILED').length;
-                              const parts: string[] = [];
-                              if (prCreated > 0) parts.push(`${prCreated} tạo PR`);
-                              if (stockOk > 0) parts.push(`${stockOk} an toàn`);
-                              if (skipped > 0) parts.push(`${skipped} đã có PR`);
-                              if (noSupplier > 0) parts.push(`${noSupplier} thiếu NCC`);
-                              if (failed > 0) parts.push(`${failed} thất bại`);
-                              return parts.length > 0 ? parts.join(' · ') : 'Hoàn tất';
-                            })()}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Per-product result cards */}
-                <div className="space-y-3">
-                  <h4 className="text-sm font-bold text-slate-700">Chi tiết từng sản phẩm</h4>
-                  {simulationProductResults.map((item) => {
-                    const getProductAgentLogUrl = () => {
-                      const params = new URLSearchParams();
-                      if (item.productId && (!item.ingredientIds || item.ingredientIds.length === 0)) {
-                        params.set('productId', item.productId);
-                      }
-                      if (item.scanSessionId) params.set('scanSessionId', item.scanSessionId);
-                      return `/admin/agent-logs?${params.toString()}`;
-                    };
-
-                    const statusBadge = (() => {
-                      switch (item.agentStatus) {
-                        case 'CREATED_PURCHASE_REQUEST':
-                          return <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-700 text-[10px] font-bold uppercase">Đã tạo YC nhập hàng</span>;
-                        case 'SKIPPED_DUPLICATE':
-                          return <span className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-700 text-[10px] font-bold uppercase">Đã có YC nhập hàng</span>;
-                        case 'NO_SUPPLIER':
-                          return <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-700 text-[10px] font-bold uppercase">Thiếu NCC</span>;
-                        case 'FAILED':
-                          return <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 text-[10px] font-bold uppercase">Thất bại</span>;
-                        case 'STOCK_OK':
-                          return <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700 text-[10px] font-bold uppercase">Tồn kho an toàn</span>;
-                        default:
-                          return <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-bold uppercase">Đã xử lý</span>;
-                      }
-                    })();
-
-                    return (
-                      <div key={item.productId} className="p-4 border border-slate-200 rounded-xl bg-white shadow-sm">
-                        <div className="flex items-center justify-between mb-3">
-                          <div className="flex items-center gap-2">
-                            <strong className="text-sm text-slate-800">{item.productName}</strong>
-                            {statusBadge}
-                          </div>
-                          <div className="flex gap-1.5">
-                            {item.purchaseRequest && (
-                              <Link to={`/admin/purchase-requests/${item.purchaseRequest.id}`}>
-                                <Button size="sm" className="bg-amber-800 hover:bg-amber-900 text-[10px] h-6 px-2 flex items-center gap-1 border-none text-white">
-                                  <Mail size={10} /> PR
-                                </Button>
-                              </Link>
-                            )}
-                            {item.agentLogs && item.agentLogs.length > 0 && (
-                              <Link to={getProductAgentLogUrl()}>
-                                <Button size="sm" variant="outline" className="text-[10px] h-6 px-2 flex items-center gap-1 border-slate-300 bg-white text-slate-700 hover:bg-slate-50">
-                                  <Terminal size={10} /> Log
-                                </Button>
-                              </Link>
-                            )}
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
-                          <div className="bg-slate-50 p-2 rounded border border-slate-100">
-                            <span className="block text-slate-400">Mô phỏng</span>
-                            <strong className="text-amber-600">{item.simulatedQuantity} {item.unit}</strong>
-                          </div>
-                          <div className="bg-slate-50 p-2 rounded border border-slate-100">
-                            <span className="block text-slate-400">Tồn trước</span>
-                            <strong className="text-slate-700">{item.stockBefore != null ? `${item.stockBefore} ${item.unit}` : 'Không có dữ liệu'}</strong>
-                          </div>
-                          <div className="bg-slate-50 p-2 rounded border border-slate-100">
-                            <span className="block text-slate-400">Tồn sau</span>
-                            <strong className={`${(item.stockAfter ?? 0) <= 0 ? 'text-rose-600' : (item.stockAfter ?? 0) < (item.minThreshold ?? 0) ? 'text-amber-600' : 'text-slate-700'}`}>
-                              {item.stockAfter != null ? `${item.stockAfter} ${item.unit}` : 'Không có dữ liệu'}
-                            </strong>
-                          </div>
-                          <div className="bg-slate-50 p-2 rounded border border-slate-100">
-                            <span className="block text-slate-400">Agent</span>
-                            <strong className={`truncate block ${
-                              item.agentStatus === 'FAILED' ? 'text-rose-600' :
-                              item.agentStatus === 'NO_SUPPLIER' ? 'text-orange-600' :
-                              item.agentStatus === 'CREATED_PURCHASE_REQUEST' ? 'text-amber-700' :
-                              'text-emerald-600'
-                            }`}>{item.agentMessage}</strong>
-                          </div>
-                        </div>
-                        {item.reservedStock > 0 && (
-                          <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                            <div className="bg-slate-50 p-2 rounded border border-slate-100">
-                              <span className="block text-slate-400">Đang giữ</span>
-                              <strong className="text-slate-600">{item.reservedStock} {item.unit}</strong>
-                            </div>
-                            <div className="bg-slate-50 p-2 rounded border border-slate-100">
-                              <span className="block text-slate-400">Khả dụng sau</span>
-                              <strong className="text-slate-600">{item.availableAfter != null ? `${item.availableAfter} ${item.unit}` : 'Không có dữ liệu'}</strong>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+          <div className="mt-5 border-t border-[var(--admin-line)] pt-4">
+            {mode !== "RANDOM" && !manualValid && <p className="mb-2 text-xs text-[var(--admin-muted)]">Chọn sản phẩm, nhập số nguyên dương và không vượt giới hạn {number(MAX_LINES)} dòng.</p>}
+            <Button className="w-full" disabled={!canApply} isLoading={busy === "apply"} onClick={() => {
+              if (canApply) setConfirmation({ kind: "apply", days: plannedDays.map(day => ({ date: day.date, items: day.items.map(item => ({ ...item })) })), note: note.trim() });
+            }}><Play size={17} className="mr-2" /> Apply Simulation</Button>
           </div>
         </section>
 
-        {/* Right Column: Khôi phục sản phẩm */}
-        <section className="bg-white border border-slate-100 rounded-3xl p-6 sm:p-8 shadow-sm flex flex-col h-fit">
-          <div className="flex items-start justify-between border-b border-slate-100 pb-3 mb-6">
-            <div>
-              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
-                <RefreshCw size={20} className="text-blue-600" /> Khôi phục sản phẩm
-              </h3>
-              <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-                Khôi phục lại số lượng tồn kho đã bị trừ trong lần mô phỏng gần nhất chưa khôi phục.
-              </p>
+        <section className={panel}>
+          <h2 className="mb-1 text-base font-bold text-[var(--admin-ink)]">2. Xem trước theo ngày</h2>
+          <p className="mb-4 text-xs text-[var(--admin-muted)]">Chưa ghi kho. Backend kiểm tra lại toàn bộ tồn khả dụng khi Apply.</p>
+          {preview === null ? <div className="rounded-lg border border-dashed border-[var(--admin-line)] bg-[var(--admin-soft)]/40 p-7 text-center text-sm text-[var(--admin-muted)]">
+            Hoàn thiện cấu hình và bấm Tạo kịch bản phân bổ để xem số lượng bán từng ngày.
+          </div> : <>
+            <div className="mb-4 grid grid-cols-3 gap-2">
+              {[[dates.length, "Ngày"], [countItems(plannedDays), "Dòng bán"], [sumQuantity(plannedDays), "Đơn vị bán"]].map(([value, caption]) =>
+                <div key={caption} className="rounded-xl bg-[var(--admin-soft)] p-3"><p className="text-xs text-[var(--admin-muted)]">{caption}</p><strong className="text-lg text-[var(--admin-ink)]">{number(Number(value))}</strong></div>)}
             </div>
-            <button onClick={() => loadData(true)} className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-50 shrink-0">
-              <RefreshCw size={14} />
-            </button>
-          </div>
-
-          <div className="flex flex-col">
-            {pendingRestores.length === 0 ? (
-              <div className="flex items-center justify-center p-6 border-2 border-dashed border-slate-200 rounded-xl bg-slate-50 min-h-[200px]">
-                <p className="text-slate-500 text-sm font-medium">Chưa có mô phỏng nào cần khôi phục.</p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-slate-750 mb-1.5 font-semibold">Chọn sản phẩm cần khôi phục</label>
-                  <select
-                    value={selectedRestoreId}
-                    onChange={(e) => setSelectedRestoreId(e.target.value)}
-                    className="block w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                  >
-                    <option value="">-- Chọn sản phẩm cần khôi phục --</option>
-                    {pendingRestores.map((r) => (
-                      <option key={r.productId} value={r.productId}>
-                        {r.productName} (Cần khôi phục: {r.totalDecreasedQuantity} {r.unit})
-                      </option>
-                    ))}
-                  </select>
+            {preview.allocations.some(row => row.allocatedQuantity < row.requestedQuantity) &&
+              <p className="mb-3 rounded-lg bg-[light-dark(#fff6df,#40341e)] p-2.5 text-xs text-[var(--admin-accent)]">Lượng bán đã được giới hạn theo tồn khả dụng. Chỉ số lượng được phân bổ mới được ghi kho khi Apply.</p>}
+            {mode === "RANDOM" && plannedDays.some(day => day.plannedProductIds.length < randomCount) &&
+              <p className="mb-3 rounded-lg bg-[light-dark(#fff6df,#40341e)] p-2.5 text-xs text-[var(--admin-accent)]">Danh mục hiện tại không đủ {randomCount} sản phẩm khác nhau mỗi ngày. Hãy kiểm tra danh mục và tạo lại kịch bản.</p>}
+            <div className="mb-3 max-h-52 overflow-auto rounded-xl border border-[var(--admin-line)]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[var(--admin-soft)] text-[var(--admin-muted)]"><tr><th className="p-2">Sản phẩm</th><th className="p-2 text-right">Tổng mục tiêu</th><th className="p-2 text-right">Đã phân bổ</th></tr></thead>
+                <tbody className="divide-y divide-[var(--admin-line)]">{preview.allocations.map(row => <tr key={row.productId} className="transition-colors hover:bg-[var(--admin-soft)]">
+                  <td className="p-2">{productById.get(row.productId)?.name || row.productId}</td>
+                  <td className="p-2 text-right">{number(row.requestedQuantity)}</td>
+                  <td className="p-2 text-right font-semibold">{number(row.allocatedQuantity)}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+            {!preview.totalQuantity && <p className="mb-2 text-xs text-[var(--admin-muted)]">Không có số lượng khả dụng để Apply.</p>}
+            <div className="max-h-[540px] space-y-2 overflow-y-auto pr-1">
+              {plannedDays.map(day => <details key={day.date} open={plannedDays.length <= 7 || undefined} className="rounded-xl border border-[var(--admin-line)]">
+                <summary className="cursor-pointer px-3 py-3 text-sm font-semibold text-[var(--admin-ink)] transition-colors hover:bg-[var(--admin-soft)] focus-visible:bg-[var(--admin-soft)]">
+                  {dateText(day.date)} <span className="ml-1 text-xs font-normal text-[var(--admin-muted)]">· {day.plannedProductIds.length} sản phẩm được chọn · {day.items.length} có bán · {number(day.items.reduce((n, item) => n + item.quantity, 0))} đơn vị</span>
+                </summary>
+                <div className="divide-y divide-[var(--admin-line)] border-t border-[var(--admin-line)] px-3">
+                  {day.plannedProductIds.map(productId => ({
+                    productId, quantity: day.items.find(row => row.productId === productId)?.quantity ?? 0
+                  })).map(item => {
+                    const product = productById.get(item.productId);
+                    const allocation = preview.allocations.find(row => row.productId === item.productId);
+                    return <div key={item.productId} className="flex items-center justify-between gap-2 py-2.5">
+                      <div><p className="text-sm font-medium text-[var(--admin-ink)]">{product?.name || item.productId}</p><StockBadge kind={productKind(product)} />
+                        {item.quantity === 0 && <p className="mt-1 text-xs text-[var(--admin-muted)]">{allocation?.initiallySellable ? "Không phân bổ vào ngày này" : "Không đủ điều kiện bán từ đầu kỳ"}</p>}
+                      </div>
+                      <strong className="shrink-0 text-sm text-[var(--admin-ink)]">{number(item.quantity)} {product?.unit || "đơn vị"}</strong>
+                    </div>;
+                  })}
+                  {!day.items.length && <p className="py-3 text-xs text-[var(--admin-muted)]">Không phát sinh bán hàng ngày này.</p>}
                 </div>
-
-                {selectedRestoreId && pendingRestores.find(r => r.productId === selectedRestoreId) && (() => {
-                  const r = pendingRestores.find(item => item.productId === selectedRestoreId)!;
-                  return (
-                    <div className="p-5 bg-slate-50 border border-slate-200 rounded-xl space-y-4">
-                      <div className="flex justify-between items-start gap-2">
-                        <div>
-                          <span className="text-xs text-slate-500 block mb-1">Tên sản phẩm</span>
-                          <strong className="text-slate-800 text-sm">{r.productName || "Sản phẩm không tên"}</strong>
-                        </div>
-                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 border border-amber-200 text-amber-800 shrink-0">
-                          Chưa khôi phục
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-3">
-                        <div className="bg-white p-3 rounded-lg border border-slate-150 text-center">
-                          <span className="text-[10px] text-slate-400 block font-medium mb-1">Tổng cần khôi phục</span>
-                          <strong className="text-base text-rose-600">{r.totalDecreasedQuantity} {r.unit}</strong>
-                        </div>
-                        <div className="bg-white p-3 rounded-lg border border-slate-150 text-center">
-                          <span className="text-[10px] text-slate-400 block font-medium mb-1">Số lần mô phỏng</span>
-                          <strong className="text-base text-slate-700">{r.transactionIds.length}</strong>
-                        </div>
-                      </div>
-
-                      {r.transactionIds.length > 0 && (
-                        <div className="text-[10px] text-slate-400 break-all bg-white p-2 rounded border border-slate-150 max-h-24 overflow-y-auto">
-                          <strong>Các mã giao dịch:</strong>
-                          <ul className="list-disc pl-4 mt-1">
-                            {r.transactionIds.map((tid: string) => (
-                              <li key={tid}>{tid}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-            )}
-          </div>
-
-          <div className="pt-6 mt-6 border-t border-slate-100 flex justify-end gap-3">
-            <Button
-              onClick={handleRestoreSimulation}
-              disabled={!selectedRestoreId || isRestoring}
-              className="px-6 py-3"
-              isLoading={isRestoring}
-            >
-              Khôi phục sản phẩm
-            </Button>
-          </div>
+              </details>)}
+            </div>
+          </>}
         </section>
       </div>
 
-      {/* Confirmation Dialog */}
-      <ConfirmDialog
-        isOpen={showConfirm}
-        onClose={() => setShowConfirm(false)}
-        onConfirm={handleSimulate}
-        title="Xác nhận Apply Simulation"
-        message={
-          (inputMode === 'MULTI' || inputMode === 'RANDOM')
-            ? `Bạn muốn thực hiện Apply Simulation cho ${items.filter(i => i.productId?.trim() && i.quantity > 0).length} sản phẩm${inputMode === 'RANDOM' ? ' (chế độ random)' : ''}? Giao dịch này sẽ cập nhật kho thực tế và kích hoạt AI Agent kiểm định.`
-            : `Bạn muốn thực hiện Apply Simulation mô phỏng bán ${localSimulatedDemand} ${unit} cho sản phẩm ${selectedProduct?.name}? Giao dịch này sẽ cập nhật kho thực tế và kích hoạt AI Agent kiểm định.`
-        }
-        confirmText="Apply Simulation"
-        cancelText="Hủy"
-        type="warning"
-        isLoading={isSimulating}
-      />
+      {result && <section className={panel}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div><h2 className="text-base font-bold text-[var(--admin-ink)]">3. Kết quả ghi kho</h2>
+            <p className="mt-1 break-all text-xs text-[var(--admin-muted)]">Mã kịch bản: {result.scenarioId}</p></div>
+          <span className="rounded-full bg-[light-dark(#edf6ef,#243b2d)] px-3 py-1.5 text-xs font-semibold text-[light-dark(#245b42,#b4dfc5)]">Backend xác nhận đã ghi</span>
+        </div>
+        <div className="my-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {[
+            [result.dailyResults.length, "Ngày kịch bản"],
+            [result.totalQuantity, "Đơn vị bán"],
+            [result.dailyResults.flatMap(day => day.affectedProducts).filter(row => row.stockKind === "INGREDIENT").length, "Dòng pha chế"],
+            [result.dailyResults.flatMap(day => day.affectedProducts).filter(row => row.stockKind === "PRODUCT").length, "Dòng đóng gói"]
+          ].map(([value, caption]) => <div className="rounded-xl bg-[var(--admin-soft)] p-3" key={caption}><p className="text-xs text-[var(--admin-muted)]">{caption}</p><strong className="text-xl text-[var(--admin-ink)]">{number(Number(value))}</strong></div>)}
+        </div>
+        <p className="mb-3 text-xs leading-relaxed text-[var(--admin-muted)]">Pha chế: trước/sau là số suất tính từ tồn nguyên liệu tổng, không phải lượng từng nguyên liệu hoặc sức bán FEFO chính xác. Đóng gói: trước/sau là tồn tổng sản phẩm. Mỗi dòng phản ánh thời điểm xử lý sản phẩm trong kịch bản, không phải tồn kho hiện tại sau khôi phục.</p>
+        <div className="space-y-3">
+          {result.dailyResults.map(day => <details key={day.date} open={result.dailyResults.length <= 7 || undefined} className="rounded-xl border border-[var(--admin-line)]">
+            <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-[var(--admin-ink)] transition-colors hover:bg-[var(--admin-soft)] focus-visible:bg-[var(--admin-soft)]">{dateText(day.date)} · {day.affectedProducts.length} dòng bán</summary>
+            {!day.affectedProducts.length ? <p className="border-t border-[var(--admin-line)] p-3 text-xs text-[var(--admin-muted)]">Không phát sinh giao dịch.</p> :
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[680px] border-t border-[var(--admin-line)] text-left text-sm">
+                  <thead className="bg-[var(--admin-soft)] text-xs text-[var(--admin-muted)]"><tr>
+                    <th className="px-3 py-2">Sản phẩm</th><th className="px-3 py-2">Loại kho</th><th className="px-3 py-2 text-right">Bán</th>
+                    <th className="px-3 py-2 text-right">Trước</th><th className="px-3 py-2 text-right">Sau</th><th className="px-3 py-2">Giao dịch</th>
+                  </tr></thead>
+                  <tbody className="divide-y divide-[var(--admin-line)]">{day.affectedProducts.map(row => <tr key={row.transactionId} className="transition-colors hover:bg-[var(--admin-soft)]">
+                    <td className="px-3 py-3"><p className="font-medium">{row.productName}</p><p className="text-xs text-[var(--admin-muted)]">{row.stockKind === "INGREDIENT" ? "Số suất pha theo tồn tổng" : "Tồn kho sản phẩm"}</p></td>
+                    <td className="px-3 py-3"><StockBadge kind={row.stockKind} />{row.stockKind === "INGREDIENT" && row.ingredientIds && <p className="mt-1 text-xs text-[var(--admin-muted)]">{new Set(row.ingredientIds).size} nguyên liệu</p>}</td>
+                    <td className="px-3 py-3 text-right tabular-nums font-semibold text-[var(--admin-accent)]">{number(row.decreasedQuantity)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{number(row.stockBefore)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{number(row.stockAfter)}</td>
+                    <td className="max-w-[160px] break-all px-3 py-3 font-mono text-xs text-[var(--admin-muted)]">{row.transactionId}</td>
+                  </tr>)}</tbody>
+                </table>
+              </div>}
+          </details>)}
+        </div>
+      </section>}
+
+      <section className={panel}>
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+          <div><h2 className="text-base font-bold text-[var(--admin-ink)]">4. Khôi phục giao dịch mô phỏng</h2>
+            <p className="mt-1 text-xs text-[var(--admin-muted)]">Chọn giao dịch được Backend trả về. Danh sách hiện giới hạn 50 dòng ledger gần nhất trong 7 ngày; không bảo đảm là toàn bộ kịch bản.</p></div>
+          <Button variant="outline" size="sm" className="text-[var(--admin-ink)]! hover:bg-[var(--admin-soft)]! hover:text-[var(--admin-ink)]!" disabled={!!busy || !!confirmation} onClick={refresh}><RefreshCw size={14} className="mr-1" /> Làm mới</Button>
+        </div>
+        {restoreError && <p role="alert" className="mb-3 rounded-xl bg-[light-dark(#fff0f1,#47272e)] p-3 text-sm text-[light-dark(#9f1239,#ffb5bf)]">{restoreError}</p>}
+        {restoreOutcome && <p role="status" className="mb-3 rounded-xl bg-[var(--admin-soft)] p-3 text-sm text-[var(--admin-ink)]">{restoreOutcome}</p>}
+        {!restoreReady ? <p className="text-sm text-[var(--admin-muted)]">Chưa xác nhận được danh sách khôi phục.</p> :
+          !pending.length ? <p className="rounded-xl border border-dashed border-[var(--admin-line)] p-6 text-center text-sm text-[var(--admin-muted)]">Không có giao dịch chờ khôi phục trong phạm vi danh sách hiện tại.</p> :
+          <fieldset disabled={!!busy || !!confirmation}>
+            <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+              <label className="min-w-[200px] flex-1 sm:max-w-sm"><span className={label}>Lọc theo sản phẩm</span>
+                <select className={field} value={restoreProduct} onChange={event => { setRestoreProduct(event.target.value); setSelectedTransactions([]); }}>
+                  <option value="">Tất cả sản phẩm</option>{restoreProducts.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                </select>
+              </label>
+              <Button variant="outline" size="sm" className="text-[var(--admin-ink)]! hover:bg-[var(--admin-soft)]! hover:text-[var(--admin-ink)]!" onClick={() => setSelectedTransactions(visibleRestores.map(row => row.transactionId))} disabled={!visibleRestores.length}>Chọn các dòng hiển thị</Button>
+            </div>
+            <div className="max-h-80 overflow-auto rounded-xl border border-[var(--admin-line)]">
+              <table className="w-full min-w-[530px] text-left text-sm">
+                <thead className="sticky top-0 bg-[var(--admin-soft)] text-xs text-[var(--admin-muted)]"><tr><th className="p-3">Chọn</th><th className="p-3">Sản phẩm / giao dịch</th><th className="p-3">Số lượng</th><th className="p-3">Thời điểm ghi</th></tr></thead>
+                <tbody className="divide-y divide-[var(--admin-line)]">
+                  {visibleRestores.map(row => <tr key={row.transactionId} className="transition-colors hover:bg-[var(--admin-soft)]">
+                    <td className="p-3"><input type="checkbox" className="h-4 w-4 accent-[var(--admin-primary)]" aria-label={`Chọn giao dịch ${row.transactionId}`}
+                      checked={selectedTransactions.includes(row.transactionId)} onChange={event => {
+                        setSelectedTransactions(ids => event.target.checked ? [...new Set([...ids, row.transactionId])] : ids.filter(id => id !== row.transactionId));
+                      }} /></td>
+                    <td className="p-3"><p className="font-medium">{row.productName || row.productId}</p><p className="break-all font-mono text-[11px] text-[var(--admin-muted)]">{row.transactionId}</p></td>
+                    <td className="p-3 whitespace-nowrap">{number(row.decreasedQuantity)} {row.unit || "đơn vị"}</td>
+                    <td className="p-3 text-xs text-[var(--admin-muted)]">{formatTimestamp(row.createdAt)}</td>
+                  </tr>)}
+                </tbody>
+              </table>
+              {!visibleRestores.length && <p className="p-3 text-sm text-[var(--admin-muted)]">Không có giao dịch trong bộ lọc.</p>}
+            </div>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm text-[var(--admin-muted)]">Đã chọn {selectedRows.length}/{visibleRestores.length} giao dịch hiển thị.</span>
+              <Button disabled={!selectedRows.length || reconcile} isLoading={busy === "restore"} onClick={() => setConfirmation({ kind: "restore", rows: [...selectedRows] })}>Khôi phục giao dịch đã chọn</Button>
+            </div>
+          </fieldset>}
+      </section>
+
+      <ConfirmDialog isOpen={confirmation !== null} onClose={() => { if (!operationLock.current) setConfirmation(null); }}
+        onConfirm={async () => {
+          if (!confirmation || operationLock.current) return;
+          const action = confirmation;
+          if (action.kind === "apply") await apply(action.days, action.note);
+          else await restore(action.rows);
+          setConfirmation(null);
+        }} title={confirmation?.kind === "restore" ? "Xác nhận khôi phục" : "Xác nhận Apply Simulation"}
+        message={confirmation?.kind === "restore" ?
+          `Khôi phục ${confirmation.rows.length} giao dịch đã chọn về đúng kho. Các yêu cầu được xử lý lần lượt, dừng nếu có lỗi; đây không phải hoàn tác nguyên tử toàn bộ kịch bản.` :
+          confirmation?.kind === "apply" ? `Ghi ${number(sumQuantity(confirmation.days))} đơn vị bán qua ${confirmation.days.length} ngày kịch bản vào kho hiện tại? Không tạo đơn hàng hoặc doanh thu. Chỉ thực hiện trên môi trường kiểm thử.` : ""}
+        confirmText={confirmation?.kind === "restore" ? "Khôi phục" : "Apply Simulation"}
+        isLoading={busy === "apply" || busy === "restore"} type="warning" />
     </div>
   );
 };

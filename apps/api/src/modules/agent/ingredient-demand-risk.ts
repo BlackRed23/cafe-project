@@ -1,4 +1,4 @@
-import { prisma, Prisma, InventoryTransactionType } from '@cafe-project/database';
+import { prisma, Prisma, readDemandForecast, type ForecastResult } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
 
 /**
@@ -151,6 +151,32 @@ export function assessBoundedDemandFromLedger(
     return assessment;
 }
 
+/** Production projection of the shared business-day forecast. The historical
+ * rolling estimator above is retained for legacy tests/reports, not called by
+ * the live read path. A null forecast is not a claim of zero demand.
+ */
+export function projectBusinessDayDemand(forecast: ForecastResult): DemandAssessment & { forecast: ForecastResult } {
+    const recent = forecast.candidates.find(c => c.windowDays === 7)!;
+    const fortnight = forecast.candidates.find(c => c.windowDays === 14)!;
+    const previous = Math.max(0, fortnight.observedQuantity - recent.observedQuantity);
+    const trend: DemandAssessment['trend'] = fortnight.unknownDays || previous === 0 ? 'UNKNOWN' :
+        recent.observedQuantity > previous * 1.25 ? 'RISING' :
+            recent.observedQuantity < previous * 0.75 ? 'FALLING' : 'STABLE';
+    const codes = [
+        ...(forecast.validationStatus === 'INSUFFICIENT_DATA' ? ['SPARSE_HISTORY_FALLBACK'] : []),
+        ...(forecast.validationStatus === 'HISTORY_UNVERIFIED' ? ['INVALID_LEDGER_OBSERVATION'] : []),
+        ...(forecast.validationStatus === 'HISTORY_TRUNCATED' ? ['HISTORY_TRUNCATED'] : []),
+        ...(forecast.anomalousDays ? ['OUTLIER_REVIEW_REQUIRED'] : []),
+        ...(forecast.dailyRate === null ? ['DEMAND_RATE_UNCERTAIN'] : []),
+        ...(trend === 'UNKNOWN' ? ['TREND_UNCERTAIN'] : [])
+    ];
+    return { model: 'DETERMINISTIC_LEDGER_BASELINE', evidenceWindowDays: 30,
+        observedMovements: forecast.observedMovements30d, observedConsumptionDays: forecast.observedDays30d,
+        dailyRate: forecast.dailyRate ?? 0, previousSevenDays: round3(previous),
+        recentSevenDays: round3(recent.observedQuantity), trend,
+        confidence: forecast.confidence, anomalousDailySpikes: forecast.anomalousDays, codes, forecast };
+}
+
 const validNumber = (value: Prisma.Decimal | number): number => {
     const converted = Number(value);
     if (!safe(converted)) throw new HttpError(409, 'INVENTORY_INTEGRITY', 'INVENTORY_INTEGRITY');
@@ -223,16 +249,8 @@ export async function readIngredientDemandRisk(ingredientId: string, at = new Da
         if (!ingredient || !ingredient.isActive || ingredient.deletedAt) {
             throw new HttpError(404, 'INGREDIENT_UNAVAILABLE');
         }
-        const [movements, inbound, pendingCount, pendingEntries, pendingRequests, openRequestRows] = await Promise.all([
-            tx.inventoryTransaction.findMany({
-                where: {
-                    ingredientId, type: InventoryTransactionType.CONSUME,
-                    createdAt: { gte: new Date(at.getTime() - 30 * dayMs), lte: at }
-                },
-                select: { createdAt: true, quantity: true },
-                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-                take: 10001
-            }),
+        const [forecast, inbound, pendingCount, pendingEntries, pendingRequests, openRequestRows] = await Promise.all([
+            readDemandForecast(tx, 'INGREDIENT', ingredientId, at),
             tx.purchaseOrderItem.findMany({
                 where: {
                     ingredientId,
@@ -276,8 +294,8 @@ export async function readIngredientDemandRisk(ingredientId: string, at = new Da
                 take: 64
             })
         ]);
-        const risk = assessBoundedDemandFromLedger(
-            movements.map(row => ({ quantity: Number(row.quantity), createdAt: row.createdAt })), at);
+        if (forecast.validationStatus === 'HISTORY_UNVERIFIED') throw new HttpError(409, 'DEMAND_PROVENANCE_UNVERIFIED', 'BLOCKED');
+        const risk = projectBusinessDayDemand(forecast);
         const lotEvidence = assessLotEvidence(ingredient.batches, at);
         const physical = validNumber(ingredient.quantity);
         const reserved = validNumber(ingredient.reserved);
@@ -299,7 +317,7 @@ export async function readIngredientDemandRisk(ingredientId: string, at = new Da
             leadTimeDays: leadDays, unreceivedInboundBase: expectedInbound
         });
         const expiresSoon = lotEvidence.nearExpiryBase;
-        const expiryExcess = Math.max(0, expiresSoon - risk.dailyRate * 7);
+        const expiryExcess = forecast.dailyRate === null ? 0 : Math.max(0, expiresSoon - forecast.dailyRate * 7);
         const anomalousAggregate = Math.abs(lotEvidence.totalBase - physical) > 0.001;
         const activeStocktakeItems = pendingCount + pendingEntries;
         const outstandingRequests = [...new Map(openRequestRows.map(row => [

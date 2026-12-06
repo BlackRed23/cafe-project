@@ -17,7 +17,8 @@ import { agentRepository } from '../../repositories/agent.repository';
 import { AgentWorkflow } from './agent-workflow';
 import { ReadOnlySessionRepository } from '../../repositories/read-only-session.repository';
 import { PostgresAgentRepository } from '../../repositories/postgres-agent.repository';
-import { createLiveBackendReadRegistry } from '../../tools/registry/backend-read-registry';
+import { createLiveBackendReadRegistry, createLiveProductReadRegistry } from '../../tools/registry/backend-read-registry';
+import { requireRestrictedProductReadScope } from '../../integrations/backend/restricted-read-identity';
 import { readBackendPerceptionRisk } from '../../integrations/backend/demand-risk';
 import { inspectBackendProposalRevision } from '../../integrations/backend/proposal-review';
 import type { ProposalReviewReference } from '../../integrations/backend/proposal-review';
@@ -42,6 +43,108 @@ export type ReadOnlyGraphScope = {
     businessActorId?: string;
 };
 type JointReadOnlyReview = { reference: ProposalReviewReference; mode: 'PLAN' | 'RESUME' };
+
+export async function runLiveProductReadOnlyGraph(scope: ReadOnlyGraphScope, actorId: string,
+    scanSessionId: string, restrictedPrincipal: boolean) {
+    const ids = [...new Set(scope.productIds ?? [])].sort();
+    if (scope.scope !== 'PRODUCT' || scope.ingredientIds?.length ||
+        restrictedPrincipal !== (actorId === 'SYSTEM_READ_ONLY') ||
+        process.env.AGENT_GRAPH_READONLY !== 'YES' ||
+        process.env.AGENT_GRAPH_PG_READONLY !== 'YES' ||
+        !ids.length || ids.length > 4 ||
+        ids.some(id => !/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(id)))
+        throw new Error('INVALID_INVENTORY_SCOPE');
+    if (restrictedPrincipal) {
+        for (const id of ids) requireRestrictedProductReadScope(actorId, id);
+    } else {
+        await requireAgentUser(actorId, ['ADMIN']);
+    }
+    const registry = createLiveProductReadRegistry(ids, actorId);
+    const port: BusinessPort = {
+        authorize: async (actor, permission) => {
+            if (actor !== actorId || !['agent.run', 'inventory.read'].includes(permission))
+                throw new Error('FORBIDDEN');
+            return restrictedPrincipal ? actor : requireAgentUser(actor, ['ADMIN']);
+        },
+        inventory: async () => { throw new Error('INVALID_INVENTORY_SCOPE'); },
+        recommendInventory: async () => { throw new Error('INVALID_INVENTORY_SCOPE'); },
+        sourceVersions: async () => ({}),
+        createPurchase: async () => { throw new Error('FORBIDDEN'); },
+        purchaseReceipt: async () => { throw new Error('FORBIDDEN'); },
+        atomic: async work => work(port, () => {}, () => {}),
+        toolRegistry: registry
+    };
+    const planner: LLMProvider = {
+        plan: async () => { throw new Error('FORBIDDEN'); },
+        ...(process.env.AGENT_GRAPH_LLM_READ_PLANNER === 'YES' ? {
+            planDynamic: async (prompt: string,
+                tools: { name: import('../planning/dynamic-plan').DynamicToolName; purpose: string }[],
+                context: { toolChoicePolicy: import('../planning/dynamic-plan').ToolChoicePolicy;
+                    onDiagnostic?: (event: import('../../integrations/llm/native-tool-planner').NativePlannerDiagnostic) => void }) => {
+                const { generateConfiguredLlmPlan } = await import('../../integrations/llm/llm-planner');
+                return generateConfiguredLlmPlan(prompt, tools, process.env,
+                    context.toolChoicePolicy, diagnostic => context.onDiagnostic?.(diagnostic));
+            }
+        } : {})
+    };
+    const checkpointKey = process.env.AGENT_GRAPH_PG_CHECKPOINT_KEY || 'agent.workflow.checkpoint.v1';
+    const store = new PostgresAgentRepository(prisma, checkpointKey);
+    await store.atomic(state => { state.permissions[actorId] = ['agent.run', 'inventory.read']; });
+    const workflow = new AgentWorkflow(store, port, planner,
+        ['inventory.read', 'inventory.recommend'], () => new Date(), true);
+    const identityHash = createHash('sha256').update(JSON.stringify([actorId, scanSessionId])).digest('hex');
+    const requestId = [identityHash.slice(0, 8), identityHash.slice(8, 12),
+        '5' + identityHash.slice(13, 16),
+        ((parseInt(identityHash[16]!, 16) & 3) | 8).toString(16) + identityHash.slice(17, 20),
+        identityHash.slice(20, 32)].join('-');
+    const graphId = createHash('sha256').update(JSON.stringify([actorId, requestId])).digest('hex');
+    const prior = await store.atomic(state => state.graphRuns?.[graphId]);
+    if (prior && prior.status !== 'RUNNING') throw new Error('REPLAYED_EVENT');
+    const result = await workflow.runLangGraph({ requestId, actorId,
+        prompt: 'Read-only product inventory analysis, scope=' +
+            createHash('sha256').update(JSON.stringify(ids)).digest('hex'),
+        budget: 2, mode: 'PLAN', productIds: ids });
+    const durable = await store.atomic(state => state.graphRuns?.[graphId]);
+    if (!durable || durable.status !== result.status || result.status !== 'HELD_POLICY' ||
+        (result.productEvidence?.length && (result.productEvidence.length !== ids.length ||
+            result.productEvidence.some(row => !ids.includes(row.productId)))))
+        throw new Error('INVALID_GRAPH_CHECKPOINT');
+    const audit = { graphId, requestId, scanSessionId, status: result.status,
+        source: result.source,
+        triggerType: scope.triggerType, sourceId: scope.sourceId,
+        businessActorId: scope.businessActorId, executionPrincipal: actorId,
+        productIds: ids, ingredientIds: [], readOnly: true,
+        classifications: result.classifications,
+        trace: durable.trace, registeredBackendReads: result.toolResults.filter(outcome =>
+            outcome.ok && outcome.evidence.mode === 'BACKEND' && outcome.evidence.validated).length,
+        productEvidence: (result.productEvidence ?? []).map(row => ({ productId: row.productId,
+            inventoryId: row.inventoryId, physical: row.physical, reserved: row.reserved,
+            available: row.available, minThreshold: row.minThreshold, unit: row.unit,
+            usable: Math.max(0, row.batches.filter(batch => Date.parse(batch.expirationDate) > Date.parse(row.capturedAt))
+                .reduce((sum, batch) => sum + batch.quantity, 0) - row.reserved),
+            expired: row.batches.filter(batch => Date.parse(batch.expirationDate) <= Date.parse(row.capturedAt))
+                .reduce((sum, batch) => sum + batch.quantity, 0),
+            batchCount: row.batches.length, supplierCount: row.suppliers.length,
+            openPurchaseRequestCount: new Set(row.openPurchaseRequests.map(item => item.requestId)).size,
+            consumed30d: row.consumed30d, consumptionMovements30d: row.consumptionMovements30d,
+            ...(row.forecast ? { forecast: row.forecast } : {}),
+            sourceVersion: row.sourceVersion })),
+        checkpointDurable: true, auditDurable: true,
+        approvalOrPurchaseAttempted: false };
+    const log = await agentRepository.createLog({ action: 'AGENT_LANGGRAPH_PRODUCT_READONLY_HELD',
+        input: JSON.stringify({ scanSessionId, productIds: ids, ingredientIds: [],
+            triggerType: scope.triggerType, sourceId: scope.sourceId,
+            businessActorId: scope.businessActorId, executionPrincipal: actorId, readOnly: true }),
+        output: JSON.stringify(audit), reasoning: 'Verified product inventory Graph analysis; no purchase or approval authority.',
+        result: 'SKIPPED', fallback_used: false,
+        reference_type: 'AgentGraphReadOnly', reference_id: graphId,
+        creator: restrictedPrincipal ? undefined : { connect: { id: actorId } } });
+    console.info('[AgentProductAudit]', JSON.stringify({ graphId, scanSessionId, auditId: log.id,
+        products: audit.productEvidence, classifications: audit.classifications,
+        registeredBackendReads: audit.registeredBackendReads, checkpointDurable: audit.checkpointDurable,
+        approvalOrPurchaseAttempted: false }));
+    return { ...audit, log };
+}
 
 /**
  * Explicit opt-in to prove ONE trace through live inventory, Backend demand,
@@ -152,6 +255,7 @@ export async function runLiveReadOnlyGraph(
     scope: ReadOnlyGraphScope, actorId: string, scanSessionId: string,
     joint?: JointReadOnlyReview, resumePurchase = false, restrictedPrincipal = false
 ) {
+    if (scope.scope === 'PRODUCT') throw new Error('INVALID_INVENTORY_SCOPE');
     if (restrictedPrincipal) {
         if (actorId !== 'SYSTEM_READ_ONLY' || joint || resumePurchase ||
             process.env.AGENT_GRAPH_READONLY !== 'YES' ||
@@ -161,7 +265,6 @@ export async function runLiveReadOnlyGraph(
     }
     const ZERO = new Prisma.Decimal(0);
     let ingredientIds = scope.ingredientIds ?? [];
-    if (scope.scope === 'PRODUCT') ingredientIds = await agentRepository.resolveIngredientIdsFromProducts(scope.productIds ?? []);
     if (scope.scope === 'ALL' || (!scope.scope && !ingredientIds.length && !scope.productIds?.length)) {
         ingredientIds = await agentRepository.findActiveIngredientIds();
     }
@@ -449,6 +552,12 @@ export async function runLiveReadOnlyGraph(
         throw new Error('GRAPH_PURCHASING_RESUME_NOT_FOUND');
     }
     const beforeEvidence = await lookup();
+    console.info('[AgentInventoryRead]', JSON.stringify({ scanSessionId, graphId,
+        source: 'POSTGRESQL', ingredients: beforeEvidence.map(row => ({
+            ingredientId: row.id, baseUnit: row.baseUnit, physical: row.quantity.toString(),
+            reserved: row.reserved.toString(), minThreshold: row.minThreshold.toString(),
+            rowVersion: row.rowVersion, movementCursor: row.movementCursor.toString(),
+            batchCount: row.batches.length })) }));
     const fingerprint = (rows: Awaited<ReturnType<typeof lookup>>) =>
         createHash('sha256').update(JSON.stringify(rows.map(row => [
             row.id, row.rowVersion, row.movementCursor.toString(),
@@ -600,6 +709,12 @@ export async function runLiveReadOnlyGraph(
         reference_type: 'AgentGraphReadOnly', reference_id: result.graphId,
         creator: restrictedPrincipal ? undefined : { connect: { id: actorId } }
     });
+    console.info('[AgentAudit]', JSON.stringify({ scanSessionId, graphId: result.graphId,
+        auditId: log.id, status: result.status, checkpointDurable: audit.checkpointDurable,
+        registeredBackendReads: audit.registeredBackendReads,
+        decision: result.d4Recommendation?.status, reasons: result.d4Recommendation?.reasons,
+        confirmed: result.d4Recommendation?.confirmed,
+        approvalOrPurchaseAttempted: audit.approvalOrPurchaseAttempted }));
     return { ...audit, log, verified: result.status === 'SUCCEEDED' && result.execution?.outcome?.verified === true };
 }
 

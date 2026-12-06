@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { createAuthenticatedBusinessReadClient, createToolBusinessReadAdapter } from
     '../../tools/selection/tool-business-read';
 import type { PurchasingAuthority, PurchasingInput } from '../../workflows/purchasing/purchasing.schema';
+import { demandForecastSchema } from '../../tools/contracts/tool-contracts';
 
 const value = z.union([z.number().finite().nonnegative(),
     z.string().regex(/^(0|[1-9]\d{0,13})(\.\d{1,4})?$/)]);
@@ -35,7 +36,7 @@ const riskSchema = z.object({
     movementCursor: z.string().regex(/^\d+$/), availableBase: value,
     demand: z.object({ evidenceWindowDays: z.literal(30),
         observedMovements: z.number().int().nonnegative(),
-        confidence: z.enum(['LOW', 'MEDIUM', 'HIGH']) }),
+        confidence: z.enum(['LOW', 'MEDIUM', 'HIGH']), forecast: demandForecastSchema.optional() }),
     stockoutEstimateDays: z.number().finite().nonnegative().nullable(),
     incoming: z.array(z.object({
         purchaseOrderId: id, unreceivedBase: value,
@@ -152,6 +153,7 @@ export function createPurchasingHttpReadAuthority(options: {
                     forecastConfidence: risk.demand.confidence,
                     demandWindowDays: risk.demand.evidenceWindowDays,
                     observedConsumptionMovements: risk.demand.observedMovements,
+                    ...(risk.demand.forecast ? { forecast: risk.demand.forecast } : {}),
                     incomingPurchaseOrders: risk.incoming.map(r => ({
                         purchaseOrderId: r.purchaseOrderId, unreceivedBase: toText(scale(r.unreceivedBase)),
                         confirmationSource: r.confirmationSource, estimatedLate: r.estimatedLate })),

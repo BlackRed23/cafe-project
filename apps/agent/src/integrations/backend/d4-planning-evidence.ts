@@ -11,7 +11,7 @@ import { backendReadBaseUrl, fetchBackendRiskJson } from './demand-risk';
 import type { PerceptionContext } from '../../workflows/perception/inventory-perception';
 import { createD4LiveToolBindings } from '../../tools/registry/d4-tool-bindings';
 import { Prisma } from '@cafe-project/database';
-import { TOOL_CONTRACTS } from '../../tools/contracts/tool-contracts';
+import { TOOL_CONTRACTS, demandForecastSchema } from '../../tools/contracts/tool-contracts';
 
 const payloadSchema = z.object({
     success: z.literal(true),
@@ -25,7 +25,7 @@ const payloadSchema = z.object({
             evidenceWindowDays: z.literal(30),
             dailyRate: z.number().finite().nonnegative(),
             observedMovements: z.number().int().nonnegative(),
-            confidence: z.enum(['LOW', 'MEDIUM', 'HIGH']) }),
+            confidence: z.enum(['LOW', 'MEDIUM', 'HIGH']), forecast: demandForecastSchema.optional() }),
         pendingStockCountItems: z.number().int().nonnegative(),
         pendingPurchaseRequestItems: z.number().int().nonnegative(),
         inboundOutstandingBase: z.number().finite().nonnegative(),
@@ -238,6 +238,10 @@ export async function readD4LivePlanningEvidence(
     let reorderPolicy: D4LivePlanningEvidence['reorderPolicy'];
     let policySafetyStock: string | undefined;
     try {
+        // The existing reorder policy is a separate observed-consumption
+        // contract. Do not turn an unvalidated forecast into purchase evidence.
+        if (data.demand.forecast && data.demand.forecast.validationStatus !== 'VALIDATED_ON_OBSERVED_USAGE')
+            throw new Error('FORECAST_UNAVAILABLE');
         const backend = createD4LiveToolBindings([p.ingredientId]);
         if (!backend.reorder) throw new Error('REORDER_SOURCE_UNVERIFIED');
         const reorder = TOOL_CONTRACTS.calculateReorderQuantity.output.parse(

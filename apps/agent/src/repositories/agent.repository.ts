@@ -1,7 +1,7 @@
 import { submitPurchaseProposal } from '../integrations/backend/purchase-proposal-client';
 import { createHash } from 'node:crypto';
 import { requireAgentUser } from '../internal-auth';
-import { prisma, PurchaseRequestStatus, OrderStatus, InventoryTransactionType, Prisma } from '@cafe-project/database';
+import { prisma, PurchaseRequestStatus, Prisma, demandWindow, readVerifiedDemandLedger, consumedLedgerQuantity } from '@cafe-project/database';
 import { fixAgentLogDisplayOutputJson, fixVietnameseMojibakeText } from '../utils/textEncoding';
 
 export const ACTIVE_PURCHASE_REQUEST_MESSAGE = 'Sản phẩm này đã có yêu cầu nhập hàng đang xử lý.';
@@ -218,37 +218,15 @@ export const agentRepository = {
         return item?.request ?? null;
     },
 
-    async getSalesData(productId: string) {
-        const now = new Date();
-        const date7d = new Date();
-        date7d.setDate(now.getDate() - 7);
-        const date30d = new Date();
-        date30d.setDate(now.getDate() - 30);
+    async getSalesData(productId: string, now = new Date()) {
+        const { windowStart: date7d } = demandWindow(now, 7);
+        const { windowStart: date30d, windowEnd } = demandWindow(now, 30);
 
-        const items7d = await prisma.orderItem.findMany({
-            where: {
-                productId,
-                order: {
-                    status: { not: OrderStatus.CANCELLED },
-                    createdAt: { gte: date7d }
-                }
-            },
-            select: { quantity: true }
-        });
-
-        const items30d = await prisma.orderItem.findMany({
-            where: {
-                productId,
-                order: {
-                    status: { not: OrderStatus.CANCELLED },
-                    createdAt: { gte: date30d }
-                }
-            },
-            select: { quantity: true }
-        });
-
-        const totalSold7d = items7d.reduce((sum: number, item: { quantity: number }) => sum + item.quantity, 0);
-        const totalSold30d = items30d.reduce((sum: number, item: { quantity: number }) => sum + item.quantity, 0);
+        const movements = await prisma.$transaction(tx =>
+            readVerifiedDemandLedger(tx, 'PRODUCT', productId, date30d, windowEnd),
+            { isolationLevel: 'RepeatableRead', timeout: 4000 });
+        const totalSold7d = consumedLedgerQuantity(movements.filter(row => row.createdAt >= date7d)).toNumber();
+        const totalSold30d = consumedLedgerQuantity(movements).toNumber();
 
         return {
             totalSold7d,
@@ -458,45 +436,16 @@ export const agentRepository = {
             observedAt: now.toISOString() };
     },
 
-    async getIngredientConsumption(ingredientId: string, days = 30) {
-        if (!prisma.inventoryTransaction?.findMany) {
-            return {
-                totalConsumed7d: 0,
-                totalConsumed30d: 0,
-                dailyConsumption7d: 0,
-                dailyConsumption30d: 0
-            };
-        }
-        const now = new Date();
-        const date7d = new Date();
-        date7d.setDate(now.getDate() - 7);
-        const dateNd = new Date();
-        dateNd.setDate(now.getDate() - days);
+    async getIngredientConsumption(ingredientId: string, days = 30, now = new Date()) {
+        const { windowStart: date7d } = demandWindow(now, 7);
+        const { windowStart: dateNd, windowEnd } = demandWindow(now, days);
 
-        const consumeTypes = [
-            InventoryTransactionType?.CONSUME ?? 'CONSUME',
-            InventoryTransactionType?.WASTE ?? 'WASTE',
-            InventoryTransactionType?.ORDER ?? 'ORDER'
-        ] as InventoryTransactionType[];
+        const txns = await prisma.$transaction(tx =>
+            readVerifiedDemandLedger(tx, 'INGREDIENT', ingredientId, dateNd, windowEnd),
+            { isolationLevel: 'RepeatableRead', timeout: 4000 });
 
-        const txns = await prisma.inventoryTransaction.findMany({
-            where: {
-                ingredientId,
-                type: { in: consumeTypes },
-                createdAt: { gte: dateNd }
-            },
-            select: { quantity: true, createdAt: true }
-        });
-
-        let totalConsumed7d = 0;
-        let totalConsumed30d = 0;
-        for (const t of txns) {
-            const absQty = Math.abs(Number(t.quantity || 0));
-            totalConsumed30d += absQty;
-            if (new Date(t.createdAt) >= date7d) {
-                totalConsumed7d += absQty;
-            }
-        }
+        const totalConsumed7d = consumedLedgerQuantity(txns.filter(row => row.createdAt >= date7d)).toNumber();
+        const totalConsumed30d = consumedLedgerQuantity(txns).toNumber();
 
         return {
             totalConsumed7d,

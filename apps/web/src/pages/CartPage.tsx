@@ -56,7 +56,7 @@ export const CartPage: React.FC = () => {
         <div className="lg:col-span-2 flex flex-col gap-4">
           {items.map((item) => {
             const product = item.product;
-            const imgUrl = product.imageUrl || product.image_url || "/images/product-fallback.jpg";
+            const imgUrl = product.imageUrl || "/images/product-fallback.jpg";
             return (
               <div
                 key={product.id}

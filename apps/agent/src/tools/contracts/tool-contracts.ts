@@ -9,6 +9,53 @@ const qty = z.number().finite().nonnegative().max(1e12);
 const unit = z.enum(['g', 'ml', 'piece']);
 const object = z.strictObject;
 const ingredient = object({ ingredientId: id });
+const product = object({ productId: id });
+export const demandForecastSchema = object({
+    version: z.literal('BUSINESS_DAY_SMA_V1'), basis: z.literal('VERIFIED_PHYSICAL_ORDER_CONSUMPTION'),
+    timezone: z.literal('Asia/Ho_Chi_Minh'), cutoffAt: z.iso.datetime(),
+    historyDays: z.number().int().min(30).max(365), horizonDays: z.literal(1),
+    validationStatus: z.enum(['VALIDATED_ON_OBSERVED_USAGE', 'INSUFFICIENT_DATA', 'ANOMALY_REVIEW_REQUIRED',
+        'HISTORY_UNVERIFIED', 'HISTORY_TRUNCATED']),
+    selectedWindowDays: z.union([z.literal(7), z.literal(14), z.literal(30)]).nullable(),
+    dailyRate: qty.nullable(), referenceDailyRate: qty.nullable(), referenceWindowDays: z.literal(30),
+    confidence: z.enum(['LOW', 'MEDIUM']), observedMovements30d: qty.int(),
+    observedDays30d: z.number().int().min(0).max(30), unknownDays30d: z.number().int().min(0).max(30),
+    anomalousDays: z.number().int().min(0).max(30), commonOrigins: z.number().int().min(0).max(365),
+    candidates: z.array(object({
+        windowDays: z.union([z.literal(7), z.literal(14), z.literal(30)]),
+        observedDays: z.number().int().min(0).max(30), unknownDays: z.number().int().min(0).max(30),
+        observedQuantity: qty, dailyRate: qty.nullable(), referenceDailyRate: qty.nullable(),
+        metrics: object({ sampleCount: z.number().int().min(0).max(365), mae: qty.nullable(),
+            wape: z.number().finite().nonnegative().nullable(), bias: z.number().finite().nullable() })
+    })).length(3),
+    evaluationBasis: z.literal('ROLLING_ONE_DAY_OBSERVED_USAGE')
+}).superRefine((value, ctx) => {
+    const valid = value.validationStatus === 'VALIDATED_ON_OBSERVED_USAGE';
+    const chosen = value.candidates.find(c => c.windowDays === value.selectedWindowDays);
+    if (new Set(value.candidates.map(c => c.windowDays)).size !== 3 ||
+        value.observedDays30d + value.unknownDays30d !== 30 ||
+        value.candidates.some(c => c.observedDays + c.unknownDays !== c.windowDays ||
+            c.metrics.sampleCount !== value.commonOrigins) ||
+        (valid ? !chosen || chosen.dailyRate === null || value.dailyRate !== chosen.dailyRate ||
+            value.confidence !== 'MEDIUM' || value.commonOrigins < 7 || value.anomalousDays !== 0 :
+            value.dailyRate !== null || value.selectedWindowDays !== null || value.confidence !== 'LOW'))
+        ctx.addIssue({ code: 'custom', message: 'INCONSISTENT_DEMAND_FORECAST' });
+});
+export const productInventoryEvidenceSchema = object({
+    productId: id, inventoryId: id, sku: z.string().min(1), unit: z.string().min(1),
+    physical: qty.int(), reserved: qty.int(), available: qty.int(), minThreshold: qty.int(),
+    batches: z.array(object({ id, quantity: qty.int(), expirationDate: z.iso.datetime() })).max(1000),
+    suppliers: z.array(object({ supplierId: id, leadTimeDays: qty.int(),
+        minOrderQuantity: qty.int().positive(), purchaseUnit: z.string().nullable(),
+        conversionQuantity: z.number().finite().positive().nullable(),
+        conversionTargetUnit: z.string().nullable(), price: qty })).max(100),
+    openPurchaseRequests: z.array(object({ requestItemId: id, requestId: id,
+        status: z.enum(['PENDING', 'APPROVED', 'SENT']), outstanding: qty.int() })).max(100),
+    outstandingPurchaseOrders: z.array(object({ purchaseOrderItemId: id, purchaseOrderId: id,
+        outstandingBase: qty })).max(100),
+    consumed30d: qty, consumptionMovements30d: qty.int(), forecast: demandForecastSchema.optional(),
+    sourceVersion: z.string().regex(/^[a-f0-9]{64}$/), capturedAt: z.iso.datetime()
+});
 const decimal = z.string().regex(/^(0|[1-9]\d*)(\.\d{1,3})?$|^-[1-9]\d*(\.\d{1,3})?$/);
 const openPurchaseRequests = object({ ingredientId: id, ingredientName: z.string(), baseUnit: z.string(),
     ingredientVersion: z.number().int().nonnegative(), capturedAt: z.iso.datetime(),
@@ -36,6 +83,9 @@ const dates = object({ productId: id, from: z.iso.datetime(), to: z.iso.datetime
 
 /** Contract catalog only; no planner, executor, database access or write registration. */
 const definitions = {
+    getProductInventoryEvidence: { category: 'READ', purpose: 'Read scoped committed product stock, batches, supplier, purchasing and sales evidence; no writes.',
+        permission: 'inventory.read', service: 'Backend product inventory evidence', status: 'IMPLEMENTED',
+        input: product, output: productInventoryEvidenceSchema },
     getOpenPurchaseRequests: { category: 'READ', purpose: 'Read active purchase request and linked order transaction evidence.',
         permission: 'purchase.read', service: 'Backend purchase reconciliation', status: 'IMPLEMENTED',
         input: ingredient, output: openPurchaseRequests },
@@ -92,6 +142,7 @@ const definitions = {
 export const TOOL_POLICY = Object.freeze({ timeoutMs: 5000, attempts: 1, idempotency: 'READ/CALCULATION: no mutation; WRITE disabled' });
 export const TOOL_ERRORS = Object.freeze(['INVALID_INPUT', 'FORBIDDEN', 'NOT_FOUND', 'INVALID_OUTPUT', 'TIMEOUT', 'BACKEND_FAILURE', 'BLOCKED', 'UNKNOWN_TOOL', 'VERSION_MISMATCH'] as const);
 const bindings = {
+    getProductInventoryEvidence: 'productInventory',
     getOpenPurchaseRequests: 'openPurchaseRequests', reconcilePurchaseDemand: 'purchaseReconciliation',
     getIngredientAvailability: 'availability', getIngredientBatches: 'batches', getRecipeRequirements: 'recipe',
     findIngredientSuppliers: 'suppliers', estimatePurchaseCost: 'estimate',
