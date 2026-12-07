@@ -173,7 +173,7 @@ export const agentRepository = {
         return prisma.inventory.findMany({
             where: {
                 ...(productIds?.length ? { productId: { in: productIds } } : {}),
-                product: { isActive: true }
+                product: { isActive: true, requiresRecipe: false }
             },
             include: inventoryInclude
         });

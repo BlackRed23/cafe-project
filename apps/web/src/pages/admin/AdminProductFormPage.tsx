@@ -60,6 +60,9 @@ const LegacyAdminProductFormPage: React.FC = () => {
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
 
   const [isSavingRecipe, setIsSavingRecipe] = useState(false);
+  const [createdProductId, setCreatedProductId] = useState<string | null>(null);
+  const [isFinishingRecipeSetup, setIsFinishingRecipeSetup] = useState(false);
+  const activateAfterRecipe = useRef(false);
 
   const [errors, setErrors] = useState<ReturnType<typeof validateProduct>>({});
   const [apiError, setApiError] = useState<string | null>(null);
@@ -206,6 +209,14 @@ const LegacyAdminProductFormPage: React.FC = () => {
       if (isEdit && id) {
         const saved = await productsApi.updateProduct(id, { ...payload, expectedUpdatedAt: expectedUpdatedAt! }, selectedImage ?? undefined);
         setExpectedUpdatedAt(saved.updatedAt);
+      } else if (requiresRecipe === true) {
+        const saved = await productsApi.createProduct({ ...payload, isActive: false }, selectedImage ?? undefined);
+        activateAfterRecipe.current = isActive;
+        setCreatedProductId(saved.id);
+        setIsSaved(true);
+        confirmed = true;
+        addToast("info", "Đã lưu bản nháp pha chế. Hãy hoàn tất và lưu công thức hợp lệ bên dưới; sản phẩm chưa được bật bán.");
+        return;
       } else {
         await productsApi.createProduct(payload, selectedImage ?? undefined);
       }
@@ -224,6 +235,33 @@ const LegacyAdminProductFormPage: React.FC = () => {
     } finally {
       submitLock.current = confirmed;
       setIsLoading(false);
+    }
+  };
+
+  const handleRecipeSaved = async (active: boolean) => {
+    if (!active || !createdProductId || isFinishingRecipeSetup) return;
+    setIsFinishingRecipeSetup(true);
+    try {
+      if (activateAfterRecipe.current) {
+        const latest = await productsApi.getProductById(createdProductId);
+        if (!latest.updatedAt) {
+          const message = "Không nhận được phiên bản sản phẩm mới nhất. Tải lại sản phẩm trước khi bật bán.";
+          setApiError(message);
+          addToast("error", message);
+          return;
+        }
+        await productsApi.updateProduct(createdProductId, { expectedUpdatedAt: latest.updatedAt, isActive: true });
+      }
+      addToast("success", activateAfterRecipe.current
+        ? "Đã tạo sản phẩm pha chế, lưu công thức hợp lệ và bật bán."
+        : "Đã tạo sản phẩm pha chế và lưu công thức hợp lệ.");
+      navigate("/admin/products?group=PREPARED", { replace: true });
+    } catch (err) {
+      const message = productFailure(err).message;
+      setApiError(message);
+      addToast("error", message);
+    } finally {
+      setIsFinishingRecipeSetup(false);
     }
   };
 
@@ -271,6 +309,11 @@ const LegacyAdminProductFormPage: React.FC = () => {
 
         <div className="p-6 sm:p-8">
           {apiError && <Alert tone="danger" title="Chưa thể lưu sản phẩm">{apiError}</Alert>}
+          {createdProductId && <Alert tone="info" title="Hoàn tất sản phẩm pha chế">
+            Sản phẩm đã được lưu ở trạng thái ngưng bán. Tạo và lưu một công thức có ít nhất một nguyên liệu đang hoạt động, định lượng hợp lệ và sản lượng lớn hơn 0 để hoàn tất.
+            {activateAfterRecipe.current ? " Sau khi công thức hợp lệ, sản phẩm sẽ được bật bán tự động." : " Sản phẩm sẽ tiếp tục ở trạng thái ngưng bán."}
+            {isFinishingRecipeSetup && <span role="status"> Đang kiểm tra và hoàn tất sản phẩm…</span>}
+          </Alert>}
           {(needsReload || (isEdit && !expectedUpdatedAt)) && (
             <Alert tone="warning" title="Cần tải lại dữ liệu">
               Công thức hoặc sản phẩm có thể đã thay đổi. Sao chép nội dung cần giữ trước khi tải lại.
@@ -561,7 +604,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
         </div>
       </div>
 
-      {isEdit && id && <RecipeManager key={id} productId={id} productName={name} disabled={isLoading || isSaved} onBusyChange={setIsSavingRecipe} onChanged={() => setNeedsReload(true)} />}
+      {((isEdit && id) || createdProductId) && <RecipeManager key={createdProductId ?? id} productId={createdProductId ?? id!} productName={name} disabled={isLoading || isSaved && !createdProductId} onBusyChange={setIsSavingRecipe} onChanged={isEdit ? () => setNeedsReload(true) : undefined} onRecipeSaved={createdProductId ? handleRecipeSaved : undefined} />}
 
       <ConfirmDialog isOpen={confirmReload} onClose={() => setConfirmReload(false)} onConfirm={() => window.location.reload()} title="Tải lại sản phẩm?" message="Nội dung chưa lưu sẽ bị thay thế bằng dữ liệu mới nhất. Hãy sao chép nội dung cần giữ trước khi tiếp tục." confirmText="Tải lại" />
 

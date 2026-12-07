@@ -10444,7 +10444,7 @@
     },
     {
       "file": "apps/web/tests/product-admin.test.cjs",
-      "sha256": "fa3707e9d5289439549fa3d201f71ecbc63e8d6b9e413a7c3bace6b0ad81ccec",
+      "sha256": "434c833ace65fded37fbcc094197d67e0c196dafe7027e4b2eddc672985f1e84",
       "tiers": [
         "module",
         "full"
@@ -10486,14 +10486,19 @@
           "line": 120
         },
         {
+          "id": "7e3b4a0919b2c6d5",
+          "title": "Required-recipe product is saved as draft and success waits for active recipe setup",
+          "line": 134
+        },
+        {
           "id": "a477cc9135f0a3b3",
           "title": "Stale Product update keeps draft, requires confirmed reload and never retries with a new timestamp",
-          "line": 132
+          "line": 157
         },
         {
           "id": "ecdb7f0fa2bfcc3e",
           "title": "Duplicate SKU stays inline and retains Product draft without success notification",
-          "line": 144
+          "line": 169
         }
       ],
       "declarations": [
@@ -10528,17 +10533,22 @@
           "dynamic": false
         },
         {
-          "line": 132,
+          "line": 134,
+          "title": "Required-recipe product is saved as draft and success waits for active recipe setup",
+          "dynamic": false
+        },
+        {
+          "line": 157,
           "title": "Stale Product update keeps draft, requires confirmed reload and never retries with a new timestamp",
           "dynamic": false
         },
         {
-          "line": 144,
+          "line": 169,
           "title": "Duplicate SKU stays inline and retains Product draft without success notification",
           "dynamic": false
         }
       ],
-      "runtimeCaseCount": 8
+      "runtimeCaseCount": 9
     },
     {
       "file": "apps/web/tests/product-form-admin-route-guard.test.cjs",

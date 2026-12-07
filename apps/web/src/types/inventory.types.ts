@@ -34,6 +34,8 @@ export interface Inventory {
     unit?: string;
     imageUrl?: string;
     sku?: string;
+    requiresRecipe?: boolean | null;
+    isActive?: boolean;
   };
   quantity: number;
   stock?: number;
@@ -41,10 +43,10 @@ export interface Inventory {
   reserved_stock?: number;
   availableStock?: number;
   available_stock?: number;
-  minThreshold?: number;
-  min_threshold?: number;
-  minStock?: number;
-  min_stock?: number;
+  minThreshold?: number | null;
+  min_threshold?: number | null;
+  minStock?: number | null;
+  min_stock?: number | null;
   unit?: string;
   safetyStock?: number;
   leadTimeDemand?: number;

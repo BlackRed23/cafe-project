@@ -23,6 +23,16 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 
 type InventoryTab = "ALL" | "LOW_STOCK" | "WARNING" | "EXPIRING_SOON";
+type PackagedScanRow = {
+  productId: string; name: string; physical?: number; reserved?: number; available?: number;
+  minThreshold?: number | null; status: "WARNING" | "NORMAL" | "ERROR"; reason?: string;
+};
+type PackagedScanReport = {
+  status: "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED";
+  total: number; scanned: number; attempted: number; rows: PackagedScanRow[];
+  failures: PackagedScanRow[]; classifications: string[]; scanSessionId?: string;
+};
+const PRODUCT_SCAN_BATCH_SIZE = 4;
 
 export const AdminInventoryPage: React.FC = () => <LegacyAdminInventoryPage />;
 
@@ -62,6 +72,8 @@ const LegacyAdminInventoryPage: React.FC = () => {
   const [scanResultModalOpen, setScanResultModalOpen] = useState(false);
   const [productScan, setProductScan] = useState<import("../../types/agentLog.types").ScanInventoryResponse["productGraph"]>(null);
   const [productScanSessionId, setProductScanSessionId] = useState<string | null>(null);
+  const [fullProductScan, setFullProductScan] = useState<PackagedScanReport | null>(null);
+  const [isFullProductScanRunning, setIsFullProductScanRunning] = useState(false);
 
 
 
@@ -101,6 +113,120 @@ const LegacyAdminInventoryPage: React.FC = () => {
     } finally {
       setIsScanningInventory(false);
       window.dispatchEvent(new CustomEvent("refresh-notifications"));
+      window.dispatchEvent(new CustomEvent("agent-logs-updated"));
+    }
+  };
+
+  const scanAllPackagedProducts = async (retryFailures = false) => {
+    if (!isAdmin || isFullProductScanRunning) return;
+    setIsFullProductScanRunning(true);
+    setIsScanningInventory(true);
+    globalToast.info(retryFailures ? "AI Agent đang quét lại sản phẩm lỗi..." : "AI Agent đang quét toàn bộ kho đóng gói...");
+    try {
+      let total: number;
+      let rows: PackagedScanRow[];
+      let failures: PackagedScanRow[];
+      let targets: Array<{ productId: string; name: string }>;
+      let attempted: number;
+      let classifications: string[];
+
+      if (retryFailures && fullProductScan) {
+        total = fullProductScan.total;
+        rows = [...fullProductScan.rows];
+        failures = [...fullProductScan.failures];
+        targets = failures.map(({ productId, name }) => ({ productId, name }));
+        const retryIds = new Set(targets.map(row => row.productId));
+        failures = failures.filter(row => !retryIds.has(row.productId));
+        attempted = fullProductScan.attempted;
+        classifications = [...fullProductScan.classifications];
+      } else {
+        const [products, stock] = await Promise.all([
+          productsApi.getProducts({ includeInactive: true }), inventoryApi.getInventories()
+        ]);
+        const packaged = products.filter(product => product.isActive === true && product.requiresRecipe === false);
+        const stockByProduct = new Map(stock.map(item => [item.productId, item]));
+        total = packaged.length;
+        rows = [];
+        failures = [];
+        targets = [];
+        attempted = 0;
+        classifications = [];
+        for (const product of packaged) {
+          if (!stockByProduct.has(product.id)) {
+            failures.push({ productId: product.id, name: product.name, status: "ERROR", reason: "Không có bản ghi tồn kho cho sản phẩm đóng gói đang bán." });
+          } else {
+            targets.push({ productId: product.id, name: product.name });
+          }
+        }
+      }
+
+      let report: PackagedScanReport = { status: "RUNNING", total, scanned: rows.length, attempted,
+        rows, failures, classifications, scanSessionId: fullProductScan?.scanSessionId };
+      setFullProductScan(report);
+      if (targets.length === 0) {
+        const status = failures.length ? "FAILED" : "COMPLETED";
+        setFullProductScan({ ...report, status });
+        if (status === "COMPLETED") globalToast.success("Không còn sản phẩm cần quét; danh sách đóng gói đã được đối chiếu.");
+        else globalToast.warning(`Quét chưa đầy đủ: ${failures.length} sản phẩm thiếu dữ liệu.`);
+        return;
+      }
+
+      for (let start = 0; start < targets.length; start += PRODUCT_SCAN_BATCH_SIZE) {
+        const batch = targets.slice(start, start + PRODUCT_SCAN_BATCH_SIZE);
+        const batchIds = batch.map(item => item.productId);
+        try {
+          const response = await agentLogsApi.scanInventory({ scope: "PRODUCT", productIds: batchIds,
+            scanBatch: true, triggerType: "MANUAL_ADMIN_SCAN" });
+          const graph = response.productGraph;
+          const evidence = graph?.products ?? [];
+          const evidenceById = new Map(evidence.map(row => [row.productId, row]));
+          const graphFailures = new Map((graph?.failures ?? []).map(item => [item.productId, item.reason]));
+          const audited = !!graph?.auditDurable && graph.registeredBackendReads >= evidence.length;
+
+          for (const target of batch) {
+            const row = evidenceById.get(target.productId);
+            if (!row || !audited) {
+              failures.push({ productId: target.productId, name: target.name, status: "ERROR",
+                reason: graphFailures.get(target.productId) ?? response.agentWarning ?? "Không xác minh đủ dữ liệu hoặc nhật ký Agent." });
+              continue;
+            }
+            if (row.available !== row.physical - row.reserved || !Number.isFinite(row.minThreshold)) {
+              failures.push({ productId: target.productId, name: target.name, status: "ERROR",
+                reason: "Dữ liệu tồn hoặc ngưỡng không đầy đủ/không nhất quán." });
+              continue;
+            }
+            rows = [...rows.filter(existing => existing.productId !== target.productId), {
+              productId: row.productId, name: target.name, physical: row.physical, reserved: row.reserved,
+              available: row.available, minThreshold: row.minThreshold,
+              status: row.available <= row.minThreshold ? "WARNING" : "NORMAL"
+            }];
+          }
+          classifications = [...new Set([...classifications, ...(graph?.classifications ?? [])])];
+          attempted += batch.length;
+          report = { ...report, scanned: rows.length, attempted, rows: [...rows], failures: [...failures],
+            classifications, scanSessionId: response.scanSessionId ?? report.scanSessionId };
+          setFullProductScan(report);
+        } catch (error) {
+          const reason = getErrorMessage(error);
+          failures.push(...batch.map(target => ({ productId: target.productId, name: target.name, status: "ERROR" as const, reason })));
+          attempted += batch.length;
+          report = { ...report, scanned: rows.length, attempted, rows: [...rows], failures: [...failures] };
+          setFullProductScan(report);
+        }
+      }
+
+      const complete = rows.length === total && failures.length === 0;
+      const finalStatus = complete ? "COMPLETED" : rows.length ? "PARTIAL" : "FAILED";
+      setFullProductScan({ ...report, status: finalStatus, scanned: rows.length, attempted,
+        rows: [...rows], failures: [...failures], classifications });
+      if (complete) globalToast.success(`Đã quét đủ ${rows.length}/${total} sản phẩm đóng gói.`);
+      else globalToast.warning(`Quét ${rows.length}/${total}; còn ${failures.length} sản phẩm lỗi hoặc thiếu dữ liệu.`);
+    } catch (error) {
+      globalToast.error(getErrorMessage(error));
+      setFullProductScan(previous => previous ? { ...previous, status: "FAILED" } : null);
+    } finally {
+      setIsFullProductScanRunning(false);
+      setIsScanningInventory(false);
       window.dispatchEvent(new CustomEvent("agent-logs-updated"));
     }
   };
@@ -149,12 +275,12 @@ const LegacyAdminInventoryPage: React.FC = () => {
     return () => { cancelled = true; };
   }, [inventoryGroup, preparedRefreshKey]);
 
-  const getInventoryStatus = (availableStock: number, threshold?: number, recommendedThreshold?: number): "OUT_OF_STOCK" | "LOW_STOCK" | "AT_THRESHOLD" | "WARNING" | "IN_STOCK" | "OK" | "NEED_RESTOCK" => {
-    const min = threshold || 0;
+  const getInventoryStatus = (availableStock: number, threshold?: number | null, recommendedThreshold?: number): "OUT_OF_STOCK" | "LOW_STOCK" | "AT_THRESHOLD" | "WARNING" | "IN_STOCK" | "MISSING_THRESHOLD" => {
+    if (threshold === undefined || threshold === null || !Number.isFinite(threshold)) return "MISSING_THRESHOLD";
 
     if (availableStock <= 0) return "OUT_OF_STOCK";
-    if (availableStock < min) return "LOW_STOCK";
-    if (availableStock === min) return "AT_THRESHOLD";
+    if (availableStock < threshold) return "LOW_STOCK";
+    if (availableStock === threshold) return "AT_THRESHOLD";
     if (recommendedThreshold && availableStock <= recommendedThreshold) return "WARNING";
     return "IN_STOCK";
   };
@@ -164,7 +290,11 @@ const LegacyAdminInventoryPage: React.FC = () => {
       inventory.availableStock ?? inventory.quantity ?? 0
     );
 
-    const minThreshold = Number(inventory.minThreshold ?? inventory.min_threshold ?? 0);
+    const minThreshold = inventory.minThreshold ?? inventory.min_threshold;
+
+    if (minThreshold === undefined || minThreshold === null) {
+      return { label: "Thiếu ngưỡng", className: "border-slate-300 bg-slate-100 text-slate-700" };
+    }
 
     if (availableStock <= 0) {
       return {
@@ -456,7 +586,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
 
   const filteredInventories = inventories.filter((inv) => {
     const matchesSearch = (inv.product?.name || "").toLowerCase().includes(search.toLowerCase());
-    const threshold = inv.minThreshold ?? inv.min_threshold ?? 0;
+    const threshold = inv.minThreshold ?? inv.min_threshold;
     const available = inv.availableStock ?? inv.quantity;
     const status = getInventoryStatus(available, threshold);
 
@@ -481,18 +611,20 @@ const LegacyAdminInventoryPage: React.FC = () => {
 
   // Count stats
   const lowCount = inventories.filter((inv) => {
-    const threshold = inv.minThreshold ?? inv.min_threshold ?? 0;
+    const threshold = inv.minThreshold ?? inv.min_threshold;
     const available = inv.availableStock ?? inv.quantity;
     const status = getInventoryStatus(available, threshold);
     return status === "OUT_OF_STOCK" || status === "LOW_STOCK";
   }).length;
   
   const warnCount = inventories.filter((inv) => {
-    const threshold = inv.minThreshold ?? inv.min_threshold ?? 0;
+    const threshold = inv.minThreshold ?? inv.min_threshold;
     const available = inv.availableStock ?? inv.quantity;
     const status = getInventoryStatus(available, threshold);
     return status === "AT_THRESHOLD" || status === "WARNING";
   }).length;
+
+  const missingThresholdCount = inventories.filter(inv => inv.minThreshold == null && inv.min_threshold == null).length;
 
   const expiringCount = inventories.filter((inv) => {
     return inv.batches?.some((b) => {
@@ -508,7 +640,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
     {
       header: "Sản phẩm",
       render: (inv: Inventory) => {
-        const threshold = inv.minThreshold ?? inv.min_threshold ?? 0;
+        const threshold = inv.minThreshold ?? inv.min_threshold;
         const available = inv.availableStock ?? inv.quantity;
         const status = getInventoryStatus(available, threshold);
         const isLow = status === "OUT_OF_STOCK" || status === "LOW_STOCK";
@@ -542,10 +674,10 @@ const LegacyAdminInventoryPage: React.FC = () => {
     {
       header: "Tồn kho",
       render: (inv: Inventory) => {
-        const threshold = inv.minThreshold ?? inv.min_threshold ?? 0;
+        const threshold = inv.minThreshold ?? inv.min_threshold;
         const available = inv.availableStock ?? inv.quantity;
         const reserved = inv.reservedStock ?? 0;
-        const isLow = available < threshold;
+        const isLow = threshold !== null && threshold !== undefined && available < threshold;
         return (
           <div className="flex flex-col">
             <span className={`font-bold ${isLow ? "text-rose-600" : "text-emerald-700"} text-[15px]`}>
@@ -565,7 +697,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
       header: "Ngưỡng tối thiểu",
       render: (inv: Inventory) => (
         <span className="font-medium text-slate-500 text-sm">
-          {inv.minThreshold ?? inv.min_threshold ?? 0}
+          {inv.minThreshold ?? inv.min_threshold ?? "Chưa cấu hình"}
         </span>
       ),
     },
@@ -597,12 +729,12 @@ const LegacyAdminInventoryPage: React.FC = () => {
       header: "Thao tác",
       className: "text-right",
       render: (inv: Inventory) => {
-        const threshold = inv.minThreshold ?? inv.min_threshold ?? 0;
+        const threshold = inv.minThreshold ?? inv.min_threshold;
         const available = inv.availableStock ?? inv.quantity;
         const safetyStock = inv.safetyStock ?? 0;
-        const warningThreshold = threshold + safetyStock;
+        const warningThreshold = threshold === null || threshold === undefined ? null : threshold + safetyStock;
         
-        const shouldShowPRBtn = available <= warningThreshold;
+        const shouldShowPRBtn = warningThreshold !== null && available <= warningThreshold;
         const hasSupplier = supplierProducts.some(sp => sp.productId === inv.productId);
 
         const actionBtnClass = "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap";
@@ -831,7 +963,44 @@ const LegacyAdminInventoryPage: React.FC = () => {
           >
             Quản lý Kho Nguyên liệu &amp; Công thức (FEFO) &rarr;
           </Link>
+          {missingThresholdCount > 0 && <span role="status" className="font-semibold text-rose-800">
+            {missingThresholdCount} sản phẩm thiếu cấu hình ngưỡng tồn.
+          </span>}
         </div>
+
+        {isAdmin && (
+          <section className="space-y-3 rounded-xl border border-[var(--admin-line)] p-4" aria-label="Quét toàn bộ kho đóng gói">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-semibold text-[var(--admin-ink)]">AI đối chiếu toàn bộ kho đóng gói</h2>
+                <p className="text-sm text-[var(--admin-muted)]">Nút này gọi POST <code>/agent/scan-inventory</code> theo batch tối đa {PRODUCT_SCAN_BATCH_SIZE}: <code>scope=PRODUCT</code>, <code>scanBatch=true</code>, <code>triggerType=MANUAL_ADMIN_SCAN</code>. Kết quả hiện tại ở đây và trong <Link className="font-semibold underline" to="/admin/agent-logs">Nhật ký Agent</Link>. Chỉ đọc dữ liệu tồn/ngưỡng; không nhập kho hoặc tạo yêu cầu nhập.</p>
+              </div>
+              <button type="button" onClick={() => void scanAllPackagedProducts()} disabled={isFullProductScanRunning}
+                className="min-h-10 rounded-md bg-Brown-600 px-4 text-sm font-semibold text-white disabled:opacity-60">
+                {isFullProductScanRunning ? "Đang quét..." : "Quét toàn bộ"}
+              </button>
+            </div>
+            {fullProductScan && (
+              <div role="status" aria-live="polite" className="space-y-3 text-sm">
+                <p>Trạng thái: <strong>{fullProductScan.status}</strong> · Đã xử lý {fullProductScan.attempted}/{fullProductScan.total} · Đối chiếu được {fullProductScan.scanned}/{fullProductScan.total} · Cảnh báo {fullProductScan.rows.filter(row => row.status === "WARNING").length} · Bình thường {fullProductScan.rows.filter(row => row.status === "NORMAL").length} · Lỗi/thiếu dữ liệu {fullProductScan.failures.length}</p>
+                {fullProductScan.rows.length > 0 && <ul className="grid gap-1 sm:grid-cols-2">
+                  {fullProductScan.rows.map(row => <li key={row.productId}>
+                    {row.name}: {row.status === "WARNING" ? "Cảnh báo" : "Bình thường"} · khả dụng {row.available} · ngưỡng {row.minThreshold}
+                  </li>)}
+                </ul>}
+                {fullProductScan.failures.length > 0 && <div className="space-y-2">
+                  <ul className="list-inside list-disc text-rose-700">
+                    {fullProductScan.failures.map(row => <li key={row.productId}>{row.name}: {row.reason}</li>)}
+                  </ul>
+                  <button type="button" onClick={() => void scanAllPackagedProducts(true)} disabled={isFullProductScanRunning}
+                    className="min-h-9 rounded-md border border-rose-300 px-3 font-semibold text-rose-800 disabled:opacity-60">
+                    Chạy lại sản phẩm lỗi
+                  </button>
+                </div>}
+              </div>
+            )}
+          </section>
+        )}
 
         {error && (
           <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium rounded-xl">

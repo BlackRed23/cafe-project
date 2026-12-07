@@ -37,7 +37,8 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "INACTIVE" | "PENDING_DELETE">("ALL");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
-  const [productGroup, setProductGroup] = useState<"PACKAGED" | "PREPARED">(isRecipeView ? "PREPARED" : "PACKAGED");
+  const [productGroup, setProductGroup] = useState<"PACKAGED" | "PREPARED">(() =>
+    isRecipeView || new URLSearchParams(window.location.search).get("group") === "PREPARED" ? "PREPARED" : "PACKAGED");
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   
@@ -347,6 +348,7 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
               aria-selected={productGroup === group.key}
               onClick={() => {
                 setProductGroup(group.key);
+                navigate(`/admin/products?group=${group.key}`, { replace: true });
                 setStatusFilter("ALL");
                 setCategoryFilter("ALL");
                 setSearch("");
