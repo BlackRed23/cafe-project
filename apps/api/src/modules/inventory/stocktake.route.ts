@@ -1,20 +1,29 @@
 import { Router, type NextFunction, type Response } from 'express';
 import { UserRole } from '@cafe-project/database';
 import { asyncHandler } from '../../common/async-handler';
-import { sendSuccess } from '../../common/response';
+import { sendError, sendSuccess } from '../../common/response';
 import { validateBody } from '../../common/validate';
 import { authMiddleware, roleMiddleware, type AuthenticatedRequest } from '../auth/auth.middleware';
 import {
-    stocktakeCreateSchema, stocktakeEntrySchema, stocktakeSubmitSchema, stocktakeDecisionSchema
+    stocktakeEntrySchema, stocktakeSubmitSchema, stocktakeDecisionSchema, stocktakeListSchema
 } from './stocktake.validator';
 import { recordBackendDenial } from '../auth/security-denial-audit';
 import { stocktakeService, StocktakeScopeDenied } from './stocktake.service';
 
 export const stocktakeRoutes = Router();
 stocktakeRoutes.use(authMiddleware, roleMiddleware(UserRole.ADMIN, UserRole.STAFF));
-stocktakeRoutes.post('/', validateBody(stocktakeCreateSchema), asyncHandler(async (req: AuthenticatedRequest, res) => {
-    sendSuccess(res, 201, 'Đã mở phiên kiểm kê.', await stocktakeService.create(req.body, req.user!));
+stocktakeRoutes.get('/', asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const parsed = stocktakeListSchema.safeParse(req.query);
+    if (!parsed.success) {
+        sendError(res, 400, 'Bộ lọc danh sách kiểm kê không hợp lệ.');
+        return;
+    }
+    sendSuccess(res, 200, 'Danh sách phiên kiểm kê.', await stocktakeService.list(parsed.data, req.user!));
 }));
+// Retired write path. Existing sessions remain accessible until resolved and archived.
+stocktakeRoutes.post('/', (_req, res) => {
+    sendError(res, 410, 'Không còn tạo phiên kiểm kê mới. Hãy sử dụng Kho hàng > Đối chiếu tồn kho.');
+});
 stocktakeRoutes.get('/:id', asyncHandler(async (req: AuthenticatedRequest, res) => {
     sendSuccess(res, 200, 'Phiên kiểm kê và dữ liệu kiểm đếm.', await stocktakeService.get(req.params.id!, req.user!));
 }));

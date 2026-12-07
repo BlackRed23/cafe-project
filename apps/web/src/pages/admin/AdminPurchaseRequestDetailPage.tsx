@@ -1,16 +1,17 @@
 import { schedulePageLoad } from "../../utils/schedulePageLoad";
 type SuggestedSupplier = { supplierId: string; supplierName?: string; isPreferred?: boolean; leadTimeDays?: number; moq?: number; purchasePrice?: number };
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { AlertTriangle, ArrowLeft, Ban, CheckCircle, Mail, Sparkles, PackageCheck, Send, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Ban, CheckCircle, Mail, Sparkles, PackageCheck, X } from "lucide-react";
 import { purchaseRequestsApi } from "../../api/purchaseRequests.api";
 import { purchasingApi } from "../../api/purchasing.api";
 import { agentWorkspaceApi } from "../../api/agentWorkspace.api";
 import type { WorkflowRunEvidence } from "../../features/agent/agentWorkspace.types";
 import { WorkflowEvidenceDetail } from "./AdminAgentWorkspacePage";
 import { suppliersApi } from "../../api/suppliers.api";
-import type { PurchaseRequest, PurchaseRequestEmailPreview } from "../../types/purchaseRequest.types";
+import type { PurchaseRequest } from "../../types/purchaseRequest.types";
+import type { PurchasingOrder, PurchasingOrderSummary, PurchasingOrderPreview, PurchasingOrderEmailPreview, PurchasingReceipt } from "../../types/purchasing.types";
 import { formatDate } from "../../utils/formatDate";
 import { Loading } from "../../components/common/Loading";
 import { Button } from "../../components/common/Button";
@@ -18,28 +19,7 @@ import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { Modal } from "../../components/common/Modal";
 import { getErrorMessage } from "../../api/client";
 import { useToast } from "../../contexts/ToastContext";
-import { systemSettingsApi } from "../../api/systemSettings.api";
 import { useAuth } from "../../contexts/AuthContext";
-
-type EmailModalMode = "edit" | "manual";
-
-const normalizeEmailPreview = (
-  pr: PurchaseRequest,
-  preview: PurchaseRequestEmailPreview | null
-): PurchaseRequestEmailPreview => ({
-  to: pr.emailDraft?.to ?? preview?.to ?? preview?.emailTo ?? pr.emailTo ?? pr.supplierEmail ?? pr.supplier?.email,
-  subject: pr.emailDraft?.subject ?? preview?.subject ?? preview?.emailSubject ?? pr.emailSubject,
-  body: pr.emailDraft?.body ?? preview?.body ?? preview?.emailBody ?? pr.emailBody ?? pr.emailContent ?? pr.email_content,
-  canSend: preview?.canSend,
-  emailStatus:
-    pr.emailDraft?.status ??
-    preview?.emailStatus ??
-    pr.emailStatus ??
-    (pr.status === "SENT" || pr.emailSentAt || pr.sentAt ? "Đã gửi" : "Chưa gửi"),
-  retryCount: preview?.retryCount ?? pr.retryCount,
-  lastEmailError: preview?.lastEmailError ?? pr.lastEmailError,
-  sentAt: preview?.sentAt ?? preview?.emailSentAt ?? pr.sentAt ?? pr.emailSentAt,
-});
 
 const getPrimaryProductName = (pr: PurchaseRequest): string =>
   pr.product?.name || pr.items?.[0]?.productName || "sản phẩm";
@@ -65,49 +45,48 @@ const getPaymentStatusClassName = (status?: string) =>
     ? "border-emerald-200 bg-emerald-50 text-emerald-700"
     : "border-amber-200 bg-amber-50 text-amber-700";
 
-const buildManualEmailSubject = (pr: PurchaseRequest, storeName: string): string => {
-  if ((pr.items?.length ?? 0) > 1) return `Yêu cầu báo giá/đặt hàng sản phẩm cho ${storeName}`;
-  return `Yêu cầu báo giá/đặt hàng ${getPrimaryProductName(pr)} - ${getQuantityDisplay(pr)}`;
-};
 
-const buildManualEmailItemsList = (pr: PurchaseRequest): string => {
-  if (!pr.items?.length) return `- ${getPrimaryProductName(pr)}: ${getQuantityDisplay(pr)}`;
-
-  return pr.items
-    .map((item) => {
-      const inventoryUnit = item.inventoryUnit ?? item.conversionTargetUnit;
-      if (item.purchaseQuantity && item.purchaseUnit && item.conversionQuantity && item.conversionTargetUnit) {
-        return [
-          `- ${item.productName}: ${item.purchaseQuantity} ${item.purchaseUnit} = ${item.convertedQuantity ?? item.quantity} ${inventoryUnit ?? item.conversionTargetUnit}`,
-          `  Quy cách: 1 ${item.purchaseUnit} = ${item.conversionQuantity} ${item.conversionTargetUnit}`,
-        ].join("\n");
-      }
-
-      return `- ${item.productName}: ${item.quantity}${inventoryUnit ? ` ${inventoryUnit}` : ""}`;
-    })
-    .join("\n");
-};
-
-const buildManualEmailBody = (pr: PurchaseRequest, storeName: string): string => {
-  const supplierName = pr.supplier?.name || "nhà cung cấp";
-
-  return `Kính gửi ${supplierName},
-
-${storeName} đang có nhu cầu đặt hàng/báo giá cho các sản phẩm sau:
-
-${buildManualEmailItemsList(pr)}
-
-Vui lòng hỗ trợ xác nhận:
-- Khả năng cung ứng
-- Đơn giá hiện tại
-- Thời gian giao hàng dự kiến
-- Điều kiện thanh toán nếu có
-
-Nếu có thay đổi về quy cách đóng gói, số lượng tối thiểu hoặc thời gian giao hàng, vui lòng phản hồi lại để chúng tôi xác nhận trước khi đặt hàng chính thức.
-
-Trân trọng,
-${storeName}`;
-};
+function PurchaseSupplierSelection({request,action,onSaved}:{request:PurchaseRequest;action:'assign-supplier'|'select-supplier';onSaved:()=>Promise<void>}) {
+  const toast=useToast();
+  const [options,setOptions]=useState<Awaited<ReturnType<typeof purchasingApi.eligibleSuppliers>>['eligible']|null>(null);
+  const [supplier,setSupplier]=useState('');
+  const [reason,setReason]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [unknown,setUnknown]=useState(false);
+  const [error,setError]=useState('');
+  const intent=useRef<Parameters<typeof purchasingApi.supplierAction>[2]|null>(null);
+  const lock=useRef(false);
+  const check=async()=>{
+    setBusy(true);setError('');setOptions(null);setSupplier('');
+    try {
+      const items=request.items??[];
+      if(!items.length||items.some(item=>!item.ingredientId))throw new Error('Không có đủ thông tin nguyên liệu.');
+      const ids=[...new Set(items.map(item=>item.ingredientId!))];
+      const reports=await Promise.all(ids.map(id=>purchasingApi.eligibleSuppliers(id)));
+      setOptions(reports[0].eligible.filter(s=>s.supplierId!==request.supplierId&&reports.every(r=>r.eligible.some(x=>x.supplierId===s.supplierId))));
+    }catch{setError('Không kiểm tra được danh sách nhà cung cấp. Vui lòng thử lại.');}finally{setBusy(false);}
+  };
+  const save=async()=>{
+    if(lock.current||!supplier||!reason.trim())return;
+    if(!window.confirm(unknown?'Xác minh lại lựa chọn trước đó?':'Xác nhận lưu nhà cung cấp cho yêu cầu này?'))return;
+    lock.current=true;setBusy(true);setError('');
+    const body=intent.current??{requestId:crypto.randomUUID(),supplierId:supplier,reason:reason.trim()};intent.current=body;
+    try{await purchasingApi.supplierAction(request.id,action,body);intent.current=null;setUnknown(false);toast.success('Đã cập nhật nhà cung cấp.');await onSaved();}
+    catch(err){const code=(err as {response?:{status?:number}}).response?.status;const ambiguous=!code||code>=500||code===408;setUnknown(ambiguous);if(!ambiguous)intent.current=null;setError(ambiguous?'Chưa xác định kết quả. Vui lòng xác minh lại lựa chọn trước đó.':getErrorMessage(err)||'Không thể cập nhật nhà cung cấp.');}
+    finally{lock.current=false;setBusy(false);}
+  };
+  return <section className="space-y-3 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-5 text-sm">
+    <h3 className="font-semibold">{action==='assign-supplier'?'Bổ sung nhà cung cấp':'Chọn nhà cung cấp thay thế'}</h3>
+    <p>Nguyên liệu cần mua: {request.items?.map(item=>`${item.productName} (${item.quantity} ${item.purchaseUnit??item.inventoryUnit??''})`).join(', ')}.</p>
+    <Button disabled={busy||unknown} onClick={()=>void check()}>Kiểm tra nhà cung cấp phù hợp</Button>
+    {options!==null&&(options.length===0?<p>Chưa có nhà cung cấp phù hợp. Vui lòng bổ sung thông tin tại danh mục nhà cung cấp.</p>:<div className="grid gap-3">
+      <label>Nhà cung cấp<select className="mt-1 block w-full rounded-md border border-[var(--admin-line)] bg-[var(--admin-panel)] p-2" disabled={busy||unknown} value={supplier} onChange={e=>setSupplier(e.target.value)}><option value="">Chọn nhà cung cấp</option>{options.map(s=><option key={s.supplierId} value={s.supplierId}>{s.supplierName}</option>)}</select></label>
+      <label>Lý do lựa chọn<input className="mt-1 block w-full rounded-md border border-[var(--admin-line)] bg-[var(--admin-panel)] p-2" maxLength={1000} disabled={busy||unknown} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+      <Button disabled={busy||!supplier||!reason.trim()} onClick={()=>void save()}>{unknown?'Xác minh lại lựa chọn':'Lưu nhà cung cấp'}</Button>
+    </div>)}
+    {error&&<p role="alert">{error}</p>}
+  </section>;
+}
 
 export const AdminPurchaseRequestDetailPage: React.FC = () => <LegacyAdminPurchaseRequestDetailPage />;
 
@@ -127,9 +106,6 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
     }).catch(() => { if (active) setAiEvidence({ prId: id, run: null, error: true }); });
     return () => { active = false; };
   }, [showAiEvidence, isAdmin, id]);
-  const [emailPreview, setEmailPreview] = useState<PurchaseRequestEmailPreview | null>(null);
-  const [manualEmailDraft, setManualEmailDraft] = useState<PurchaseRequestEmailPreview | null>(null);
-  const [storeName, setStoreName] = useState("Cafe Admin");
   const [isLoading, setIsLoading] = useState(true);
   const [showConfirmApprove, setShowConfirmApprove] = useState(false);
   const [showConfirmReceive, setShowConfirmReceive] = useState(false);
@@ -143,39 +119,25 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
   const [showRejectModal, setShowRejectModal] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [isRejecting, setIsRejecting] = useState(false);
-  const [showEmailModal, setShowEmailModal] = useState(false);
-  const [emailModalMode, setEmailModalMode] = useState<EmailModalMode>("edit");
-  const [editEmailTo, setEditEmailTo] = useState("");
-  const [editEmailSubject, setEditEmailSubject] = useState("");
-  const [editEmailBody, setEditEmailBody] = useState("");
-  const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [suggestedSuppliers, setSuggestedSuppliers] = useState<SuggestedSupplier[]>([]);
   const [supplierCheck, setSupplierCheck] = useState<"unchecked" | "checking" | "valid" | "invalid">("unchecked");
   const [supplierConfirm, setSupplierConfirm] = useState(false);
+  const [poPreview, setPoPreview] = useState<PurchasingOrderPreview | null>(null);
   const [poConfirmOpen, setPoConfirmOpen] = useState(false);
   const [poBusy, setPoBusy] = useState(false);
   const [poUnknown, setPoUnknown] = useState(false);
   const [poError, setPoError] = useState("");
-  const [createdPo, setCreatedPo] = useState<{ id: string; code: string } | null>(null);
+  const [createdPo, setCreatedPo] = useState<Pick<PurchasingOrderSummary, "id" | "code" | "status" | "items"> | null>(null);
+  const [poEmailAccepted, setPoEmailAccepted] = useState(false);
+  const [latestOrder, setLatestOrder] = useState<PurchasingOrderSummary | null>(null);
+  const [ordersChecked, setOrdersChecked] = useState(false);
   const poIntent = useRef<Parameters<typeof purchasingApi.createOrder>[0] | null>(null);
   const poWriteLock = useRef(false);
-
-  const fetchEmailPreview = useCallback(
-    async (request: PurchaseRequest) => {
-      if (!id || (request.status !== "APPROVED" && request.status !== "SENT")) {
-        setEmailPreview(null);
-        return;
-      }
-
-      try {
-        const preview = await purchaseRequestsApi.getEmailPreview(id);
-        setEmailPreview(normalizeEmailPreview(request, preview));
-      } catch {
-        setEmailPreview(normalizeEmailPreview(request, null));
-      }
-    },
-    [id]
-  );
+  const updatePoEmailStatus = useCallback((preview: PurchasingOrderEmailPreview) => {
+    setCreatedPo(current => current?.id === preview.orderId && current.status !== preview.status
+      ? { ...current, status: preview.status } : current);
+    setPoEmailAccepted(preview.emailState === "SMTP_ACCEPTED");
+  }, []);
 
   const fetchPR = useCallback(async () => {
     if (!id) return;
@@ -184,7 +146,21 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
       setIsLoading(true);
       const data = await purchaseRequestsApi.getPurchaseRequestById(id);
       setPr(data);
-      await fetchEmailPreview(data);
+      if (isAdmin) {
+        setOrdersChecked(false);
+        try {
+          const orders = await purchasingApi.listOrders();
+          const related = orders.filter(order => order.purchaseRequestId === data.id);
+          setLatestOrder(related[0] ?? null);
+          const activeOrder = related.find(order => !['CANCELLED','REJECTED'].includes(order.status));
+          setCreatedPo(activeOrder ?? null);
+          setPoEmailAccepted(false);
+          setOrdersChecked(true);
+        } catch {
+          setLatestOrder(null);
+          setCreatedPo(null);
+        }
+      }
 
       const primaryItemId = data.items?.[0]?.ingredientId || data.items?.[0]?.productId;
       if (!isStaff && data.supplier?.status === 'INACTIVE' && primaryItemId) {
@@ -222,28 +198,12 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
     } catch {
       globalToast.error("Không thể tải chi tiết yêu cầu.");
       setPr(null);
-      setEmailPreview(null);
     } finally {
       setIsLoading(false);
     }
-  }, [fetchEmailPreview, id, globalToast, isStaff]);
+  }, [id, globalToast, isStaff, isAdmin]);
 
-  useEffect(() => {
-    const cancelLoad = schedulePageLoad(fetchPR);
-    if (!isStaff) {
-      systemSettingsApi.getSetting('store.name').then(setting => {
-        if (setting && setting.value) {
-          setStoreName(setting.value);
-        }
-      }).catch(console.error);
-    }
-    return cancelLoad;
-  }, [fetchPR, isStaff]);
-
-  const emailDraft = useMemo(() => {
-    if (!pr) return null;
-    return manualEmailDraft ?? normalizeEmailPreview(pr, emailPreview);
-  }, [emailPreview, manualEmailDraft, pr]);
+  useEffect(() => schedulePageLoad(fetchPR), [fetchPR]);
 
   const handleApprove = async () => {
     if (!id) return;
@@ -257,7 +217,6 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
       setSupplierCheck("unchecked");
       setSupplierConfirm(false);
       globalToast.success("Đã duyệt yêu cầu. Tiếp theo: xác nhận nhà cung cấp rồi tạo đơn mua ngay tại trang này.");
-      await fetchEmailPreview(updated);
     } catch (err) {
       globalToast.error(getErrorMessage(err) || "Không thể duyệt yêu cầu, vui lòng thử lại.");
     } finally {
@@ -272,31 +231,25 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
     if (!isAdmin || !pr || pr.status !== "APPROVED") return;
     setSupplierCheck("checking");
     setSupplierConfirm(false);
+    setPoPreview(null);
     setPoError("");
-    const supplierId = pr.supplierId ?? pr.supplier?.id;
-    const items = pr.items ?? [];
-    const ingredientIds = [...new Set(items.map(item => item.ingredientId).filter((key): key is string => !!key))];
-    if (!supplierId || pr.supplier?.status === "INACTIVE" || !items.length ||
-        items.some(item => !item.ingredientId)) {
-      setSupplierCheck("invalid");
-      setPoError("Yêu cầu chưa có nhà cung cấp hợp lệ hoặc có mặt hàng không thuộc kho nguyên liệu. Không thể tạo đơn mua bằng quy trình này.");
-      return;
-    }
     try {
-      const reports = await Promise.all(ingredientIds.map(ingredientId => purchasingApi.eligibleSuppliers(ingredientId)));
-      const eligible = reports.every(result => result.createPOAllowed &&
-        result.eligible.some(entry => entry.supplierId === supplierId));
-      setSupplierCheck(eligible ? "valid" : "invalid");
-      if (!eligible) setPoError("Nhà cung cấp không còn hợp lệ hoặc thiếu quy cách nhập cho nguyên liệu. Hãy xử lý trước khi tạo đơn mua.");
-    } catch {
+      const report = await purchasingApi.checkCreateOrder(pr.id);
+      setSupplierCheck(report.createPOAllowed ? "valid" : "invalid");
+      setPoPreview(report.createPOAllowed ? report : null);
+      if (!report.createPOAllowed) setPoError("Chưa nhận được xác nhận điều kiện tạo đơn mua từ hệ thống.");
+    } catch (error) {
       setSupplierCheck("invalid");
-      setPoError("Không thể kiểm tra nhà cung cấp. Chưa tạo đơn mua; vui lòng thử lại khi kết nối ổn định.");
+      const status = (error as { response?: { status?: number } }).response?.status;
+      setPoError(status && status >= 400 && status < 500 && status !== 408
+        ? getErrorMessage(error)
+        : "Không thể kiểm tra điều kiện tạo đơn mua do lỗi kết nối hoặc hệ thống. Chưa tạo đơn mua.");
     }
   };
 
   const createPurchaseOrder = async () => {
     if (!id || !pr || !isAdmin || pr.status !== "APPROVED" ||
-        supplierCheck !== "valid" || !supplierConfirm || createdPo || poWriteLock.current) return;
+        supplierCheck !== "valid" || !supplierConfirm || !poPreview || createdPo || poWriteLock.current) return;
     if (poUnknown && !window.confirm(
       "Kết quả trước chưa xác định. Chỉ kiểm tra lại bằng đúng mã yêu cầu cũ, không tạo mã mới. Tiếp tục?"
     )) return;
@@ -304,7 +257,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
     setPoBusy(true);
     setPoError("");
     const body = poIntent.current ?? {
-      requestId: crypto.randomUUID(), purchaseRequestId: id, currency: "VND" as const
+      requestId: crypto.randomUUID(), purchaseRequestId: id, currency: "VND" as const, previewHash: poPreview.previewHash
     };
     poIntent.current = body;
     try {
@@ -314,17 +267,19 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         setPr(current);
         setSupplierCheck("unchecked");
         setSupplierConfirm(false);
+        setPoPreview(null);
         setPoUnknown(false);
         poIntent.current = null;
         setPoError("Yêu cầu hoặc nhà cung cấp đã thay đổi. Kiểm tra lại trước khi lập đơn mua.");
         return;
       }
       const response = await purchasingApi.createOrder(body);
-      setCreatedPo({ id: response.order.id, code: response.order.code });
+      setCreatedPo(response.order);
+      setPoEmailAccepted(false);
       setPoUnknown(false);
       poIntent.current = null;
       setPoConfirmOpen(false);
-      globalToast.success("Đã tạo đơn mua. Mở đơn để tiếp tục quản lý giao hàng và nhập kho.");
+      globalToast.success("Đã tạo đơn mua từ yêu cầu đã duyệt. Chưa đặt hàng hoặc nhập kho.");
     } catch (error) {
       const status = (error as { response?: { status?: number } })?.response?.status;
       const ambiguous = !status || status === 408 || status >= 500;
@@ -332,9 +287,12 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
       if (!ambiguous) poIntent.current = null;
       setPoError(ambiguous
         ? "Chưa xác minh được kết quả tạo đơn mua. Không tạo mã mới; hãy đối soát chứng từ, hoặc xác minh lại với cùng mã yêu cầu."
-        : status === 409
-          ? "Yêu cầu không đủ điều kiện hoặc đã có đơn mua đang xử lý. Không tạo trùng; hãy đối chiếu tại Đơn mua & nhập hàng."
-          : "Không thể tạo đơn mua. Kiểm tra trạng thái yêu cầu và nhà cung cấp rồi thử lại.");
+        : getErrorMessage(error));
+      if (!ambiguous) {
+        setSupplierCheck("invalid");
+        setSupplierConfirm(false);
+        setPoPreview(null);
+      }
       setPoConfirmOpen(false);
     } finally {
       setPoBusy(false);
@@ -458,88 +416,11 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
       setPr(updated);
       setShowRejectModal(false);
       setRejectReason("");
-      setEmailPreview(null);
       globalToast.success(isPending ? "Từ chối yêu cầu thành công." : "Huỷ yêu cầu thành công.");
     } catch (err) {
       globalToast.error(getErrorMessage(err) || (isPending ? "Không thể từ chối yêu cầu, vui lòng thử lại." : "Không thể huỷ yêu cầu, vui lòng thử lại."));
     } finally {
       setIsRejecting(false);
-    }
-  };
-
-  const openEmailModal = (mode: EmailModalMode = "edit") => {
-    if (!pr) return;
-
-    setEmailModalMode(mode);
-    setEditEmailTo(emailDraft?.to || pr.supplier?.email || "");
-    setEditEmailSubject(emailDraft?.subject?.trim() || buildManualEmailSubject(pr, storeName));
-    setEditEmailBody(emailDraft?.body?.trim() || buildManualEmailBody(pr, storeName));
-    setShowEmailModal(true);
-  };
-
-  const handleEmailModalSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!id || !pr) return;
-
-    if (!editEmailTo.trim()) {
-      globalToast.error("Vui lòng nhập email người nhận.");
-      return;
-    }
-    if (!editEmailSubject.trim()) {
-      globalToast.error("Vui lòng nhập tiêu đề email.");
-      return;
-    }
-    if (!editEmailBody.trim()) {
-      globalToast.error("Vui lòng nhập nội dung email.");
-      return;
-    }
-
-    if (!canSendEmail) {
-      setManualEmailDraft({
-        to: editEmailTo.trim(),
-        subject: editEmailSubject.trim(),
-        body: editEmailBody.trim(),
-        emailStatus: emailDraft?.emailStatus || "Chưa gửi",
-      });
-      setShowEmailModal(false);
-      globalToast.info("Đã lưu tạm nội dung email trên màn hình. Chỉ yêu cầu đã duyệt và chưa gửi mới được gửi email.");
-      return;
-    }
-
-    setIsSendingEmail(true);
-    globalToast.info("Đang gửi email đặt hàng...");
-
-    try {
-      const updated = await purchaseRequestsApi.sendEmail(id, {
-        to: editEmailTo.trim(),
-        subject: editEmailSubject.trim(),
-        body: editEmailBody.trim(),
-      });
-      setPr((current) =>
-        current
-          ? {
-              ...current,
-              ...updated,
-              supplier: updated.supplier ?? current.supplier,
-              items: updated.items ?? current.items,
-              product: updated.product ?? current.product,
-              emailDraft: {
-                to: editEmailTo.trim(),
-                subject: editEmailSubject.trim(),
-                body: editEmailBody.trim(),
-                status: "Đã gửi",
-              },
-            }
-          : updated
-      );
-      setManualEmailDraft(null);
-      setShowEmailModal(false);
-      globalToast.success("Gửi email đặt hàng thành công.");
-      await fetchEmailPreview(updated);
-    } catch (err) {
-      globalToast.error(getErrorMessage(err) || "Không thể gửi email đặt hàng, vui lòng thử lại.");
-    } finally {
-      setIsSendingEmail(false);
     }
   };
 
@@ -559,16 +440,11 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
 
   const isPending = pr.status === "PENDING";
   const isApproved = pr.status === "APPROVED";
-  const isRejected = pr.status === "REJECTED";
-  const isSent = pr.status === "SENT" || emailDraft?.emailStatus === "SENT" || emailDraft?.emailStatus === "Đã gửi";
-  const hasUsableEmailDraft = Boolean(emailDraft?.subject?.trim()) && Boolean(emailDraft?.body?.trim());
-  const canSendEmail = isApproved && !isSent && pr.supplier?.status !== "INACTIVE";
-  const canEditEmailDraft = hasUsableEmailDraft;
-  const canInputManualEmail = !hasUsableEmailDraft && !isRejected && !isSent;
-  const canShowEmailBlock =
-    canEditEmailDraft ||
-    canInputManualEmail ||
-    Boolean(emailDraft?.to || emailDraft?.subject || emailDraft?.body || emailDraft?.emailStatus);
+  // Historical PRs may have been sent before the PO workflow was introduced.
+  const isSent = pr.status === "SENT" || Boolean(pr.emailSentAt || pr.sentAt) ||
+    pr.emailStatus === "SENT" || pr.emailStatus === "Đã gửi";
+  const historicalEmailBody = (pr.emailContent ?? pr.email_content)?.trim();
+  const hasEmailHistory = isSent || Boolean(historicalEmailBody || pr.lastEmailError || pr.retryCount);
   const createdDate = pr.createdAt || pr.created_at || "";
   const aiReasonText = pr.agentExplanation || pr.displayReasoning || pr.aiReason || pr.ai_reason || pr.reason || "AI Agent đề xuất nhập hàng dựa trên hao hụt kho.";
   const suggestedQty = pr.suggestedQuantity ?? pr.suggested_quantity ?? 0;
@@ -578,15 +454,9 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
   const isReceivedForPayment = pr.status === "RECEIVED" || pr.status === "COMPLETED";
   const canMarkPaid = !isStaff && isReceivedForPayment && paymentStatus === "UNPAID";
 
-  const supplierEmail = pr.supplier?.email?.trim() || "";
-  const isSupplierEmailEmpty = !supplierEmail;
-  const isSupplierEmailInvalid = !isSupplierEmailEmpty && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supplierEmail);
-  const hasEmailError = isSupplierEmailEmpty || isSupplierEmailInvalid;
-  const emailErrorMessage = isSupplierEmailEmpty 
-    ? "Nhà cung cấp chưa có email. Vui lòng cập nhật email nhà cung cấp trước khi gửi." 
-    : "Email nhà cung cấp không hợp lệ.";
-
   const isPendingDelete = pr.items?.some(item => !!item.productPendingDelete);
+  const poDeliveryConfirmed = !!createdPo && ["CONFIRMED", "PARTIALLY_RECEIVED", "RECEIVED", "COMPLETED"].includes(createdPo.status);
+  const poFullyReceived = !!createdPo && ["RECEIVED", "COMPLETED"].includes(createdPo.status);
 
   const isReceiveFormValid = pr?.items?.every(item => {
     const remaining = (item.quantity || 0) - (item.quantityReceived || 0);
@@ -649,7 +519,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
             <span className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${getPaymentStatusClassName(paymentStatus)}`}>
               {getPaymentStatusLabel(paymentStatus)}
             </span>
-            {isSent && pr.status !== "RECEIVED" && pr.status !== "COMPLETED" && !isPendingDelete && (
+            {isAdmin && ordersChecked && !latestOrder && !createdPo && isSent && pr.status !== "RECEIVED" && pr.status !== "COMPLETED" && !isPendingDelete && (
                 <Button onClick={openReceiveModal} className="border-none bg-emerald-600 text-white hover:bg-emerald-700">
                   <PackageCheck size={14} className="mr-1.5" /> Đã nhận hàng
                 </Button>
@@ -671,26 +541,32 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         )}
       </div>
 
+      {isAdmin && !isPendingDelete && (pr.supplierHoldReason === 'NO_ELIGIBLE_SUPPLIER' && isPending && !pr.supplierId || isApproved && ordersChecked && !createdPo && latestOrder && ['CANCELLED','REJECTED'].includes(latestOrder.status)) && (
+        <PurchaseSupplierSelection key={pr.id} request={pr} action={isPending?'assign-supplier':'select-supplier'} onSaved={async()=>{setSupplierCheck('unchecked');setSupplierConfirm(false);await fetchPR();}} />
+      )}
       {isAdmin && (isPending || isApproved || createdPo) && (
         <section aria-label="Quy trình duyệt và đặt mua" className="space-y-4 border-y border-[var(--admin-line)] py-5">
           <div>
-            <h3 className="text-lg font-semibold text-[var(--admin-ink)]">Từ yêu cầu đến đơn mua</h3>
+            <h3 className="text-lg font-semibold text-[var(--admin-ink)]">Tiến độ đặt hàng và nhập kho</h3>
             <p className="mt-1 text-sm text-[var(--admin-muted)]">
-              Thực hiện ba bước ngay tại đây. Duyệt yêu cầu không tự đặt hàng, không gửi email và không tăng tồn kho.
+              Duyệt và lập đơn mua chưa phải đặt hàng. Phải xem và gửi email, sau đó xác nhận nhà cung cấp phản hồi trước khi nhập kho.
             </p>
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
             {([
               { step: "01", title: "ADMIN duyệt yêu cầu", done: !isPending, active: isPending },
-              { step: "02", title: "Xác nhận nhà cung cấp", done: supplierCheck === "valid" && supplierConfirm, active: isApproved && !createdPo },
-              { step: "03", title: "Tạo đơn mua", done: !!createdPo, active: isApproved && !createdPo },
+              { step: "02", title: "Xác nhận nhà cung cấp", done: !!createdPo || supplierCheck === "valid" && supplierConfirm, active: isApproved && !createdPo },
+              { step: "03", title: "Tạo đơn mua", done: !!createdPo, active: isApproved && !createdPo && supplierCheck === "valid" && supplierConfirm },
+              { step: "04", title: "Gửi email đặt hàng", done: poEmailAccepted, active: !!createdPo && createdPo.status === "CREATED" },
+              { step: "05", title: "Xác nhận giao hàng", done: poDeliveryConfirmed, active: !!createdPo && createdPo.status === "SMTP_SUBMITTED" },
+              { step: "06", title: "Nhận hàng và nhập kho", done: poFullyReceived, active: poDeliveryConfirmed && !poFullyReceived },
             ] as const).map(step => (
               <div key={step.step} className="flex items-start gap-3 border-t border-[var(--admin-line)] pt-3">
                 <span className="text-sm font-semibold text-[var(--admin-accent)]">{step.step}</span>
                 <div className="space-y-1">
                   <div className="text-sm font-semibold text-[var(--admin-ink)]">{step.title}</div>
                   <div className="text-xs text-[var(--admin-muted)]">
-                    {step.done ? "Đã hoàn thành" : step.active ? "Đang thực hiện" : "Chưa đến bước"}
+                    {step.done ? "Đã hoàn thành" : step.step === "06" && createdPo?.status === "PARTIALLY_RECEIVED" ? "Đã nhận một phần" : step.step === "02" && supplierCheck === "invalid" ? "Chưa đủ điều kiện" : step.active ? "Đang thực hiện" : "Chưa đến bước"}
                   </div>
                 </div>
               </div>
@@ -716,20 +592,31 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                   <p className="text-xs font-semibold uppercase tracking-wide text-[var(--admin-muted)]">Nhà cung cấp đã chọn cho yêu cầu</p>
                   <p className="mt-1 text-base font-semibold text-[var(--admin-ink)]">{pr.supplier?.name || "Chưa có nhà cung cấp"}</p>
                   <p className="mt-1 text-xs leading-relaxed text-[var(--admin-muted)]">
-                    Theo quy tắc hiện tại, nhà cung cấp được chọn trước khi duyệt PR. Bước này kiểm tra và xác nhận lại; không tự đổi nhà cung cấp sau phê duyệt.
+                    Kiểm tra lại nhà cung cấp, mặt hàng và quy cách nhập trước khi lập đơn mua. Không thay đổi nhà cung cấp đã được duyệt.
                   </p>
                 </div>
                 <button type="button" onClick={() => { void checkApprovedSupplier(); }}
                   disabled={supplierCheck === "checking" || poBusy || poUnknown}
                   className="rounded-md border border-[var(--admin-line)] px-4 py-2 text-sm font-semibold text-[var(--admin-ink)] transition-colors hover:bg-[var(--admin-soft)] disabled:opacity-50">
-                  {supplierCheck === "checking" ? "Đang kiểm tra..." : supplierCheck === "valid" ? "Kiểm tra lại" : "Bước 2 · Kiểm tra nhà cung cấp"}
+                  {supplierCheck === "checking" ? "Đang kiểm tra..." : supplierCheck === "valid" ? "Kiểm tra lại" : "Bước 2 · Kiểm tra điều kiện đặt mua"}
                 </button>
               </div>
-              {supplierCheck === "valid" && (
+              {supplierCheck === "valid" && poPreview && (
+                <div className="space-y-2 rounded-lg border border-[var(--admin-line)] p-3 text-sm">
+                  <p className="font-semibold text-[var(--admin-ink)]">Điều kiện đặt mua hợp lệ</p>
+                  {poPreview.items.map(item => <div key={item.purchaseRequestItemId} className="border-t border-[var(--admin-line)] pt-2">
+                    <p>{item.name} — {item.quantityOrdered} {item.unit}</p>
+                    <p className="text-[var(--admin-muted)]">Quy cách: 1 {item.unit} = {item.conversionToBase} {item.baseUnit}. Nhập về kho: {item.baseQuantity} {item.baseUnit}.</p>
+                    <p>Đơn giá: {Number(item.unitPrice).toLocaleString("vi-VN")} đ/{item.unit} · Thành tiền: {Number(item.total).toLocaleString("vi-VN")} đ</p>
+                  </div>)}
+                  <p className="font-semibold">Tổng tiền: {Number(poPreview.total).toLocaleString("vi-VN")} đ</p>
+                </div>
+              )}
+              {supplierCheck === "valid" && poPreview && (
                 <label className="flex cursor-pointer items-start gap-3 text-sm text-[var(--admin-ink)]">
                   <input type="checkbox" checked={supplierConfirm} onChange={event => setSupplierConfirm(event.target.checked)}
                     disabled={poBusy || poUnknown} className="mt-1 accent-[var(--admin-primary)]" />
-                  Tôi xác nhận chọn nhà cung cấp trên cho đơn mua này; đã đối chiếu nguyên liệu và quy cách nhập.
+                  Tôi đã đối chiếu nhà cung cấp, mặt hàng và quy cách nhập cho đơn mua này.
                 </label>
               )}
               {poError && <p role="alert" className="border-l-2 border-red-500 px-3 py-2 text-sm text-[var(--admin-ink)]">{poError}</p>}
@@ -745,7 +632,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                 </div>
               ) : (
                 <button type="button"
-                  disabled={supplierCheck !== "valid" || !supplierConfirm || poBusy || isPendingDelete}
+              disabled={!ordersChecked || supplierCheck !== "valid" || !supplierConfirm || !poPreview || poBusy || isPendingDelete}
                   onClick={() => setPoConfirmOpen(true)}
                   className="rounded-md bg-[var(--admin-primary)] px-4 py-2.5 text-sm font-semibold text-[var(--admin-on-primary)] disabled:cursor-not-allowed disabled:opacity-50">
                   Bước 3 · Xem lại và tạo đơn mua
@@ -754,14 +641,18 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
             </div>
           )}
           {createdPo && (
-            <div role="status" className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--admin-line)] pt-3">
+            <div className="space-y-3 border-t border-[var(--admin-line)] pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm font-semibold text-[var(--admin-ink)]">
-                Đã tạo đơn mua {createdPo.code}. Chưa nhận hàng vào kho.
+                Đơn mua {createdPo.code}
               </p>
               <Link to={"/admin/purchasing?po=" + encodeURIComponent(createdPo.id)}
                 className="rounded-md bg-[var(--admin-primary)] px-4 py-2.5 text-sm font-semibold text-[var(--admin-on-primary)]">
-                Xem đơn mua và tiếp tục nhận hàng
+                Xem đơn mua
               </Link>
+              </div>
+              <PurchaseOrderFulfillmentPanel key={createdPo.id} order={createdPo} requestId={pr.id}
+                disabled={!!isPendingDelete} onSaved={fetchPR} />
             </div>
           )}
         </section>
@@ -770,7 +661,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         <div className="flex flex-col gap-6 rounded-3xl border border-slate-100 bg-white p-6 shadow-sm sm:p-8">
           <div className="grid grid-cols-2 gap-4 text-center sm:grid-cols-3">
           <div className="rounded-xl border border-slate-100 bg-slate-50 p-4">
-            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Nguyên liệu đề xuất</span>
+            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Mặt hàng đề xuất</span>
             <strong className="mt-1 block truncate text-sm text-slate-800">{getPrimaryProductName(pr)}</strong>
           </div>
 
@@ -801,13 +692,13 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         {pr.items && pr.items.length > 0 && (
           <div className="overflow-hidden rounded-2xl border border-slate-100">
             <div className="border-b border-slate-100 bg-slate-50 px-5 py-3">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Danh sách nguyên liệu đặt nhập</h4>
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Danh sách mặt hàng đặt nhập</h4>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-slate-100 text-left">
-                    <th className="px-5 py-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">Nguyên liệu</th>
+                    <th className="px-5 py-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">Mặt hàng</th>
                     <th className="px-5 py-3 text-right text-[11px] font-bold uppercase tracking-wider text-slate-400">SL đề xuất</th>
                     <th className="px-5 py-3 text-right text-[11px] font-bold uppercase tracking-wider text-slate-400">Đơn giá</th>
                     <th className="px-5 py-3 text-right text-[11px] font-bold uppercase tracking-wider text-slate-400">Thành tiền</th>
@@ -897,7 +788,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
             {aiEvidence?.prId !== id ? <p>Đang tải bằng chứng đã lưu…</p> :
               aiEvidence?.run ? <div className="agent-workspace"><WorkflowEvidenceDetail run={aiEvidence.run} /></div> :
               <div className="space-y-3"><p>{aiEvidence?.error ? "Không tải được bằng chứng hoặc không có quyền truy cập." : "Chưa có phiên phân tích trong 30 bản ghi gần nhất liên kết với yêu cầu nhập hàng này."}</p>
-                <Link to="/admin/agent"><Button variant="outline">Mở Trung tâm AI Agent để phân tích</Button></Link></div>}
+                <Link to="/admin/agent"><Button variant="outline">Xem kết quả tại Giám sát AI Agent</Button></Link></div>}
           </Modal>
         </div>
 
@@ -956,106 +847,29 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         </div>
 
         <div className="flex flex-col gap-6 rounded-3xl border border-slate-100 bg-white p-6 shadow-sm sm:p-8 lg:sticky lg:top-6">
-          {canShowEmailBlock && (
-          <div className="overflow-hidden rounded-2xl border border-slate-200">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3">
-              <h4 className="flex items-center gap-2 text-sm font-bold text-slate-800">
-                <Mail size={16} className="text-amber-800" /> {hasUsableEmailDraft ? "Email đặt hàng do Agent đề xuất" : "Email đặt hàng"}
-              </h4>
-              {!isStaff && (canEditEmailDraft || canInputManualEmail) && (
-                <div className="flex flex-wrap gap-2 w-full sm:w-auto">
-                  {canEditEmailDraft ? (
-                    <>
-                      {isPendingDelete ? (
-                        <Button
-                          variant="outline"
-                          disabled
-                          title="Không thể gửi email vì sản phẩm đang chờ xoá."
-                          className="flex-1 sm:flex-none opacity-50 cursor-not-allowed bg-rose-100 text-rose-800 border-rose-200"
-                        >
-                          Gửi email (Chờ xoá)
-                        </Button>
-                      ) : pr.supplier?.status === "INACTIVE" ? (
-                        <Button
-                          variant="primary"
-                          disabled
-                          title="Không thể gửi email vì nhà cung cấp đang bị tắt."
-                          className="flex-1 sm:flex-none opacity-50 cursor-not-allowed"
-                        >
-                          Gửi email (Đã tắt)
-                        </Button>
-                      ) : hasEmailError ? (
-                        <Button
-                          variant="primary"
-                          disabled
-                          title={emailErrorMessage}
-                          className="flex-1 sm:flex-none opacity-50 cursor-not-allowed bg-rose-100 text-rose-800 border-rose-200"
-                        >
-                          Gửi email (Lỗi Email)
-                        </Button>
-                      ) : (
-                        <Button
-                          variant="primary"
-                          onClick={() => openEmailModal(canEditEmailDraft ? "edit" : "manual")}
-                          className="flex-1 sm:flex-none"
-                        >
-                          {canEditEmailDraft ? "Xem & Gửi email" : "Gửi email cho nhà cung cấp"}
-                        </Button>
-                      )}
-                    </>
-                  ) : (
-                    <Button size="sm" variant="outline" onClick={() => openEmailModal("manual")}>
-                      Nhập email thủ công
-                    </Button>
-                  )}
-                </div>
-              )}
-              {isSent && (
-                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">
-                  Đã gửi email
-                </span>
-              )}
-              {hasEmailError && (
-                 <div className="flex items-start gap-2 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-medium text-rose-700 mt-2 w-full">
-                    <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                    <div className="flex-1">
-                      <span className="block mb-1">{emailErrorMessage}</span>
-                      <Link to="/admin/suppliers" className="underline font-bold hover:text-rose-800">Cập nhật email nhà cung cấp tại đây</Link>
-                    </div>
-                 </div>
-              )}
+          <div className="overflow-hidden rounded-2xl border border-[var(--admin-line)]">
+            <div className="flex items-center gap-2 border-b border-[var(--admin-line)] bg-[var(--admin-soft)] px-5 py-3">
+              <Mail size={16} className="text-[var(--admin-accent)]" />
+              <h4 className="text-sm font-semibold text-[var(--admin-ink)]">Email đặt hàng</h4>
             </div>
-
-            <div className="grid gap-4 p-5 text-sm">
-              {hasUsableEmailDraft && emailDraft ? (
-                <>
-                  <EmailField label="Người nhận" value={emailDraft.to || "Nhà cung cấp chưa có email."} />
-                  <EmailField label="Tiêu đề" value={emailDraft.subject || "Chưa có email đề xuất."} />
-                  <EmailField label="Trạng thái email" value={emailDraft.emailStatus || "Chưa gửi"} />
-                  {emailDraft.sentAt && <EmailField label="Thời gian gửi" value={formatDate(emailDraft.sentAt)} />}
-                  {emailDraft.lastEmailError && <EmailField label="Lỗi gửi gần nhất" value={emailDraft.lastEmailError} />}
-                  {isPending && (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-medium text-amber-900">
-                      Cần duyệt yêu cầu trước khi gửi email cho nhà cung cấp.
-                    </div>
-                  )}
-                  <div>
-                    <span className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-400">
-                      Nội dung email
-                    </span>
-                    <div className="whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-700">
-                      {emailDraft.body}
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900">
-                  Chưa có email đề xuất. Admin có thể nhập email thủ công trước khi gửi.
-                </div>
-              )}
+            <div className="space-y-3 p-5 text-sm text-[var(--admin-ink)]">
+              {isAdmin && createdPo ? (
+                <PurchaseOrderEmailPanel key={createdPo.id} orderId={createdPo.id} onStatus={updatePoEmailStatus} />
+              ) : isAdmin ? (
+                <p>Tạo đơn mua trước để xem và gửi email đặt hàng cho nhà cung cấp.</p>
+              ) : <p>Quản lý chịu trách nhiệm gửi email đặt hàng từ đơn mua.</p>}
+              {!createdPo && hasEmailHistory && <div className="space-y-3 border-t border-[var(--admin-line)] pt-3">
+                <h5 className="font-semibold">Dữ liệu email PR đã lưu (chỉ tra cứu)</h5>
+                <EmailField label="Trạng thái email PR" value={isSent ? "Đã ghi nhận gửi" : pr.lastEmailError ? "Gửi lỗi" : "Chưa gửi"} />
+                {(pr.sentAt || pr.emailSentAt) && <EmailField label="Thời gian gửi" value={formatDate((pr.sentAt || pr.emailSentAt)!)} />}
+                {pr.lastEmailError && <EmailField label="Lỗi gửi gần nhất" value={pr.lastEmailError} />}
+                {historicalEmailBody && <div>
+                  <span className="mb-1.5 block text-xs font-semibold text-[var(--admin-muted)]">Nội dung đã lưu</span>
+                  <div className="whitespace-pre-wrap break-words rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)] p-4 text-xs leading-relaxed">{historicalEmailBody}</div>
+                </div>}
+              </div>}
             </div>
           </div>
-        )}
 
         {!isStaff && (isPending || isApproved || isSent) && (
           <div className="flex flex-col gap-3">
@@ -1277,7 +1091,11 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
               <p><strong>Yêu cầu:</strong> {pr.id.slice(-8).toUpperCase()}</p>
               <p><strong>Nhà cung cấp:</strong> {pr.supplier?.name || "Chưa xác định"}</p>
               <p><strong>Đơn vị tiền:</strong> VND</p>
-              <p><strong>Nguyên liệu:</strong> {pr.items?.map(item => item.productName + " (" + item.quantity + ")").join(", ") || "Không có"}</p>
+              {poPreview?.items.map(item => <div key={item.purchaseRequestItemId} className="border-t border-[var(--admin-line)] pt-2">
+                <p><strong>{item.name}</strong>: {item.quantityOrdered} {item.unit} = {item.baseQuantity} {item.baseUnit}</p>
+                <p>Đơn giá: {Number(item.unitPrice).toLocaleString("vi-VN")} đ/{item.unit} · Thành tiền: {Number(item.total).toLocaleString("vi-VN")} đ</p>
+              </div>)}
+              {poPreview && <p><strong>Tổng tiền:</strong> {Number(poPreview.total).toLocaleString("vi-VN")} đ</p>}
             </div>
             <p className="text-xs leading-relaxed text-[var(--admin-muted)]">
               Thao tác này chỉ tạo chứng từ đơn mua. Chưa gửi đơn cho nhà cung cấp và chưa nhập hàng vào kho.
@@ -1287,7 +1105,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                 className="rounded-md border border-[var(--admin-line)] px-4 py-2.5 font-semibold hover:bg-[var(--admin-soft)] disabled:opacity-50">
                 Quay lại
               </button>
-              <button type="button" disabled={poBusy || supplierCheck !== "valid" || !supplierConfirm}
+              <button type="button" disabled={poBusy || supplierCheck !== "valid" || !supplierConfirm || !poPreview}
                 onClick={() => { void createPurchaseOrder(); }}
                 className="rounded-md bg-[var(--admin-primary)] px-4 py-2.5 font-semibold text-[var(--admin-on-primary)] disabled:opacity-50">
                 {poBusy ? "Đang tạo..." : "Xác nhận tạo đơn mua"}
@@ -1335,83 +1153,6 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         </Modal>
       )}
 
-      {showEmailModal && (
-        <Modal
-          isOpen={true}
-          onClose={() => setShowEmailModal(false)}
-          title={emailModalMode === "manual" ? "Nhập email thủ công" : "Kiểm tra email đặt hàng"}
-          size="lg"
-        >
-          <form onSubmit={handleEmailModalSubmit} className="space-y-4">
-            {isSent ? (
-              <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-900">
-                Email này đã được gửi, chỉ có thể xem lại.
-              </div>
-            ) : !canSendEmail && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
-                Chỉ yêu cầu đã duyệt và chưa gửi mới được gửi email cho nhà cung cấp.
-              </div>
-            )}
-
-            <div>
-              <label className="mb-1.5 block text-sm font-medium text-slate-700">Người nhận</label>
-              <input
-                type="email"
-                value={editEmailTo}
-                onChange={(e) => setEditEmailTo(e.target.value)}
-                className="block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
-                placeholder="supplier@example.com"
-                required
-                readOnly={isSent}
-                disabled={isSent}
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-sm font-medium text-slate-700">Tiêu đề</label>
-              <input
-                type="text"
-                value={editEmailSubject}
-                onChange={(e) => setEditEmailSubject(e.target.value)}
-                className="block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
-                required
-                readOnly={isSent}
-                disabled={isSent}
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-sm font-medium text-slate-700">Nội dung</label>
-              <textarea
-                rows={12}
-                value={editEmailBody}
-                onChange={(e) => setEditEmailBody(e.target.value)}
-                className="block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 font-mono text-sm leading-relaxed outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
-                required
-                readOnly={isSent}
-                disabled={isSent}
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-              <Button type="button" variant="outline" onClick={() => setShowEmailModal(false)}>
-                Đóng
-              </Button>
-              {!isSent && (
-                <Button type="submit" isLoading={isSendingEmail}>
-                  {canSendEmail ? (
-                    <>
-                      <Send size={14} className="mr-1.5" /> Xác nhận gửi
-                    </>
-                  ) : (
-                    "Lưu tạm trên màn hình"
-                  )}
-                </Button>
-              )}
-            </div>
-          </form>
-        </Modal>
-      )}
     </div>
   );
 };
@@ -1429,3 +1170,431 @@ const EmailField: React.FC<{ label: string; value: string }> = ({ label, value }
     <span className="break-words font-semibold text-slate-800">{value}</span>
   </div>
 );
+
+type ReceiptBatchDraft = { key: string; batchCode: string; expiry: string; quantity: string };
+const emptyReceiptBatch = (): ReceiptBatchDraft => ({ key: crypto.randomUUID(), batchCode: "", expiry: "", quantity: "" });
+type FulfillmentIntent =
+  | { action: "confirm"; body: Parameters<typeof purchasingApi.decision>[2] }
+  | { action: "receive"; body: PurchasingReceipt };
+
+function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: {
+  order: Pick<PurchasingOrderSummary, "id" | "code" | "status" | "items">; requestId: string; disabled: boolean; onSaved: () => Promise<void>;
+}) {
+  const toast = useToast();
+  const [action, setAction] = useState<"confirm" | "receive" | null>(null);
+  const [detail, setDetail] = useState<PurchasingOrder | null>(null);
+  const [batches, setBatches] = useState<Record<string, ReceiptBatchDraft[]>>({});
+  const [evidence, setEvidence] = useState("");
+  const [note, setNote] = useState("");
+  const [verified, setVerified] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState<FulfillmentIntent | null>(null);
+  const lock = useRef(false);
+  const unsupported = order.items?.some(item => !item.ingredientId) ?? false;
+  const readyToConfirm = order.status === "SMTP_SUBMITTED";
+  const readyToReceive = ["CONFIRMED", "PARTIALLY_RECEIVED"].includes(order.status);
+  const finished = ["RECEIVED", "COMPLETED"].includes(order.status);
+  const remaining = (item: { quantityOrdered: number; quantityReceived: number }) =>
+    Math.max(0, item.quantityOrdered - item.quantityReceived);
+  const nameOf = (item: PurchasingOrder["items"][number]) =>
+    item.requestItem?.ingredient?.name || item.requestItem?.product?.name ||
+    item.requestItem?.inventory?.product.name || "Mặt hàng";
+  const openAction = async (next: "confirm" | "receive") => {
+    if (lock.current || pending || disabled || unsupported) return;
+    lock.current = true;
+    setAction(next); setBusy(true); setError(""); setDetail(null);
+    setVerified(false); setEvidence(""); setNote(""); setBatches({});
+    try {
+      const current = await purchasingApi.getOrder(order.id);
+      if (current.id !== order.id || current.purchaseRequestId !== requestId || !current.items.length)
+        throw new Error("Đơn mua không khớp yêu cầu nhập hàng.");
+      if (current.items.some(item => !item.ingredientId))
+        throw new Error("Chưa hỗ trợ giao nhận theo đơn mua sản phẩm đóng gói.");
+      if (next === "confirm") {
+        if (current.status !== "SMTP_SUBMITTED")
+          throw new Error("Trạng thái đơn mua đã thay đổi. Tải lại trang để kiểm tra.");
+      } else {
+        const context = await purchasingApi.getReceiptContext(order.id);
+        if (context.orderId !== order.id || !context.canReceive || context.status !== current.status ||
+            context.items.length !== current.items.length ||
+            context.items.some(item => !current.items.some(line =>
+              line.id === item.purchaseOrderItemId && line.quantityOrdered === item.quantityOrdered &&
+              line.quantityReceived === item.quantityReceived && line.unit === item.unit &&
+              Number(line.conversionToBase) === Number(item.conversionToBase))))
+          throw new Error("Đơn mua chưa đủ điều kiện nhận hàng hoặc số lượng đã thay đổi. Tải lại trang để kiểm tra.");
+        setBatches(Object.fromEntries(current.items.filter(item => remaining(item) > 0)
+          .map(item => [item.id, [emptyReceiptBatch()]])));
+      }
+      setDetail(current);
+    } catch (failure) {
+      setError(getErrorMessage(failure));
+    } finally { setBusy(false); lock.current = false; }
+  };
+  const changeBatch = (id: string, key: string, patch: Partial<ReceiptBatchDraft>) =>
+    setBatches(current => ({ ...current, [id]: (current[id] ?? []).map(row => row.key === key ? { ...row, ...patch } : row) }));
+  const perform = async (intent: FulfillmentIntent) => {
+    if (lock.current) return;
+    lock.current = true; setBusy(true); setError(""); setPending(intent);
+    try {
+      if (intent.action === "confirm") {
+        const result = await purchasingApi.decision(order.id, "confirm", intent.body);
+        if (result.order.id !== order.id || !["CONFIRMED", "PARTIALLY_RECEIVED", "RECEIVED", "COMPLETED"].includes(result.order.status))
+          throw new Error("Chưa xác nhận được trạng thái giao hàng.");
+        toast.success("Đã ghi nhận nhà cung cấp đồng ý giao hàng. Chưa tăng tồn kho.");
+      } else {
+        const result = await purchasingApi.receipt(order.id, intent.body);
+        if (!("order" in result) || result.order.id !== order.id ||
+            !["PARTIALLY_RECEIVED", "RECEIVED", "COMPLETED"].includes(result.order.status))
+          throw new Error("Chưa xác nhận được kết quả nhập kho.");
+        toast.success(result.order.status === "PARTIALLY_RECEIVED" ?
+          "Đã nhập một phần số lượng thực nhận vào kho." : "Đã ghi nhận nhận đủ hàng và cập nhật tồn kho.");
+      }
+      setPending(null); setAction(null);
+      await onSaved();
+    } catch (failure) {
+      const status = (failure as { response?: { status?: number } })?.response?.status;
+      let uncertain = !status || status === 408 || status >= 500;
+      if (intent.action === "receive") {
+        try {
+          const context = await purchasingApi.getReceiptContext(order.id);
+          if (context.orderId !== order.id || !Array.isArray(context.receiptRequestIds))
+            throw new Error("Không thể đối chiếu phiếu nhập.");
+          if (context.receiptRequestIds.includes(intent.body.requestId)) {
+            toast.success("Đã tìm thấy phiếu nhập đã lưu. Không nhập lại lần nữa.");
+            setPending(null); setAction(null); await onSaved(); return;
+          }
+        } catch { uncertain = true; }
+      }
+      if (!uncertain) setPending(null);
+      setError(uncertain ?
+        "Chưa xác định được kết quả. Xác minh lại bằng đúng mã lần xác nhận này, không tạo phiếu nhập khác." :
+        getErrorMessage(failure));
+    } finally { setBusy(false); lock.current = false; }
+  };
+  const submit = () => {
+    if (!detail || lock.current || disabled) return;
+    if (pending) { void perform(pending); return; }
+    if (action === "confirm") {
+      if (!evidence.trim()) { setError("Nhập thông tin phản hồi thực tế của nhà cung cấp."); return; }
+      void perform({ action: "confirm", body: { requestId: crypto.randomUUID(),
+        reason: "Nhà cung cấp đồng ý giao hàng", evidenceReference: evidence.trim() } });
+      return;
+    }
+    if (action !== "receive" || !verified) return;
+    const items: PurchasingReceipt["items"] = [];
+    for (const item of detail.items) {
+      const rows = (batches[item.id] ?? []).filter(row => row.batchCode.trim() || row.expiry || row.quantity.trim());
+      if (!rows.length) continue;
+      const converted = rows.map(row => ({ batchCode: row.batchCode.trim(), quantity: Number(row.quantity),
+        expirationDate: Date.parse(row.expiry + "T00:00:00+07:00") }));
+      if (converted.some(row => !row.batchCode || !Number.isSafeInteger(row.quantity) || row.quantity <= 0 ||
+          !Number.isFinite(row.expirationDate) || row.expirationDate <= Date.now())) {
+        setError(nameOf(item) + ": nhập mã lô, số lượng nguyên dương và hạn sử dụng còn hiệu lực."); return;
+      }
+      const quantity = converted.reduce((sum, row) => sum + row.quantity, 0);
+      if (!Number.isSafeInteger(quantity) || quantity > remaining(item)) {
+        setError(nameOf(item) + ": số lượng thực nhận vượt phần còn lại của đơn mua."); return;
+      }
+      if (new Set(converted.map(row => row.batchCode)).size !== converted.length) {
+        setError(nameOf(item) + ": mã lô bị trùng trong lần nhập này."); return;
+      }
+      items.push({ purchaseOrderItemId: item.id, receivedQuantity: quantity,
+        batches: converted.map(row => ({ ...row, expirationDate: new Date(row.expirationDate).toISOString() })) });
+    }
+    if (!items.length) { setError("Nhập ít nhất một lô hàng thực nhận."); return; }
+    void perform({ action: "receive", body: { requestId: crypto.randomUUID(), items,
+      ...(note.trim() ? { note: note.trim() } : {}) } });
+  };
+  const field = "mt-1 block w-full rounded-md border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 text-sm text-[var(--admin-ink)]";
+  return <div className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4 text-sm">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="max-w-2xl space-y-1">
+        <h4 className="font-semibold">{finished ? "Đã nhận đủ hàng" : readyToReceive ? "Sẵn sàng nhận hàng" :
+          readyToConfirm ? "Chờ nhà cung cấp xác nhận giao hàng" : "Chưa đủ điều kiện nhận hàng"}</h4>
+        <p className="text-[var(--admin-muted)]">{unsupported ? "Chưa hỗ trợ giao nhận theo đơn mua sản phẩm đóng gói." :
+          disabled ? "Mặt hàng đang chờ xóa. Không thể tiếp tục nhập kho." :
+          finished ? "Đã ghi nhận đủ số lượng theo đơn mua." :
+          readyToReceive ? "Kiểm tra hàng thực tế, nhập số lượng theo lô và hạn sử dụng. Chỉ cộng kho khi xác nhận." :
+          readyToConfirm ? "Chỉ xác nhận sau khi nhà cung cấp phản hồi đồng ý giao hàng." :
+          "Cần gửi email đặt hàng và xác nhận phản hồi của nhà cung cấp trước khi nhập kho."}</p>
+      </div>
+      {!finished && <div className="flex flex-wrap gap-2">
+        {!readyToReceive && <Button type="button" disabled={!readyToConfirm || unsupported || disabled || busy || !!pending}
+          onClick={() => void openAction("confirm")}>Xác nhận giao hàng</Button>}
+        <Button type="button" variant={readyToReceive ? "primary" : "outline"}
+          disabled={!readyToReceive || unsupported || disabled || busy || !!pending}
+          onClick={() => void openAction("receive")}><PackageCheck size={16} className="mr-2" />Nhận hàng</Button>
+      </div>}
+    </div>
+    <Modal isOpen={action !== null} onClose={() => { if (!lock.current && !pending) setAction(null); }}
+      title={action === "confirm" ? "Xác nhận nhà cung cấp đồng ý giao hàng" : "Xác nhận nhập hàng theo đơn mua"}
+      size={action === "receive" ? "xl" : "md"}>
+      <div className="space-y-4 text-sm text-[var(--admin-ink)]">
+        {busy && !detail && <Loading message="Đang tải thông tin đơn mua..." />}
+        {detail && <>
+          <EmailField label="Nhà cung cấp" value={detail.supplierName} />
+          <EmailField label="Đơn mua" value={detail.code} />
+          {action === "confirm" ? <>
+            <p>Chỉ xác nhận khi nhà cung cấp đã phản hồi đồng ý cung ứng. Thao tác này chưa nhập kho.</p>
+            <label className="block font-semibold">Thông tin phản hồi của nhà cung cấp
+              <textarea rows={4} className={field} maxLength={1000} disabled={busy || !!pending}
+                placeholder="Nhập phản hồi thực tế, số lượng và thời gian giao dự kiến..."
+                value={evidence} onChange={e => setEvidence(e.target.value)} />
+            </label>
+          </> : <>
+            <p>Chỉ ghi nhận hàng đã kiểm tra chất lượng. Có thể nhập từng đợt, không nhập vượt số lượng đã đặt.</p>
+            {detail.items.filter(item => remaining(item) > 0).map(item => {
+              const rows = batches[item.id] ?? [];
+              const received = rows.reduce((sum, row) => sum + (Number(row.quantity) || 0), 0);
+              const baseUnit = item.requestItem?.ingredient?.baseUnit ?? item.unit;
+              return <fieldset key={item.id} className="space-y-3 rounded-lg border border-[var(--admin-line)] p-4">
+                <legend className="px-2 font-semibold">{nameOf(item)}</legend>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <EmailField label="Đã đặt" value={item.quantityOrdered + " " + item.unit} />
+                  <EmailField label="Đã nhận" value={item.quantityReceived + " " + item.unit} />
+                  <EmailField label="Còn lại" value={remaining(item) + " " + item.unit} />
+                </div>
+                <p>Quy cách: 1 {item.unit} = {Number(item.conversionToBase).toLocaleString("vi-VN")} {baseUnit}</p>
+                {rows.map(row => <div key={row.key} className="grid items-end gap-2 rounded-md border border-[var(--admin-line)] p-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                  <label>Mã lô<input className={field} value={row.batchCode} maxLength={1000} disabled={busy || !!pending}
+                    onChange={e => changeBatch(item.id, row.key, { batchCode: e.target.value })} /></label>
+                  <label>Hạn sử dụng<input type="date" className={field} value={row.expiry} disabled={busy || !!pending}
+                    onChange={e => changeBatch(item.id, row.key, { expiry: e.target.value })} /></label>
+                  <label>Số lượng ({item.unit})<input type="number" min="1" max={remaining(item)} step="1" className={field}
+                    value={row.quantity} disabled={busy || !!pending}
+                    onChange={e => changeBatch(item.id, row.key, { quantity: e.target.value })} /></label>
+                  <Button type="button" size="sm" variant="outline" disabled={busy || !!pending}
+                    onClick={() => setBatches(current => ({ ...current, [item.id]: (current[item.id] ?? []).filter(batch => batch.key !== row.key) }))}>Bỏ lô</Button>
+                </div>)}
+                <Button type="button" size="sm" variant="outline" disabled={busy || !!pending}
+                  onClick={() => setBatches(current => ({ ...current, [item.id]: [...(current[item.id] ?? []), emptyReceiptBatch()] }))}>+ Thêm lô</Button>
+                <p className="font-semibold">Thực nhận lần này: {received.toLocaleString("vi-VN")} {item.unit}
+                  {" ("}{(received * Number(item.conversionToBase)).toLocaleString("vi-VN", { maximumFractionDigits: 3 })} {baseUnit}{")"}</p>
+              </fieldset>;
+            })}
+            <label>Ghi chú nhận hàng (nếu có)<textarea rows={2} className={field} maxLength={1000}
+              value={note} disabled={busy || !!pending} onChange={e => setNote(e.target.value)} /></label>
+            <label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={verified}
+              disabled={busy || !!pending} onChange={e => setVerified(e.target.checked)} />
+              Tôi đã kiểm tra hàng thực nhận, chất lượng, số lượng và hạn sử dụng. Xác nhận cộng lượng thực nhận vào kho.</label>
+          </>}
+        </>}
+        {error && <p role="alert" className="rounded-md border border-[var(--admin-line)] p-3 text-rose-600">{error}</p>}
+        <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--admin-line)] pt-3">
+          <Button type="button" variant="outline" disabled={busy || !!pending} onClick={() => setAction(null)}>Đóng</Button>
+          <Button type="button" isLoading={busy} disabled={!detail || busy || disabled ||
+            (!pending && (action === "confirm" ? !evidence.trim() : !verified))}
+            onClick={submit}>{pending ? "Xác minh lại kết quả" : action === "confirm" ? "Xác nhận giao hàng" : "Xác nhận nhập kho"}</Button>
+        </div>
+      </div>
+    </Modal>
+  </div>;
+}
+
+function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onStatus: (preview: PurchasingOrderEmailPreview) => void }) {
+  const toast = useToast();
+  const [preview, setPreview] = useState<PurchasingOrderEmailPreview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [open, setOpen] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [editingRecipient, setEditingRecipient] = useState(false);
+  const [recipient, setRecipient] = useState("");
+  const [emailSubject, setEmailSubject] = useState("");
+  const [emailBody, setEmailBody] = useState("");
+  const [supplierUpdateConfirmed, setSupplierUpdateConfirmed] = useState(false);
+  const [savingRecipient, setSavingRecipient] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const [error, setError] = useState("");
+  const epoch = useRef(0);
+  const sendLock = useRef(false);
+  const saveLock = useRef(false);
+  const load = useCallback(async () => {
+    const current = ++epoch.current;
+    setLoading(true);
+    setConfirmed(false);
+    setEditingRecipient(false);
+    setSupplierUpdateConfirmed(false);
+    setError("");
+    try {
+      const result = await purchasingApi.getEmailPreview(orderId);
+      if (result.orderId !== orderId || !result.previewHash || !result.emailState)
+        throw new Error("Chưa nhận được đầy đủ nội dung email của đơn mua.");
+      if (current === epoch.current) { setPreview(result); onStatus(result); }
+    } catch (failure) {
+      if (current === epoch.current) {
+        setPreview(null);
+        setError(getErrorMessage(failure));
+      }
+    } finally {
+      if (current === epoch.current) setLoading(false);
+    }
+  }, [orderId, onStatus]);
+  useEffect(() => {
+    const cancel = schedulePageLoad(load);
+    return () => { cancel(); epoch.current++; };
+  }, [load]);
+  const send = async () => {
+    if (!preview?.canSend || !confirmed || uncertain || sendLock.current || loading || editingRecipient || saveLock.current) return;
+    sendLock.current = true;
+    setSending(true);
+    setError("");
+    try {
+      const result = await purchasingApi.sendEmail(orderId, {
+        requestId: crypto.randomUUID(), previewHash: preview.previewHash, confirm: true
+      });
+      if (result.order.id !== orderId || result.externalDelivery !== "SMTP_ACCEPTED_NOT_DELIVERY_VERIFIED") {
+        setUncertain(true);
+        toast.warning("Chưa xác nhận được kết quả gửi email. Không gửi lại; hãy đối soát.");
+      } else {
+        toast.success("Máy chủ gửi thư đã tiếp nhận email. Chờ nhà cung cấp phản hồi.");
+      }
+      await load();
+    } catch (failure) {
+      const status = (failure as { response?: { status?: number } })?.response?.status;
+      if (!status || status >= 500 || status === 408) {
+        setUncertain(true);
+        setError("Chưa xác nhận được kết quả gửi email. Hãy kiểm tra lại trạng thái, không gửi lần nữa.");
+      } else {
+        const message = getErrorMessage(failure);
+        await load();
+        setError(message);
+      }
+    } finally {
+      setConfirmed(false);
+      setSending(false);
+      sendLock.current = false;
+    }
+  };
+  const saveRecipient = async () => {
+    if (!preview?.canEditRecipient || saveLock.current || sendLock.current || loading || uncertain) return;
+    const email = recipient.trim();
+    if (!emailSubject.trim() || !emailBody.trim()) {
+      setError("Vui lòng nhập tiêu đề và nội dung email.");
+      return;
+    }
+    const changed = email !== preview.to;
+    if (changed && (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email) || email.length > 254 ||
+        /(?:^|\.)(?:invalid|test|example|localhost)$|(?:^|\.)example\.(?:com|net|org)$/i.test(email.split("@").pop() || ""))) {
+      setError("Nhập địa chỉ email nhận thư hợp lệ, không dùng địa chỉ mẫu.");
+      return;
+    }
+    if (changed && !supplierUpdateConfirmed) {
+      setError("Vui lòng xác nhận địa chỉ nhận thư mới.");
+      return;
+    }
+    saveLock.current = true;
+    setSavingRecipient(true);
+    setError("");
+    setConfirmed(false);
+    try {
+      const result = await purchasingApi.updateEmailRecipient(orderId, {
+        requestId: crypto.randomUUID(), recipientRevision: preview.recipientRevision, email,
+        confirmSupplierEmailUpdate: changed && supplierUpdateConfirmed, subject: emailSubject.trim(), body: emailBody
+      });
+      if (result.orderId !== orderId || result.to !== email || result.subject !== emailSubject.trim() ||
+          result.body !== emailBody || !result.previewHash) {
+        throw new Error("Chưa xác nhận được email mới đã lưu. Hãy kiểm tra lại.");
+      }
+      setPreview(result);
+      onStatus(result);
+      setEditingRecipient(false);
+      setSupplierUpdateConfirmed(false);
+      toast.success("Đã lưu nội dung email đặt hàng.");
+    } catch (failure) {
+      const message = getErrorMessage(failure);
+      await load();
+      setError(message);
+    } finally {
+      setSavingRecipient(false);
+      saveLock.current = false;
+    }
+  };
+  const statusLabel = preview ? ({
+    NOT_SENT: "Chưa gửi email",
+    SMTP_ACCEPTED: "Máy chủ gửi thư đã tiếp nhận",
+    SUBMISSION_RESERVED: "Đang chờ xác nhận kết quả gửi",
+    UNKNOWN: "Chưa xác định được kết quả gửi",
+  }[preview.emailState]) : "Chưa tải trạng thái email";
+  const canSend = !!preview?.canSend && !loading && !sending && !uncertain && !editingRecipient && !savingRecipient;
+  return <div className="space-y-3">
+    <EmailField label="Trạng thái email đơn mua" value={loading ? "Đang tải..." : statusLabel} />
+    {preview && <>
+      <EmailField label="Người nhận" value={preview.to || "Chưa có email nhà cung cấp"} />
+      {preview.lastAttemptAt && <EmailField label="Lần gửi gần nhất" value={formatDate(preview.lastAttemptAt)} />}
+      {preview.blockedReason && <p role="status" className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-3 text-xs leading-relaxed">{preview.blockedReason}</p>}
+    </>}
+    {uncertain && <p role="alert" className="text-sm text-amber-600">Chưa xác nhận được kết quả gửi. Không gửi lại email khi chưa đối soát.</p>}
+    {error && !open && <p role="alert" className="text-sm text-rose-600">{error}</p>}
+    <div className="flex flex-wrap gap-2">
+      <Button type="button" disabled={!preview || loading || sending} onClick={() => { setConfirmed(false); setOpen(true); }}><Mail size={15} className="mr-2" /> Xem email đặt hàng</Button>
+      <Button type="button" variant="outline" isLoading={loading} disabled={sending} onClick={() => void load()}>Kiểm tra lại</Button>
+    </div>
+    <Modal isOpen={open} onClose={() => { if (!sendLock.current && !saveLock.current) { setOpen(false); setConfirmed(false); setEditingRecipient(false); } }} title="Email đặt hàng từ đơn mua" size="xl">
+      <div className="space-y-4 text-sm text-[var(--admin-ink)]">
+        {loading && <Loading message="Đang đối chiếu email đơn mua..." />}
+        {preview && <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <section className="min-w-0 space-y-4 rounded-lg border border-[var(--admin-line)] p-4">
+          <h3 className="font-semibold">Nội dung đặt hàng</h3>
+          <EmailField label="Đơn mua" value={preview.code} />
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <EmailField label="Người nhận" value={preview.to || "Chưa có địa chỉ email hợp lệ"} />
+              {preview.canEditRecipient && !editingRecipient && <Button type="button" variant="outline" disabled={loading || sending || savingRecipient || uncertain} onClick={() => {
+                setRecipient(preview.to);
+                setEmailSubject(preview.subject);
+                setEmailBody(preview.body);
+                setConfirmed(false);
+                setSupplierUpdateConfirmed(false);
+                setError("");
+                setEditingRecipient(true);
+              }}>Sửa email</Button>}
+            </div>
+            {editingRecipient && <div className="space-y-3 rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-3">
+              <label htmlFor="po-email-recipient" className="block font-semibold">Email người nhận</label>
+              <input id="po-email-recipient" type="email" autoComplete="email" maxLength={254} value={recipient} disabled={savingRecipient} onChange={e => { setRecipient(e.target.value); setSupplierUpdateConfirmed(false); }} className="w-full rounded-md border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 text-[var(--admin-ink)]" />
+              {recipient.trim() !== preview.to && <label className="flex items-start gap-2"><input type="checkbox" checked={supplierUpdateConfirmed} disabled={savingRecipient} onChange={e => setSupplierUpdateConfirmed(e.target.checked)} className="mt-1 accent-[var(--admin-primary)]" /> Tôi xác nhận cập nhật địa chỉ mới cho nhà cung cấp và đơn mua này.</label>}
+              <label htmlFor="po-email-subject" className="block font-semibold">Tiêu đề</label>
+              <input id="po-email-subject" value={emailSubject} maxLength={250} disabled={savingRecipient} onChange={e => setEmailSubject(e.target.value)} className="w-full rounded-md border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 text-[var(--admin-ink)]" />
+              <label htmlFor="po-email-body" className="block font-semibold">Nội dung email</label>
+              <textarea id="po-email-body" rows={16} value={emailBody} maxLength={20000} disabled={savingRecipient} onChange={e => setEmailBody(e.target.value)} className="w-full resize-y rounded-md border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 leading-relaxed text-[var(--admin-ink)]" />
+              <p className="text-xs leading-relaxed">Nội dung thư được chỉnh sửa riêng; số lượng và giá trị chứng từ đã duyệt không thay đổi. Kiểm tra kỹ thông tin trước khi gửi.</p>
+              <details className="text-xs"><summary className="cursor-pointer font-semibold">Đối chiếu nội dung gốc từ đơn mua</summary><p className="mt-2 whitespace-pre-wrap">{preview.defaultBody}</p></details>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button type="button" variant="outline" disabled={savingRecipient} onClick={() => { setEmailSubject(preview.defaultSubject); setEmailBody(preview.defaultBody); }}>Khôi phục mẫu</Button>
+                <Button type="button" variant="outline" disabled={savingRecipient} onClick={() => { setEditingRecipient(false); setError(""); }}>Hủy sửa</Button>
+                <Button type="button" isLoading={savingRecipient} disabled={!emailSubject.trim() || !emailBody.trim() || (recipient.trim() !== preview.to && !supplierUpdateConfirmed) || savingRecipient} onClick={() => void saveRecipient()}>Lưu email</Button>
+              </div>
+            </div>}
+          </div>
+          {!editingRecipient && <><EmailField label="Tiêu đề" value={preview.subject} />
+          <div>
+            <p className="mb-2 text-xs font-semibold text-[var(--admin-muted)]">Nội dung email</p>
+            <div className="max-h-[45vh] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-4 leading-relaxed">{preview.body}</div>
+          </div>
+          </>}
+          {preview.contentSource === "LEGACY_PREVIEW" && <p className="text-xs text-[var(--admin-muted)]">Email cũ chưa lưu bản nội dung gửi đầy đủ; nội dung đang hiển thị chỉ để tham khảo.</p>}
+          </section>
+          <section className="min-w-0 space-y-4 rounded-lg border border-[var(--admin-line)] p-4">
+          <h3 className="font-semibold">Kiểm tra và gửi email</h3>
+          <EmailField label="Người nhận đã lưu" value={preview.to || "Chưa có email nhà cung cấp"} />
+          <EmailField label="Trạng thái" value={statusLabel} />
+          <EmailField label="Dịch vụ gửi email" value={preview.smtpEnabled ? "Đã bật chức năng gửi" : "Chưa bật chức năng gửi"} />
+          {preview.blockedReason && <p className="rounded-lg border border-[var(--admin-line)] p-3">{preview.blockedReason}</p>}
+          {canSend && <p className="text-sm font-semibold">Đủ điều kiện gửi. Xác nhận nội dung để tiếp tục.</p>}
+          {canSend && <label className="flex items-start gap-2"><input type="checkbox" className="mt-1 accent-[var(--admin-primary)]" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> Tôi đã kiểm tra địa chỉ email, mặt hàng, số lượng và giá trị đơn mua. Xác nhận gửi email thật tới nhà cung cấp.</label>}
+          </section>
+        </div>}
+        {uncertain && <p role="alert" className="text-amber-600">Chưa xác nhận được kết quả gửi. Không gửi lại; hãy kiểm tra trạng thái.</p>}
+        {error && <p role="alert" className="text-rose-600">{error}</p>}
+        <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--admin-line)] pt-3">
+          <Button type="button" variant="outline" disabled={sending || savingRecipient} onClick={() => { setOpen(false); setEditingRecipient(false); }}>Đóng</Button>
+          <Button type="button" variant="outline" disabled={sending || loading || savingRecipient || editingRecipient} onClick={() => void load()}>Kiểm tra lại</Button>
+          <Button type="button" isLoading={sending} disabled={!canSend || !confirmed} onClick={() => void send()}>Gửi email</Button>
+        </div>
+        <p className="text-xs text-[var(--admin-muted)]">Gửi email không phải xác nhận giao hàng và không làm tăng tồn kho.</p>
+      </div>
+    </Modal>
+  </div>;
+}

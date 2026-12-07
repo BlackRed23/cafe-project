@@ -46,6 +46,16 @@ const getLogScanSessionId = (log: AgentLog): string => {
   const value = log.scanSessionId || asRecord(log.input).scanSessionId || asRecord(log.output).scanSessionId;
   return typeof value === "string" ? value : "";
 };
+const parentScanId = (id: string) => id.replace(/^(scan_[0-9]+_[a-z0-9]+)_[0-9]+(?:_retry1)?$/, "$1");
+const scanFacts = (log: AgentLog) => {
+  const out = asRecord(log.output);
+  return log.action === "SCAN_INVENTORY_SESSION" && typeof out.total === "number" &&
+    typeof out.verified === "number" && typeof out.failed === "number" &&
+    out.total === out.verified + out.failed ? { total: out.total, verified: out.verified,
+      failed: out.failed, scope: out.scope,
+      purchaseBlocked: typeof out.purchaseBlocked === "number" ? out.purchaseBlocked : null,
+      createdCount: typeof out.createdPurchaseRequestCount === "number" ? out.createdPurchaseRequestCount : null } : null;
+};
 
 // Keep audit activity separate from the purchasing advice shown in the inventory workspace.
 function WorkflowActivitySummary({ run }: { run: WorkflowRunEvidence }) {
@@ -57,11 +67,28 @@ function WorkflowActivitySummary({ run }: { run: WorkflowRunEvidence }) {
     .map(event => event.tool!))];
   const recommendation = run.recommendation;
   return <div className="space-y-3">
-    <p className="font-semibold">{run.ingredients.map(item => item.name || "Nguyên liệu").join(", ") || "Phiên phân tích"}</p>
+    <p className="font-semibold">{[...run.ingredients, ...(run.products ?? [])].map(item => item.name || item.id).join(", ") || "Phiên phân tích"}</p>
+    {run.inventoryObservationOnly && <div className="space-y-2">
+      <p>{run.inventoryVerified ? "Đã xác minh tồn kho" : "Chưa xác minh đầy đủ tồn kho"}</p>
+      {run.perception.map(p => <div key={p.ingredientId} className="rounded-md border border-[var(--admin-line)] p-3">
+        <p>Tồn thực tế: {p.physicalQuantity} {p.baseUnit} · Giữ chỗ: {p.reservedQuantity} {p.baseUnit}</p>
+        <p>Khả dụng: {p.availableQuantity} {p.baseUnit} · Ngưỡng: {p.thresholdQuantity} {p.baseUnit}</p>
+        {run.inventoryVerified && <p>{Number(p.availableQuantity) < Number(p.thresholdQuantity) ?
+          "Thiếu " + (Number(p.thresholdQuantity) - Number(p.availableQuantity)) + " " + p.baseUnit + " so với ngưỡng." : "Không thấp hơn ngưỡng tồn."}</p>}
+        {p.batchCount != null && <p>Số lô: {p.batchCount} · Lô còn hàng đủ điều kiện: {p.eligibleBatchCount ?? "Chưa ghi nhận"}</p>}
+      </div>)}
+      {(run.productEvidence ?? []).map(p => <div key={p.productId} className="rounded-md border border-[var(--admin-line)] p-3">
+        <p>Tồn thực tế: {p.physical} {p.unit} · Giữ chỗ: {p.reserved} {p.unit}</p>
+        <p>Khả dụng hợp lệ: {p.usable} {p.unit} · Ngưỡng: {p.minThreshold} {p.unit}</p>
+        <p>Số lô: {p.batchCount} · Hết hạn: {p.expired} {p.unit}</p>
+        {run.inventoryVerified && <p>{p.usable < p.minThreshold ? "Thiếu " + (p.minThreshold - p.usable) + " " + p.unit : "Không thấp hơn ngưỡng tồn."}</p>}
+      </div>)}
+      {run.findings.map((finding, index) => <p key={index}>{finding}</p>)}
+    </div>}
     <ol className="space-y-2 list-decimal pl-5">
       {collected && <li><b>Đọc dữ liệu tồn kho.</b> {run.perception.map(p =>
         `${run.ingredients.find(item => item.id === p.ingredientId)?.name || "Nguyên liệu"}: tồn khả dụng ${p.availableQuantity} ${p.baseUnit}, đang giữ chỗ ${p.reservedQuantity} ${p.baseUnit}.`).join(" ")}</li>}
-      {run.planVerified && <li><b>Lập và kiểm tra kế hoạch truy vấn.</b> {selected.length > 0 ? `Mô hình AI chọn: ${selected.join("; ")}.` : "Chưa có bằng chứng lựa chọn từ mô hình AI."}</li>}
+      {(run.planVerified || run.llmReadVerified) && <li><b>Lập và kiểm tra kế hoạch truy vấn.</b> {selected.length > 0 ? `Mô hình AI chọn: ${selected.join("; ")}.` : "Chưa có bằng chứng lựa chọn từ mô hình AI."}</li>}
       {reads.length > 0 && <li><b>Thực thi và xác minh {reads.length} lượt truy vấn.</b> {[...new Set(reads.map(event => event.tool).filter(Boolean))].join("; ")}.</li>}
       {failed.length > 0 && <li><b>Ghi nhận {failed.length} lượt truy vấn chưa thành công.</b> Xem thời gian và kết quả từng lần bên dưới.</li>}
       {run.evaluated && <li><b>Đánh giá dữ liệu nghiệp vụ.</b> {recommendation?.confirmed && run.perception.length === 1
@@ -73,14 +100,22 @@ function WorkflowActivitySummary({ run }: { run: WorkflowRunEvidence }) {
         : "Đã ghi nhận phương án cần xem xét."} {run.readOnly && "Phiên chỉ đọc, không tự tạo yêu cầu mua hàng."}</li>}
       {run.auditRecorded && run.checkpointDurable && <li><b>Lưu tiến trình và nhật ký kiểm toán.</b> Đã ghi nhận bằng chứng của phiên.</li>}
     </ol>
-    {!run.evaluated && <p>{run.reason || "Chưa có bằng chứng hoàn tất đánh giá nghiệp vụ."}</p>}
+    {run.completion ? <div className="space-y-1.5 rounded-lg border border-[var(--admin-line)] p-3">
+      <p className="font-semibold">{run.completion.state === "completed" ? "Kết thúc tại" : "Dừng tại"}: {run.completion.stage}</p>
+      {run.completion.tool && <p>Công cụ: {run.completion.tool}</p>}
+      <p><b>Lý do:</b> {run.completion.reason}</p>
+      {run.completion.reasonCode && <details className="text-xs text-[var(--admin-muted)]">
+        <summary className="cursor-pointer">Mã lý do đối chiếu</summary>
+        <p className="break-all">{run.completion.reasonCode}</p>
+      </details>}
+    </div> : !run.evaluated && <p>{run.reason || "Chưa có bằng chứng hoàn tất đánh giá nghiệp vụ."}</p>}
     {recommendation?.status === "HOLD" && recommendation.reasons.length > 0 &&
       <p><b>Lý do dừng:</b> {recommendation.reasons.join(" ")}</p>}
     {run.replayCached && <p>Phiên sử dụng lại bằng chứng đã lưu, không xác nhận lời gọi công cụ mới.</p>}
     <details className="space-y-2 rounded-md border border-[var(--admin-line)] p-3">
       <summary className="cursor-pointer font-semibold">Chi tiết lượt truy vấn và mã đối chiếu</summary>
-      {run.events.filter(event => event.verifiedRead || event.title === "Thực thi công cụ" && event.state === "held")
-        .map(event => <p key={event.order}>{event.tool || event.title} · {event.verifiedRead ? "Đã xác minh" : "Chưa thành công"}
+      {run.events.filter(event => event.verifiedRead || event.state === "held")
+        .map(event => <p key={event.order}>{event.tool || event.title} · {event.verifiedRead ? "Đã xác minh" : "Chưa hoàn tất"}
           {event.attempt !== null ? ` · Lần ${event.attempt}` : ""}{event.durationMs !== null ? ` · ${event.durationMs} ms` : ""}{event.reason ? ` · ${event.reason}` : ""}</p>)}
       <p className="break-all">Mã phiên quét: {run.scanSessionId}</p>
       <p className="break-all">Mã phân tích: {run.graphId}</p>
@@ -101,6 +136,8 @@ const getAgentActionLabel = (log: AgentLog) => {
 
   if (action === "AGENT_SERVICE_UNAVAILABLE") return "Tiếp nhận kết quả từ AI Agent";
   if (action === "SCAN_INVENTORY_SESSION") return "Kiểm tra tồn kho";
+  if (action === "AGENT_PENDING_PR_HELD" || action === "AGENT_PENDING_PR_CREATED")
+    return isIngredient ? "Lập yêu cầu nhập nguyên liệu" : "Lập yêu cầu nhập hàng";
   if (action.startsWith("AGENT_LANGGRAPH_")) return "Phân tích nghiệp vụ bằng AI Agent";
 
   if (
@@ -192,6 +229,12 @@ const getAgentActionLabel = (log: AgentLog) => {
 };
 
 const getAgentStatusLabel = (log: AgentLog) => {
+  const facts = scanFacts(log);
+  if (facts) return facts.failed > 0 ? "Chưa kiểm tra đầy đủ" :
+    (facts.purchaseBlocked ?? 0) > 0 ? "Chưa hoàn tất lập yêu cầu" : "Đã kiểm tra tồn kho";
+  if (log.action === "AGENT_PENDING_PR_HELD") return "Chưa tạo yêu cầu nhập";
+  if (log.action === "AGENT_PENDING_PR_CREATED" && log.status === "SUCCESS") return "Đã tạo yêu cầu nhập";
+  if (log.reason === "INVENTORY_OBSERVATION_VERIFIED" && log.status === "SUCCESS") return "Đã xác minh tồn kho";
   if (log.reason === "AGENT_SERVICE_TIMEOUT") return "Chưa nhận được kết quả";
   if (log.reason === "AGENT_SERVICE_UNAVAILABLE") return "Chưa kết nối được";
   if (log.action.startsWith("AGENT_LANGGRAPH_") && log.status === "SKIPPED") return "Tạm dừng, cần xem xét";
@@ -270,6 +313,15 @@ const getReasonText = (code: string | undefined | null) => {
 const getAgentLogDisplayDescription = (log: AgentLog): string => {
   const input = asRecord(log.input);
   const output = asRecord(log.output);
+  const facts = scanFacts(log);
+  if (facts) return `Đã kiểm tra ${facts.verified}/${facts.total} mặt hàng.` +
+    (facts.createdCount !== null ? ` Đã tạo ${facts.createdCount} yêu cầu nhập.` : "") +
+    ((facts.purchaseBlocked ?? 0) > 0 ? ` ${facts.purchaseBlocked} mặt hàng chưa hoàn tất lập yêu cầu.` : "") +
+    (facts.failed > 0 ? ` Chưa kiểm tra được: ${facts.failed}.` : "");
+  if (log.action === "AGENT_PENDING_PR_HELD")
+    return log.reason === "AUTO_PENDING_PR_DISABLED" ? "Chưa bật quyền tạo yêu cầu nhập chờ duyệt cho AI Agent." : log.message;
+  if (log.action === "AGENT_PENDING_PR_CREATED" && log.status === "SUCCESS") return "Đã tạo yêu cầu nhập hàng chờ quản lý phê duyệt.";
+  if (log.reason === "INVENTORY_OBSERVATION_VERIFIED" && log.status === "SUCCESS") return log.message;
 
   if (log.action === "AGENT_SERVICE_UNAVAILABLE" || log.action.startsWith("AGENT_LANGGRAPH_")) {
     return knownAgentReasonText(log.reason) || knownAgentReasonText(typeof output.reason === "string" ? output.reason : null) ||
@@ -384,7 +436,7 @@ const isInventoryScanLog = (log: AgentLog) => {
   ];
   if (inventoryTriggers.includes(triggerType)) return true;
 
-  if (action.startsWith("SCAN_INVENTORY") || action.startsWith("SCAN_INGREDIENT")) return true;
+  if (action.startsWith("SCAN_INVENTORY") || action.startsWith("SCAN_INGREDIENT") || action.startsWith("AGENT_PENDING_PR_")) return true;
 
   if (["CREATED_PURCHASE_REQUEST", "ACTIVE_PR_EXISTS", "SKIPPED_DUPLICATE", "NO_SUPPLIER", "NO_SUPPLIERS_MAPPED", "SUPPLIERS_INACTIVE", "STOCK_OK", "ABOVE_THRESHOLD", "EXPIRED", "CRITICAL_EXPIRY", "NEAR_EXPIRY"].includes(result) || ["CREATED_PURCHASE_REQUEST", "ACTIVE_PR_EXISTS", "SKIPPED_DUPLICATE", "NO_SUPPLIER", "NO_SUPPLIERS_MAPPED", "SUPPLIERS_INACTIVE", "STOCK_OK", "ABOVE_THRESHOLD", "EXPIRED", "CRITICAL_EXPIRY", "NEAR_EXPIRY"].includes(reason)) return true;
 
@@ -415,20 +467,21 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
   const [showSessionLogs, setShowSessionLogs] = useState(false);
   const [page, setPage] = useState(1);
   const [selectedLog, setSelectedLog] = useState<AgentLog | null>(null);
-  const [selectedEvidence, setSelectedEvidence] = useState<{ logId: string; run: WorkflowRunEvidence | null; error: boolean } | null>(null);
+  const [selectedEvidence, setSelectedEvidence] = useState<{ logId: string; run: WorkflowRunEvidence | null; runs: WorkflowRunEvidence[]; error: boolean } | null>(null);
   const evidenceLog = selectedLog && (selectedLog.action.startsWith("AGENT_LANGGRAPH_") ||
     selectedLog.action === "SCAN_INVENTORY_SESSION") ? selectedLog : null;
   useEffect(() => {
     if (!evidenceLog) return;
     let active = true;
     const sessionId = getLogScanSessionId(evidenceLog);
-    agentWorkspaceApi.workflowRuns().then(data => {
+    agentWorkspaceApi.workflowRuns(undefined, evidenceLog.action === "SCAN_INVENTORY_SESSION" && sessionId ?
+      { scanSessionId: sessionId } : { auditIds: [evidenceLog.id] }).then(data => {
       if (!active) return;
       const run = data.runs.find(item => item.auditId === evidenceLog.id ||
         (evidenceLog.action === "SCAN_INVENTORY_SESSION" && !!sessionId && item.scanSessionId === sessionId)) ?? null;
-      setSelectedEvidence({ logId: evidenceLog.id, run, error: false });
+      setSelectedEvidence({ logId: evidenceLog.id, run, runs: data.runs, error: false });
     }).catch(() => {
-      if (active) setSelectedEvidence({ logId: evidenceLog.id, run: null, error: true });
+      if (active) setSelectedEvidence({ logId: evidenceLog.id, run: null, runs: [], error: true });
     });
     return () => { active = false; };
   }, [evidenceLog]);
@@ -488,7 +541,7 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
     const todayScanLogs = todayLogs.filter(isInventoryScanLog);
 
     const createdCount = todayScanLogs.filter(log =>
-      log.result === "CREATED_PURCHASE_REQUEST" || log.action === "SCAN_INVENTORY_CREATE_PURCHASE_REQUEST" || (log.status === "SUCCESS" && log.result === "CREATED_PURCHASE_REQUEST")
+      log.result === "CREATED_PURCHASE_REQUEST" || log.action === "SCAN_INVENTORY_CREATE_PURCHASE_REQUEST" || (log.status === "SUCCESS" && log.action === "AGENT_PENDING_PR_CREATED")
     ).length;
 
     const duplicateCount = todayScanLogs.filter(log =>
@@ -507,7 +560,7 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
     const scanSessions = new Set<string>();
     todayScanLogs.forEach(log => {
       if (log.scanSessionId) {
-        scanSessions.add(log.scanSessionId);
+        scanSessions.add(parentScanId(log.scanSessionId));
       } else {
         const sourceId = log.sourceId || asRecord(log.input)?.sourceId || asRecord(log.input)?.scanId || asRecord(log.input)?.requestId;
         if (sourceId) {
@@ -552,6 +605,8 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
           status: statusFilter !== "SIMULATION" ? statusFilter || undefined : undefined,
           triggerType: statusFilter === "SIMULATION" ? "SIMULATE_SALE" : triggerTypeFilter || undefined,
           productId: productIdParam || undefined,
+          groupByScan: !showSessionLogs && !productIdParam,
+          scanSessionId: scanSessionIdParam || undefined,
         });
         setLogs(data.logs);
         setPagination(data.pagination);
@@ -563,7 +618,7 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
     };
 
     fetchLogs();
-  }, [page, statusFilter, triggerTypeFilter, productIdParam]);
+  }, [page, statusFilter, triggerTypeFilter, productIdParam, showSessionLogs, scanSessionIdParam]);
 
   const filteredLogs = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -603,9 +658,7 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
 
     let paramFilteredLogs = matchedLogs;
 
-    if (!showSessionLogs && !productIdParam) {
-      paramFilteredLogs = paramFilteredLogs.filter(log => log.action !== "SCAN_INVENTORY_SESSION");
-    }
+    // Parent summaries are the default view; detailed mode preserves all audits.
 
     if (scanSessionIdParam || productIdParam || sourceIdParam) {
       const getLogProductId = (log: AgentLog) =>
@@ -623,12 +676,11 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
           if (isSessionSummary(log)) return false;
           return getLogProductId(log) === productIdParam || (productNameParam && getLogProductName(log) === productNameParam);
         });
-      } else if (!showSessionLogs) {
-        scopedLogs = scopedLogs.filter(log => !isSessionSummary(log));
       }
 
       if (scanSessionIdParam) {
-        const bySession = scopedLogs.filter((log) => getLogScanSessionId(log) === scanSessionIdParam);
+        const bySession = scopedLogs.filter((log) => getLogScanSessionId(log) === scanSessionIdParam ||
+          parentScanId(getLogScanSessionId(log)) === scanSessionIdParam);
         if (bySession.length > 0 || !productIdParam) {
           scopedLogs = bySession;
         }
@@ -659,6 +711,29 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
     });
   }, [logs, search, statusFilter, itemTypeFilter, showSessionLogs, scanSessionIdParam, productIdParam, sourceIdParam, productNameParam, dateFilter]);
 
+  // Collapse only adjacent, visually identical generic records; keep every audit entry accessible.
+  const groupedLogs = useMemo(() => {
+    const groups: AgentLog[][] = [];
+    for (const log of filteredLogs) {
+      const previous = groups[groups.length - 1];
+      const first = previous?.[0];
+      const sameEvent = first &&
+        getAgentActionLabel(log) === "Xử lý tồn kho" &&
+        getAgentActionLabel(first) === getAgentActionLabel(log) &&
+        getAgentStatusLabel(first) === getAgentStatusLabel(log) &&
+        getAgentLogDisplayDescription(first) === getAgentLogDisplayDescription(log) &&
+        first.action === log.action &&
+        first.reason === log.reason &&
+        first.result === log.result &&
+        first.sourceId === log.sourceId &&
+        first.productId === log.productId &&
+        first.ingredientId === log.ingredientId &&
+        first.purchaseRequestId === log.purchaseRequestId;
+      if (sameEvent) previous.push(log);
+      else groups.push([log]);
+    }
+    return groups;
+  }, [filteredLogs]);
   const filterNote = useMemo(() => {
     if (!productIdParam || filteredLogs.length === 0) return null;
     const getLogSourceId = (log: AgentLog) => log.sourceId || asRecord(log.input).sourceId || asRecord(log.output).sourceId || "";
@@ -893,14 +968,14 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
             ))}
             <div className="w-px h-6 bg-slate-200 mx-1"></div>
             <button
-              onClick={() => setShowSessionLogs(!showSessionLogs)}
+              onClick={() => { setShowSessionLogs(!showSessionLogs); setPage(1); }}
               className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 ${
                 showSessionLogs
                   ? "bg-indigo-50 text-indigo-700 border-indigo-200"
                   : "bg-white text-slate-500 border-slate-200 hover:bg-slate-50"
               }`}
             >
-              Phiên quét
+              {showSessionLogs ? "Đang xem từng nhật ký" : "Xem từng nhật ký"}
             </button>
           </div>
         </div>
@@ -915,25 +990,39 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
           )
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1100px] text-sm">
+            <table className="w-full min-w-[920px] text-sm">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-100 text-left text-xs uppercase text-slate-500">
                   <th className="px-4 py-3 font-bold">Thời gian</th>
                   <th className="px-4 py-3 font-bold">Hành động</th>
                   <th className="px-4 py-3 font-bold">Trạng thái</th>
                   <th className="px-4 py-3 font-bold">Nội dung xử lý</th>
-                  <th className="px-4 py-3 font-bold">Nguyên liệu</th>
-                  <th className="px-4 py-3 font-bold">Yêu cầu nhập hàng</th>
+                  <th className="px-4 py-3 font-bold" title="Tên nguyên liệu hoặc sản phẩm; liên kết yêu cầu nhập hàng khi nhật ký có PR">Đối tượng xử lý</th>
                   <th className="px-4 py-3 font-bold text-right">Chi tiết</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredLogs.map((log) => {
+                {groupedLogs.map((group) => {
+                  const log = group[0];
                   const meta = STATUS_META[log.status] || STATUS_META.SUCCESS;
                   return (
                     <tr key={log.id} className="transition-colors duration-150 hover:bg-[var(--admin-soft)] motion-reduce:transition-none">
-                      <td className="px-4 py-3 text-slate-500 whitespace-nowrap">
-                        {log.createdAt ? formatDate(log.createdAt) : "-"}
+                      <td className="px-4 py-3 whitespace-nowrap text-[var(--admin-muted)]">
+                        {group.length === 1 ? (log.createdAt ? formatDate(log.createdAt) : "—") : (
+                          <details>
+                            <summary className="cursor-pointer font-semibold text-[var(--admin-ink)] hover:text-[var(--admin-accent)]">
+                              {log.createdAt ? formatDate(log.createdAt) : "—"} · {group.length} lượt
+                            </summary>
+                            <div className="mt-2 space-y-1 border-l-2 border-[var(--admin-line)] pl-2">
+                              {group.map(entry => (
+                                <button type="button" key={entry.id} onClick={() => setSelectedLog(entry)}
+                                  className="block rounded px-2 py-1 text-left text-xs text-[var(--admin-muted)] hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)]">
+                                  {entry.createdAt ? formatDate(entry.createdAt) : "Chưa ghi nhận"} · Xem chi tiết
+                                </button>
+                              ))}
+                            </div>
+                          </details>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <span className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold">
@@ -949,31 +1038,25 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
                       <td className="px-4 py-3 text-slate-700 max-w-sm">
                         <span className="line-clamp-2">{getAgentLogDisplayDescription(log)}</span>
                       </td>
-                      <td className="px-4 py-3 text-slate-700">
-                        <div className="flex flex-col gap-0.5">
-                          <span className="font-medium">
-                            {log.ingredientName || log.productName || log.ingredientId || log.productId || "-"}
-                          </span>
-                          {(log.itemType === "INGREDIENT" ||
-                            Boolean(log.ingredientId) ||
-                            String(log.action || "").includes("INGREDIENT")) && (
-                            <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 w-fit">
-                              Nguyên liệu pha chế
+                      <td className="px-4 py-3 text-[var(--admin-ink)]">
+                        <div className="flex flex-col items-start gap-1">
+                          {(log.ingredientName || log.productName || log.ingredientId || log.productId) && (
+                            <span className="max-w-[220px] break-words text-xs font-medium">
+                              {log.ingredientName || log.productName || log.ingredientId || log.productId}
                             </span>
                           )}
+                          {log.purchaseRequestId && (
+                            <Link to={"/admin/purchase-requests/" + log.purchaseRequestId}
+                              className="rounded border border-[var(--admin-line)] px-2 py-1 text-xs font-semibold text-[var(--admin-ink)] hover:bg-[var(--admin-soft)] hover:text-[var(--admin-accent)]">
+                              Xem yêu cầu nhập hàng
+                            </Link>
+                          )}
+                          {scanFacts(log) && <span>{scanFacts(log)?.scope === "INGREDIENT" ? "Kho nguyên liệu" : scanFacts(log)?.scope === "PRODUCT" ? "Kho sản phẩm đóng gói" : "Toàn bộ kho"}</span>}
+                          {!scanFacts(log) && !log.ingredientName && !log.productName && !log.ingredientId &&
+                            !log.productId && !log.purchaseRequestId && (
+                              <span className="text-[var(--admin-muted)]">—</span>
+                            )}
                         </div>
-                      </td>
-                      <td className="px-4 py-3">
-                        {log.purchaseRequestId ? (
-                          <Link
-                            to={`/admin/purchase-requests/${log.purchaseRequestId}`}
-                            className="text-amber-800 font-bold hover:underline"
-                          >
-                            #{log.purchaseRequestId.slice(-8).toUpperCase()}
-                          </Link>
-                        ) : (
-                          <span className="text-slate-400">-</span>
-                        )}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <button
@@ -1037,8 +1120,14 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
             {evidenceLog && <section className="space-y-3 rounded-xl border border-[var(--admin-line)] p-4">
               <h4 className="font-semibold">AI Agent đã thực hiện</h4>
               {selectedEvidence?.logId !== evidenceLog.id ? <p>Đang tải bằng chứng đã lưu…</p> :
-                selectedEvidence.run ? <WorkflowActivitySummary run={selectedEvidence.run} /> :
-                <p>{selectedEvidence.error ? "Không tải được bằng chứng hoặc không có quyền truy cập." : "Chưa tìm thấy bản ghi phân tích tương ứng trong 30 phiên gần nhất thuộc tài khoản này."} Không suy diễn dữ liệu từ nhật ký khác.</p>}
+                selectedEvidence.runs.length > 0 ? <div className="space-y-3">
+                  {selectedEvidence.runs.map(run => evidenceLog.action === "SCAN_INVENTORY_SESSION" ?
+                    <details key={run.auditId} className="rounded-lg border border-[var(--admin-line)] p-3">
+                      <summary className="cursor-pointer font-semibold">{[...run.ingredients, ...(run.products ?? [])].map(item => item.name || item.id).join(", ") || "Phiên phân tích"} · {run.inventoryVerified ? "Đã xác minh" : run.status === "SUCCEEDED" ? "Đã xử lý" : "Chưa xác minh"}</summary>
+                      <div className="mt-3"><WorkflowActivitySummary run={run} /></div>
+                    </details> : <WorkflowActivitySummary key={run.auditId} run={run} />)}
+                </div> :
+                <p>{selectedEvidence.error ? "Không tải được bằng chứng hoặc không có quyền truy cập." : "Chưa tìm thấy bằng chứng đã lưu cho đúng nhật ký này."} Không suy diễn dữ liệu từ nhật ký khác.</p>}
             </section>}
 
             {selectedLog.reason === "AGENT_SERVICE_TIMEOUT" && (

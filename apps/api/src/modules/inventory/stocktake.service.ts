@@ -3,7 +3,7 @@ import { prisma, Prisma, StockCountStatus, UserRole } from '@cafe-project/databa
 import { HttpError } from '../../common/http-error';
 import { isIngredientBatchUsable } from '../../common/ingredient-batch-availability';
 import { scanCommittedBusinessEvent } from '../agent/agent.client';
-import type { StocktakeCreateInput, StocktakeEntryInput, StocktakeSubmitInput, StocktakeDecisionInput } from './stocktake.validator';
+import type { StocktakeEntryInput, StocktakeSubmitInput, StocktakeDecisionInput, StocktakeListInput } from './stocktake.validator';
 
 export class StocktakeScopeDenied extends HttpError {
     constructor(message: string) {
@@ -16,7 +16,7 @@ type DB = Prisma.TransactionClient;
 const zero = new Prisma.Decimal(0);
 const movements = new Set(['IMPORT', 'CONSUME', 'WASTE', 'RETURN', 'RETURN_OUT', 'ADJUSTMENT', 'DAMAGE', 'SIMULATE_SALE']);
 const excludes = new Set(['RESERVE', 'RELEASE', 'CANCEL']);
-const active = [StockCountStatus.DRAFT, StockCountStatus.PENDING_APPROVAL, StockCountStatus.NEEDS_INVESTIGATION];
+const active: StockCountStatus[] = [StockCountStatus.DRAFT, StockCountStatus.PENDING_APPROVAL, StockCountStatus.NEEDS_INVESTIGATION];
 const sorted = (ids: string[]) => [...new Set(ids)].sort();
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const asScope = (raw: Prisma.JsonValue | null): string[] => {
@@ -139,51 +139,49 @@ const controlled = <T>(tx: DB, id: string, cb: (session: Awaited<ReturnType<type
     });
 
 export const stocktakeService = {
-    async create(input: StocktakeCreateInput, actor: Actor) {
-        const ids = sorted(input.ingredientIds);
+    async list(input: StocktakeListInput, actor: Actor) {
+        const history = [StockCountStatus.COMPLETED, StockCountStatus.REJECTED];
+        const base: Prisma.StockCountWhereInput = {
+            kind: 'STOCKTAKE', status: { in: [...active, ...history] },
+            ...(actor.role === UserRole.ADMIN ? {} : {
+                OR: [{ createdById: actor.id }, { assignedCounterId: actor.id }]
+            })
+        };
         return prisma.$transaction(async tx => {
-            await lockIngredients(tx, ids);
-            const code = 'STK-' + input.requestId;
-            const previous = await tx.stockCount.findUnique({ where: { code } });
-            if (previous) {
-                if (previous.kind !== 'STOCKTAKE' || previous.createdById !== actor.id ||
-                    JSON.stringify(asScope(previous.scope)) !== JSON.stringify(ids) ||
-                    previous.assignedCounterId !== input.assignedCounterId ||
-                    (previous.note ?? '') !== (input.note ?? '')) {
-                    throw new HttpError(409, 'Mã phiên kiểm kê đã được dùng với phạm vi khác.');
-                }
-                return { ...await details(tx, previous.id, actor), replayed: true };
+            const clauses: Prisma.StockCountWhereInput[] = [base];
+            if (input.view !== 'ALL') clauses.push({ status: { in: input.view === 'ACTIVE' ? active : history } });
+            if (input.q) {
+                const matches = await tx.user.findMany({
+                    where: { name: { contains: input.q, mode: 'insensitive' } }, select: { id: true }
+                });
+                clauses.push({ OR: [
+                    { code: { contains: input.q, mode: 'insensitive' } },
+                    { id: { equals: input.q } },
+                    { assignedCounterId: { in: matches.map(u => u.id) } }
+                ] });
             }
-            const counter = await tx.user.findFirst({ where: { id: input.assignedCounterId, isActive: true,
-                role: { in: [UserRole.ADMIN, UserRole.STAFF] } }, select: { id: true } });
-            if (!counter) throw new HttpError(400, 'Nhân viên được phân công không hợp lệ.');
-            const ingredients = await tx.ingredient.findMany({
-                where: { id: { in: ids }, isActive: true, deletedAt: null },
-                include: { batches: true }, orderBy: { id: 'asc' }
-            });
-            if (ingredients.length !== ids.length || ingredients.some(i => i.batches.length === 0)) {
-                throw new HttpError(409, 'Phạm vi có nguyên liệu không hoạt động hoặc chưa có lô cần kiểm kê.');
+            const where: Prisma.StockCountWhereInput = { AND: clauses };
+            const pageSize = 10;
+            const [groups, total] = await Promise.all([
+                tx.stockCount.groupBy({ by: ['status'], where: base, _count: { _all: true } }),
+                tx.stockCount.count({ where })
+            ]);
+            const page = Math.min(input.page, Math.max(1, Math.ceil(total / pageSize)));
+            const rows = await tx.stockCount.findMany({ where, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+                skip: (page - 1) * pageSize, take: pageSize });
+            const ids = [...new Set(rows.flatMap(row => row.assignedCounterId ? [row.assignedCounterId] : []))];
+            const users = await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } });
+            const names = new Map(users.map(u => [u.id, u.name]));
+            const summary = { DRAFT: 0, PENDING_APPROVAL: 0, NEEDS_INVESTIGATION: 0, COMPLETED: 0, REJECTED: 0 };
+            for (const group of groups) {
+                if (group.status in summary) summary[group.status as keyof typeof summary] = group._count._all;
             }
-            const existing = await tx.stockCount.findMany({ where: { kind: 'STOCKTAKE',
-                status: { in: active }, stocktakeEntries: { some: { ingredientId: { in: ids } } } },
-                select: { id: true }, take: 1 });
-            if (existing.length) throw new HttpError(409, 'Nguyên liệu đã thuộc phiên kiểm kê chưa kết thúc.');
-            for (const ingredient of ingredients) {
-                const aggregate = ingredient.batches.reduce((sum, b) => sum.add(b.quantityRemaining), zero);
-                if (!aggregate.equals(ingredient.quantity)) {
-                    throw new HttpError(409, 'Tồn tổng và tồn lô hiện không khớp; cần đối soát trước khi mở phiên.');
-                }
-            }
-            const created = await tx.stockCount.create({ data: { code, kind: 'STOCKTAKE',
-                scope: ids, status: StockCountStatus.DRAFT, createdById: actor.id,
-                assignedCounterId: input.assignedCounterId, note: input.note ?? null,
-                stocktakeEntries: { create: ingredients.flatMap(i => i.batches.map(b => ({
-                    ingredientId: i.id, batchId: b.id, openingQty: b.quantityRemaining,
-                    openingCursor: i.movementCursor, openingQualityStatus: b.qualityStatus,
-                    openingExpirationDate: b.expirationDate
-                }))) } } });
-            return { ...await details(tx, created.id, actor), replayed: false };
-        }, { timeout: 20000 });
+            return { summary, total, page, pageSize, items: rows.map(row => ({
+                id: row.id, code: row.code, status: row.status, scopeCount: asScope(row.scope).length,
+                assignedCounterName: row.assignedCounterId ? names.get(row.assignedCounterId) ?? null : null,
+                updatedAt: row.updatedAt, createdAt: row.createdAt
+            })) };
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15000 });
     },
 
     async get(id: string, actor: Actor) {
@@ -356,8 +354,7 @@ export const stocktakeService = {
             return controlled(tx, id, async current => {
                 const replay = await action(tx, input.requestId, id, 'REJECT', actor, input);
                 if (replay) return { ...await details(tx, id, actor), replayed: true };
-                if (current.status !== StockCountStatus.PENDING_APPROVAL &&
-                    current.status !== StockCountStatus.NEEDS_INVESTIGATION) {
+                if (!active.includes(current.status)) {
                     throw new HttpError(409, 'Phiếu đã có quyết định cuối cùng.');
                 }
                 await tx.stockCount.update({ where: { id }, data: { status: StockCountStatus.REJECTED,

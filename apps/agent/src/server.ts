@@ -140,6 +140,21 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
                 cooldownRemainingSeconds: value.cooldownRemainingSeconds } });
         }
     //tiếp nhân và scan để agent hoạt động
+        if (method === 'POST' && url.pathname === '/internal/agent/supplier-terms-selection') {
+            const { agentRepository } = await import('./repositories/agent.repository');
+            if (await agentRepository.getSettingValue('ai.enabled') === 'false')
+                return sendJson(res, 200, { data: { state: 'DISABLED' } });
+            const { selectSupplierTermsCandidate, supplierTermsCandidatesSchema } = await import('./integrations/llm/llm-planner');
+            const evidence = supplierTermsCandidatesSchema.safeParse(await readJsonBody(req));
+            if (!evidence.success) return sendJson(res, 400, { message: 'Invalid supplier evidence.' });
+            try {
+                const selected = await selectSupplierTermsCandidate(evidence.data);
+                return sendJson(res, 200, { data: { state: 'SELECTED', ...selected } });
+            } catch {
+                console.info('[AgentSupplierTerms]', JSON.stringify({ status: 'HELD', reason: 'SELECTION_UNAVAILABLE' }));
+                return sendJson(res, 200, { data: { state: 'UNAVAILABLE' } });
+            }
+        }
         if (method === 'POST' && url.pathname === '/internal/agent/scan-inventory') {
             const body = await readJsonBody<{ input?: ScanInventoryInput }>(req);
             const data = await agentService.scanInventory(body.input || {}, userId!);

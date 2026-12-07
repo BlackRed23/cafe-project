@@ -31,6 +31,9 @@ const normalizeDays = (input: SimulateSaleInput): SimulationDay[] => {
 };
 
 export const simulateSaleService = {
+    async sellableProducts() {
+        return { products: await simulateSaleRepository.findSellableProducts() };
+    },
     async preview(input: RandomPreviewInput) {
         const { days, allocations } = await simulateSaleRepository.previewAllocation(input.dates,
             'items' in input ? { items: input.items } :

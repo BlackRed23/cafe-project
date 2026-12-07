@@ -4,6 +4,11 @@ import type { AuthenticatedRequest } from '../auth/auth.middleware';
 import { simulateSaleService } from './simulate-sale.service';
 import type { SimulateSaleInput, RandomPreviewInput } from './simulate-sale.validator';
 
+export const getSellableSimulateSaleProducts = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    if (!req.user) return sendError(res, 401, 'Authentication is required.');
+    sendSuccess(res, 200, 'Đã tải sản phẩm đủ điều kiện bán.', await simulateSaleService.sellableProducts());
+};
+
 export const previewSimulateSale = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     if (!req.user) return sendError(res, 401, 'Authentication is required.');
     const result = await simulateSaleService.preview(req.body as RandomPreviewInput);

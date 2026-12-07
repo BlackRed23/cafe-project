@@ -1,7 +1,7 @@
 import { InventoryTransactionType, Prisma } from '@cafe-project/database';
 import { prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
-import { allocateSimulation, type AllocationRequest, type SaleCandidate, type SimulationDay } from './simulation-allocation';
+import { allocateSimulation, isInitiallySellable, type AllocationRequest, type SaleCandidate, type SimulationDay } from './simulation-allocation';
 export type { SimulationDay } from './simulation-allocation';
 
 const inventoryInclude = { product: true } satisfies Prisma.InventoryInclude;
@@ -51,7 +51,7 @@ export const simulateSaleRepository = {
         }, { timeout: 60000 });
     },
 
-    async previewAllocation(dates: string[], request: AllocationRequest) {
+    async readSaleSnapshot() {
         // Build a read-only snapshot. Shared ingredients are budgeted across every
         // product and day, not independently by each product's displayed capacity.
         const now = new Date();
@@ -61,6 +61,8 @@ export const simulateSaleRepository = {
             where: { isActive: true, deletedAt: null, pendingDeleteUntil: null, requiresRecipe: { not: null } },
             select: {
                 id: true,
+                name: true,
+                servingUnit: true,
                 requiresRecipe: true,
                 inventory: { select: { quantity: true, reservedStock: true, batches: {
                     where: { quantity: { gt: 0 }, expirationDate: { gte: today } },
@@ -102,6 +104,31 @@ export const simulateSaleRepository = {
                 });
                 candidate.needs = needs;
             }
+        }
+        const eligible = new Set(candidates.filter(candidate => isInitiallySellable(candidate, remaining)).map(candidate => candidate.productId));
+        return {
+            candidates: candidates.filter(candidate => eligible.has(candidate.productId)),
+            remaining,
+            products: products.filter(product => eligible.has(product.id)).map(product => ({
+                id: product.id, name: product.name, unit: product.servingUnit,
+                requiresRecipe: product.requiresRecipe === true
+            }))
+        };
+    },
+
+    async findSellableProducts() {
+        return (await this.readSaleSnapshot()).products;
+    },
+
+    async previewAllocation(dates: string[], request: AllocationRequest) {
+        const { candidates, remaining } = await this.readSaleSnapshot();
+        if ('items' in request) {
+            const eligible = new Set(candidates.map(candidate => candidate.productId));
+            if (request.items.some(item => !eligible.has(item.productId))) {
+                throw new HttpError(409, 'Có sản phẩm không còn đủ điều kiện bán. Vui lòng tải lại danh sách sản phẩm.');
+            }
+        } else if (request.productCount > candidates.length) {
+            throw new HttpError(409, `Hiện chỉ có ${candidates.length} sản phẩm đủ điều kiện bán. Vui lòng tải lại danh sách và chọn số lượng phù hợp.`);
         }
         return allocateSimulation(dates, candidates, remaining, request);
     },

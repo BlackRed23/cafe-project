@@ -14,12 +14,11 @@ const serializeAgentLogField = (value: unknown): string | null => {
     }
 };
 
-import { ACTIVE_PURCHASE_REQUEST_MESSAGE, purchaseRepository, type PurchaseRequestRecord } from './purchase.repository';
+import { ACTIVE_PURCHASE_REQUEST_MESSAGE, purchaseDemandHash, purchaseRepository, type PurchaseRequestRecord } from './purchase.repository';
 import { AI_LN_DUPLICATE_NEED, AI_LN_STALE_SOURCE,
     automaticNeedIdentity } from './purchase-need.guard';
 import type { CreatePurchaseRequestInput, MarkPurchaseRequestPaidInput, PurchaseRequestFiltersInput, ReceivePurchaseRequestInput, RejectPurchaseRequestInput } from './purchase.validator';
 import { scanCommittedBusinessEvent } from '../agent/agent.client';
-import { getOptionalSettingValue } from '../system-setting/system-setting.service';
 import { prisma } from '@cafe-project/database';
 import { createHash, randomUUID } from 'node:crypto';
 import { ingredientService } from '../ingredient/ingredient.service';
@@ -113,29 +112,22 @@ export async function reconcilePurchaseDemand(ingredientId: string) {
         evidenceComplete: issues.length === 0, requiresHumanReview: true };
 }
 
-type PurchaseEmailItem = Omit<PurchaseRequestRecord['items'][number], 'ingredient'> & {
-    ingredient?: PurchaseRequestRecord['items'][number]['ingredient'];
-};
-type PurchaseEmailRequest = Pick<PurchaseRequestRecord, 'emailContent' | 'notes' | 'aiGenerated' | 'requestNumber' | 'status' | 'emailSentAt' | 'lastEmailError'> & {
-    supplier: (Omit<NonNullable<PurchaseRequestRecord['supplier']>, 'ingredients'> & {
-        ingredients?: NonNullable<PurchaseRequestRecord['supplier']>['ingredients'];
-    }) | null;
-    items: PurchaseEmailItem[];
-};
+type PurchaseItem = PurchaseRequestRecord['items'][number];
+type PurchaseConversionRequest = Pick<PurchaseRequestRecord, 'supplier'>;
 
-const getItemDisplayName = (item: PurchaseEmailItem): string => {
+const getItemDisplayName = (item: PurchaseItem): string => {
     return item.product?.name ?? item.ingredient?.name ?? 'Mặt hàng';
 };
 
-const getItemDisplaySku = (item: PurchaseEmailItem): string => {
+const getItemDisplaySku = (item: PurchaseItem): string => {
     return item.product?.sku ?? item.ingredient?.sku ?? '';
 };
 
-const getItemDisplayUnit = (item: PurchaseEmailItem): string => {
+const getItemDisplayUnit = (item: PurchaseItem): string => {
     return item.inventory?.unit ?? item.ingredient?.baseUnit ?? 'đơn vị';
 };
 
-const purchaseConversionForItem = (request: PurchaseEmailRequest, item: PurchaseEmailItem) => {
+const purchaseConversionForItem = (request: PurchaseConversionRequest, item: PurchaseItem) => {
     if (item.ingredientId && item.ingredient) {
         const supIng = request.supplier?.ingredients?.find((mapping) => mapping.ingredientId === item.ingredientId);
         const conversionQuantity = supIng ? Number(supIng.conversionQuantity) : null;
@@ -197,73 +189,13 @@ const purchaseConversionForItem = (request: PurchaseEmailRequest, item: Purchase
     };
 };
 
-const emailStatusForRequest = (request: Pick<PurchaseEmailRequest, 'status' | 'emailSentAt' | 'lastEmailError'>): string => {
+const emailStatusForRequest = (request: Pick<PurchaseRequestRecord, 'status' | 'emailSentAt' | 'lastEmailError'>): string => {
     if (request.status === PurchaseRequestStatus.SENT || request.emailSentAt) return 'Đã gửi';
     if (request.lastEmailError) return 'Gửi lỗi';
     return 'Chưa gửi';
 };
 
 const formatQuantity = (quantity: number, unit?: string | null): string => `${quantity}${unit ? ` ${unit}` : ''}`;
-const unsafeSupplierEmailTextPatterns = [
-    'ndfs',
-    'San pham',
-    'He thong',
-    'de xuat',
-    'nguong',
-    'thap hon',
-    'khong',
-    'chu ky nhap hang',
-    'reorderPlanningPeriod',
-    'Tồn kho hiện tại',
-    'Ngưỡng tối thiểu',
-    'Dưới ngưỡng',
-    'dưới ngưỡng',
-    'AI Agent ghi nhận',
-    'Hệ thống Cafe AI ghi nhận',
-    'Hệ thống đề xuất vì tồn kho',
-    'Sản phẩm hiện còn',
-    'thấp hơn hoặc bằng ngưỡng',
-    'tồn kho',
-    'ngưỡng'
-];
-
-const isSupplierEmailContentUsable = (value?: string | null): value is string => {
-    if (!value?.trim()) return false;
-    return !unsafeSupplierEmailTextPatterns.some((pattern) => value.includes(pattern));
-};
-
-const buildSupplierEmailItemLine = (request: PurchaseEmailRequest, item: PurchaseEmailItem): string => {
-    const conversion = purchaseConversionForItem(request, item);
-    const productName = getItemDisplayName(item);
-    const inventoryUnit = conversion.inventoryUnit || getItemDisplayUnit(item) || '';
-
-    if (!conversion.conversionMissing && conversion.purchaseQuantity && conversion.purchaseUnit && conversion.conversionQuantity && conversion.conversionTargetUnit) {
-        return [
-            `- ${productName}: ${conversion.purchaseQuantity} ${conversion.purchaseUnit} = ${conversion.convertedQuantity} ${inventoryUnit}`,
-            `  Quy cách: 1 ${conversion.purchaseUnit} = ${conversion.conversionQuantity} ${conversion.conversionTargetUnit}`
-        ].join('\n');
-    }
-
-    return `- ${productName}: ${formatQuantity(item.quantity, inventoryUnit)}`;
-};
-
-const buildSupplierEmailSubject = async (request: PurchaseEmailRequest): Promise<string> => {
-    if (request.items.length === 1) {
-        const item = request.items[0]!;
-        const conversion = purchaseConversionForItem(request, item);
-        const inventoryUnit = conversion.inventoryUnit || getItemDisplayUnit(item) || '';
-        const quantityDisplay =
-            !conversion.conversionMissing && conversion.purchaseQuantity && conversion.purchaseUnit && inventoryUnit
-                ? `${conversion.purchaseQuantity} ${conversion.purchaseUnit} = ${conversion.convertedQuantity} ${inventoryUnit}`
-                : formatQuantity(item.quantity, inventoryUnit);
-
-        return `Yêu cầu báo giá/đặt hàng ${getItemDisplayName(item)} - ${quantityDisplay}`;
-    }
-
-    const storeName = await getOptionalSettingValue('store.name') || 'Cafe Admin';
-    return `Yêu cầu báo giá/đặt hàng sản phẩm cho ${storeName}`;
-};
-
 export const buildPurchaseRequestAgentExplanation = (request: PurchaseRequestRecord): string => {
     if (
         request.aiGenerated &&
@@ -306,46 +238,15 @@ ${itemLabel} này chưa có quy cách nhập hàng theo nhà cung cấp, nên s�
     return explanations.join('\n\n');
 };
 
-export const buildPurchaseRequestEmailDraft = async (request: PurchaseEmailRequest) => {
-    const supplierName = request.supplier?.name || 'nhà cung cấp chưa xác định';
-    const subject = await buildSupplierEmailSubject(request);
-    const itemsList = request.items.map((item) => buildSupplierEmailItemLine(request, item)).join('\n');
-
-    const storeName = await getOptionalSettingValue('store.name') || 'Cafe Admin';
-    const storeEmail = await getOptionalSettingValue('store.email');
-    const storePhone = await getOptionalSettingValue('store.phone');
-    
-    let contactInfo = '';
-    if (storeEmail || storePhone) {
-        contactInfo = `\n\nThông tin liên hệ:\n`;
-        if (storeEmail) contactInfo += `- Email: ${storeEmail}\n`;
-        if (storePhone) contactInfo += `- SĐT: ${storePhone}`;
-    }
-
-    const generatedBody = `Kính gửi ${supplierName},
-
-${storeName} đang có nhu cầu đặt hàng/báo giá cho các sản phẩm sau:
-
-${itemsList}
-
-Vui lòng hỗ trợ xác nhận:
-- Khả năng cung ứng
-- Đơn giá hiện tại
-- Thời gian giao hàng dự kiến
-- Điều kiện thanh toán nếu có
-
-Nếu có thay đổi về quy cách đóng gói, số lượng tối thiểu hoặc thời gian giao hàng, vui lòng phản hồi lại để chúng tôi xác nhận trước khi đặt hàng chính thức.
-
-Trân trọng,
-${storeName}${contactInfo}`;
-
-    return {
-        to: request.supplier?.email || '',
-        subject,
-        body: isSupplierEmailContentUsable(request.emailContent) ? request.emailContent.trim() : generatedBody.trim(),
-        status: emailStatusForRequest(request)
-    };
-};
+// Legacy response shape only. Never synthesize a new PR email or substitute
+// the supplier's current address for an unrecorded historical recipient.
+export const getHistoricalPurchaseEmail = (request: Pick<PurchaseRequestRecord,
+    'status' | 'emailSentAt' | 'lastEmailError' | 'emailContent'>) => ({
+    to: '',
+    subject: '',
+    body: request.emailContent ?? '',
+    status: emailStatusForRequest(request)
+});
 
 const toDto = async (request: PurchaseRequestRecord) => ({
     id: request.id,
@@ -353,6 +254,7 @@ const toDto = async (request: PurchaseRequestRecord) => ({
     status: request.status,
     supplierId: request.supplierId,
     supplier: request.supplier,
+    supplierHoldReason: request.supplierHoldReason,
     notes: request.notes,
     aiGenerated: request.aiGenerated,
     agentExplanation: buildPurchaseRequestAgentExplanation(request),
@@ -371,7 +273,7 @@ const toDto = async (request: PurchaseRequestRecord) => ({
     paymentNote: request.paymentNote,
     receivedAmount: Number(request.receivedAmount),
     amountPaid: Number(request.amountPaid),
-    emailDraft: await buildPurchaseRequestEmailDraft(request),
+    emailDraft: getHistoricalPurchaseEmail(request),
     receipts: request.receipts ?? [],
     items: request.items.map((item) => {
         const conversion = purchaseConversionForItem(request, item);
@@ -413,11 +315,6 @@ const ensureStatus = (request: PurchaseRequestRecord, expected: PurchaseRequestS
 };
 
 const requestNumber = (): string => `PR-${randomUUID()}`;
-const demandHash = (input: CreatePurchaseRequestInput): string => createHash('sha256')
-    .update(JSON.stringify({ supplierId: input.supplierId, notes: input.notes ?? null,
-        items: input.items.map(i => ({ ingredientId: i.ingredientId, inventoryId: i.inventoryId,
-            quantity: i.quantity, unitPrice: i.unitPrice ?? null, notes: i.notes ?? null })) }))
-    .digest('hex');
 
 export const purchaseService = {
     async list(filters: PurchaseRequestFiltersInput) {
@@ -433,7 +330,7 @@ export const purchaseService = {
         if (input.demandSourceKey) {
             const previous = await prisma.purchaseRequest.findUnique({ where: { demandSourceKey: input.demandSourceKey } });
             if (previous) {
-                if (previous.requestedBy !== userId || previous.demandHash !== demandHash(input))
+                if (previous.requestedBy !== userId || previous.demandHash !== purchaseDemandHash(input))
                     throw new HttpError(409, 'Nguồn nhu cầu đã được dùng cho nội dung khác.');
                 return await toDto(await ensureRequest(previous.id));
             }

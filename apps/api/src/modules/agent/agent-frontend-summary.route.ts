@@ -125,11 +125,13 @@ export const loadAgentFrontendExecution: AgentSummaryLoader = async id => {
 // Historical Graph evidence, separate from AgentExecution. The server checks
 // ownership and lineage before projecting only allowlisted business facts.
 const graphRef = z.string().regex(/^[a-f0-9]{64}$/);
-const sessionRef = z.string().regex(/^scan_[0-9]+_[a-z0-9]+$/).max(100);
+const sessionRef = z.string().regex(/^scan_[0-9]+_[a-z0-9]+(?:_[0-9]+(?:_retry1)?)?$/).max(100);
 const ingredientRef = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/);
 const quantity = z.string().regex(/^\d{1,16}(\.\d{1,6})?$/);
 const graphStatuses = z.enum(['RUNNING', 'AWAITING_APPROVAL', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'UNKNOWN', 'DEGRADED_LLM', 'HELD_POLICY']);
-const graphActions = ['AGENT_LANGGRAPH_READONLY', 'AGENT_LANGGRAPH_READONLY_HELD', 'AGENT_LANGGRAPH_PURCHASING', 'AGENT_LANGGRAPH_PURCHASING_PENDING_OR_HELD'];
+const graphActions = ['AGENT_LANGGRAPH_READONLY', 'AGENT_LANGGRAPH_READONLY_HELD',
+    'AGENT_LANGGRAPH_PRODUCT_READONLY', 'AGENT_LANGGRAPH_PRODUCT_READONLY_HELD',
+    'AGENT_LANGGRAPH_PURCHASING', 'AGENT_LANGGRAPH_PURCHASING_PENDING_OR_HELD'];
 const graphTools: Record<string, string> = {
     getIngredientAvailability: 'Kiểm tra lượng tồn kho', getIngredientBatches: 'Kiểm tra các lô nguyên liệu',
     findIngredientSuppliers: 'Tìm nhà cung cấp', calculateReorderQuantity: 'Tính nhu cầu nhập bổ sung',
@@ -138,6 +140,8 @@ const graphTools: Record<string, string> = {
     estimatePurchaseCost: 'Ước tính chi phí nhập hàng',
     getOpenPurchaseRequests: 'Kiểm tra yêu cầu nhập đang mở',
     reconcilePurchaseDemand: 'Đối chiếu nhu cầu nhập hàng',
+    getProductInventoryEvidence: 'Kiểm tra tồn kho và lô sản phẩm đóng gói',
+    getPurchaseDraftPlan: 'Đối chiếu nhu cầu nhập và nhà cung cấp',
 };
 const graphReasons: Record<string, string> = {
     PROVIDER_UNAVAILABLE: 'Dịch vụ mô hình AI tạm thời không khả dụng.',
@@ -185,6 +189,44 @@ const graphReasons: Record<string, string> = {
     BACKEND_FAILURE: 'Truy vấn nghiệp vụ chưa thành công.', TIMEOUT: 'Truy vấn quá thời gian cho phép.',
     BACKEND_RISK_UNVERIFIED: 'Chưa xác minh được đầy đủ rủi ro nghiệp vụ.',
     NO_ALERTS: 'Nguồn kiểm tra chưa ghi nhận cảnh báo.',
+    BELOW_THRESHOLD: 'Tồn khả dụng thấp hơn ngưỡng tối thiểu.',
+    OUT_OF_STOCK: 'Không còn tồn kho khả dụng.',
+    QUALITY_HOLD: 'Có lô nguyên liệu chưa đủ điều kiện sử dụng.',
+    UNKNOWN_EXPIRY_LOT: 'Có lô nguyên liệu chưa ghi nhận hạn sử dụng.',
+    PRODUCT_LOW_STOCK: 'Tồn khả dụng của sản phẩm bằng hoặc thấp hơn ngưỡng.',
+    PRODUCT_OUT_OF_STOCK: 'Sản phẩm đã hết tồn khả dụng.',
+    PRODUCT_EXPIRED_BATCH: 'Có lô sản phẩm đã hết hạn.',
+    PRODUCT_NEAR_EXPIRY: 'Có lô sản phẩm sắp hết hạn.',
+    PRODUCT_SUPPLIER_MISSING: 'Chưa có nhà cung cấp phù hợp cho sản phẩm.',
+    PRODUCT_SUPPLIER_TERMS_UNVERIFIED: 'Chưa xác minh giá và quy cách nhập sản phẩm.',
+    PRODUCT_OPEN_PURCHASE_REQUEST: 'Đã có yêu cầu nhập sản phẩm đang xử lý.',
+    PRODUCT_INBOUND_UNVERIFIED: 'Cần đối chiếu số lượng hàng đang về.',
+    PRODUCT_SPARSE_DEMAND: 'Chưa đủ lịch sử để xác minh dự báo tiêu thụ.',
+    INVENTORY_OBSERVATION_UNVERIFIED: 'Chưa xác minh đầy đủ kết quả phân tích tồn kho.',
+    INVENTORY_EVIDENCE_UNVERIFIED: 'Số liệu tồn kho và các lô chưa khớp.',
+    INVENTORY_LLM_UNAVAILABLE: 'Chưa có cấu hình lựa chọn công cụ AI hợp lệ.',
+    INVENTORY_LLM_SELECTION_UNVERIFIED: 'Chưa xác minh lựa chọn công cụ AI.',
+    INVENTORY_READ_ONLY_SCOPE: 'Phiên quét được thực hiện ở chế độ chỉ đọc. Đã kết thúc bước phân tích tồn kho; chưa chạy lập kế hoạch nhập hoặc tạo yêu cầu nhập hàng.',
+    PURCHASE_PLAN_READY_NO_WRITE: 'Đã xác minh kế hoạch nhập hàng, nhưng phiên này chỉ đọc; chưa thực hiện công cụ tạo yêu cầu nhập.',
+    PURCHASE_PLAN_BLOCKED: 'Kế hoạch nhập hàng chưa đủ điều kiện. Nhật ký chưa xác định được nguyên nhân chi tiết.',
+    REQUEST_LIMIT_EXCEEDED: 'Số yêu cầu nhập hàng cần đối chiếu vượt giới hạn kiểm tra.',
+    DRAFT_AMOUNT_INVALID: 'Số lượng hoặc giá trị nhập hàng vượt giới hạn hợp lệ.',
+    DRAFT_PRODUCT_INVALID: 'Sản phẩm đóng gói không còn đáp ứng điều kiện lập yêu cầu.',
+    AI_LN_DUPLICATE_VERIFIED_SHORTAGE: 'Đã có yêu cầu nhập hoặc đơn mua chưa hoàn tất; không tạo trùng.',
+    AI_LN_SHORTAGE_SOURCE_REVIEW_REQUIRED: 'Chưa đáp ứng điều kiện xác minh thiếu hụt: cần kiểm tra lại tồn kho, kiểm kê và hàng đang về.',
+    NOT_FOUND: 'Không tìm thấy đối tượng cần kiểm tra.',
+    INVALID_OUTPUT: 'Dữ liệu trả về không đáp ứng hợp đồng của công cụ.',
+    INVALID_TOOL_ARGUMENTS: 'Tham số công cụ do mô hình AI trả về không hợp lệ.',
+    INVALID_NATIVE_TOOL_CALL: 'Lời gọi công cụ của mô hình AI không hợp lệ.',
+    LLM_REFUSED: 'Mô hình AI từ chối thực hiện yêu cầu lựa chọn công cụ.',
+    LLM_RESPONSE_TRUNCATED: 'Phản hồi mô hình AI chưa đầy đủ.',
+    INVALID_GRAPH_CHECKPOINT: 'Không xác minh được dữ liệu lưu tiến trình.',
+    UNVERIFIED_GRAPH_READ: 'Chưa xác minh được kết quả thực thi; nhật ký không đủ để kết luận nguyên nhân cụ thể.',
+    LLM_READ_SELECTION_DENIED: 'Lựa chọn công cụ chưa đáp ứng phạm vi được phép.',
+    PURCHASE_PLAN_UNVERIFIED: 'Chưa xác minh được kế hoạch nhập hàng.',
+    ACTIVE_REQUEST_EXISTS: 'Đã có yêu cầu nhập hàng đang xử lý.',
+    DRAFT_SUPPLIER_MISSING: 'Chưa có nhà cung cấp với giá và quy cách nhập hợp lệ.',
+    DRAFT_SOURCE_CHANGED: 'Dữ liệu tồn kho đã thay đổi, cần phân tích lại.',
 };
 const textFor = (dictionary: Record<string, string>, value: unknown) =>
     typeof value === 'string' && Object.prototype.hasOwnProperty.call(dictionary, value) ? dictionary[value]! : null;
@@ -194,15 +236,36 @@ const eventSchema = z.object({
     d4Step: z.object({ tool: z.string(), attempt: z.number().int().min(1).max(2),
         evidence: z.object({ validated: z.boolean(), mode: z.string(), status: z.string(),
             durationMs: z.number().finite().nonnegative() }) }).optional().catch(undefined),
+    nativeSelection: z.object({ httpStatus: z.literal(200), finishReason: z.literal('tool_calls'),
+        toolCallsCount: z.literal(1), toolsExposed: z.array(z.string()).max(7),
+        nativeToolCallId: z.string().min(1).max(120), argumentsValidation: z.literal('PASS')
+    }).optional().catch(undefined),
 });
+const productEvidenceSchema = z.object({
+    productId: ingredientRef, inventoryId: ingredientRef,
+    physical: z.number().int().nonnegative(), reserved: z.number().int().nonnegative(),
+    available: z.number().int().nonnegative(), usable: z.number().int().nonnegative(),
+    minThreshold: z.number().int().nonnegative(), unit: z.string().trim().min(1).max(64),
+    expired: z.number().int().nonnegative(), batchCount: z.number().int().nonnegative(),
+    supplierCount: z.number().int().nonnegative(), openPurchaseRequestCount: z.number().int().nonnegative()
+}).refine(row => row.available === row.physical - row.reserved &&
+    row.usable <= row.available && row.expired <= row.physical);
 const graphAuditSchema = z.object({
     graphId: graphRef, requestId: z.uuid(), scanSessionId: sessionRef, source: z.literal('LANGGRAPH_STATEGRAPH'),
     status: graphStatuses, readOnly: z.boolean(), checkpointDurable: z.boolean(), auditDurable: z.literal(true),
-    replayCached: z.boolean().optional(), reason: z.string().optional(), ingredientIds: z.array(ingredientRef).min(1).max(4),
+    replayCached: z.boolean().optional(), reason: z.string().nullish(),
+    inventoryObservationOnly: z.literal(true).optional(),
+    ingredientIds: z.array(ingredientRef).max(4),
+    productIds: z.array(ingredientRef).max(4).optional().default([]),
+    productEvidence: z.array(productEvidenceSchema).max(4).optional().catch(undefined),
     trace: z.array(eventSchema).max(1000), classifications: z.array(z.string()).max(150).optional().catch(undefined),
     perception: z.array(z.object({ ingredientId: ingredientRef, dataQualityStatus: z.literal('VERIFIED'),
         baseUnit: z.enum(['ml', 'g', 'piece']), physicalQuantity: quantity, reservedQuantity: quantity,
         availableQuantity: quantity, thresholdQuantity: quantity,
+        lotBreakdown: z.array(z.object({ quantityRemaining: quantity,
+            expirationDate: z.iso.datetime().nullable(), eligible: z.boolean()
+        })).max(1000).optional().catch(undefined),
+        excludedQuantityByReason: z.object({ expired: quantity, qualityHold: quantity }).optional().catch(undefined),
         projectedDaysRemaining: z.number().finite().nonnegative().nullable().optional().catch(undefined),
         forecastConfidence: z.enum(['LOW', 'MEDIUM', 'HIGH']).optional().catch(undefined),
         demandWindowDays: z.number().int().positive().max(365).optional().catch(undefined),
@@ -227,7 +290,8 @@ const graphAuditSchema = z.object({
         reasons: z.array(z.string()).max(500), purchaseRequestIds: z.array(ingredientRef).max(100),
         evidenceComplete: z.boolean()
     }).nullable().optional().catch(undefined),
-});
+}).refine(graph => graph.ingredientIds.length > 0
+    ? graph.productIds.length === 0 : graph.productIds.length > 0);
 const eventDescriptions: Record<string, [string, string, 'recorded' | 'held' | 'verified']> = {
     'intake:AUTHORIZED': ['Tiếp nhận', 'Đã xác minh quyền thực hiện nhiệm vụ.', 'verified'],
     'intake:DENIED': ['Tiếp nhận', 'Yêu cầu không được cấp quyền.', 'held'],
@@ -237,6 +301,21 @@ const eventDescriptions: Record<string, [string, string, 'recorded' | 'held' | '
     'perception_collection:PERCEPTION_REJECTED': ['Nhận thức', 'Dữ liệu nhận thức chưa hợp lệ.', 'held'],
     'inventory_analysis:ANALYSIS_VERIFIED': ['Phân tích ban đầu', 'Đã kiểm tra mức tồn với nhu cầu bổ sung ban đầu.', 'verified'],
     'inventory_analysis:ANALYSIS_REJECTED': ['Phân tích ban đầu', 'Chưa xác minh được kết quả phân tích tồn kho.', 'held'],
+    'inventory_observation:LLM_READ_SELECTION_VERIFIED': ['Mô hình AI chọn công cụ', 'Đã xác minh lời gọi công cụ từ mô hình AI.', 'verified'],
+    'inventory_observation:INVENTORY_OBSERVATION_VERIFIED': ['Đánh giá tồn kho', 'Đã xác minh tồn khả dụng, các lô và ngưỡng tối thiểu.', 'verified'],
+    'inventory_observation:INVENTORY_OBSERVATION_HELD': ['Phân tích tồn kho', 'Chưa xác minh được đầy đủ dữ liệu tồn kho.', 'held'],
+    'tool_registry:BACKEND_READ_VALIDATED': ['Thực thi công cụ', 'Kết quả đọc đã được kiểm tra hợp lệ.', 'verified'],
+    'tool_registry:INVENTORY_OBSERVATION_HELD': ['Thực thi hoặc xác minh công cụ', 'Lượt truy vấn tồn kho chưa được xác minh.', 'held'],
+    'product_analysis:INVENTORY_OBSERVATION_VERIFIED': ['Đánh giá tồn kho', 'Đã xác minh tồn khả dụng và các lô sản phẩm đóng gói.', 'verified'],
+    'product_collector:BACKEND_READ_VERIFIED': ['Thu thập dữ liệu', 'Đã đọc tồn kho sản phẩm.', 'verified'],
+    'product_collector:BACKEND_READ_REJECTED': ['Thu thập dữ liệu', 'Chưa xác minh được dữ liệu kho sản phẩm.', 'held'],
+    'product_analysis:ANALYSIS_VERIFIED': ['Đánh giá tồn kho', 'Đã kiểm tra tình trạng sản phẩm đóng gói.', 'verified'],
+    'product_analysis:POLICY_HOLD': ['Đánh giá tồn kho', 'Cần xem xét điều kiện nghiệp vụ trước khi nhập hàng.', 'held'],
+    'product_llm_selection:LLM_READ_SELECTION_VERIFIED': ['Mô hình AI chọn công cụ', 'Đã ghi nhận lựa chọn công cụ của mô hình AI.', 'verified'],
+    'purchase_planning:LLM_READ_SELECTION_VERIFIED': ['Mô hình AI chọn công cụ nhập hàng', 'Đã xác minh lựa chọn công cụ đối chiếu nhu cầu nhập.', 'verified'],
+    'purchase_planning:PURCHASE_PLAN_VERIFIED': ['Đối chiếu nhu cầu nhập', 'Đã xác minh kết quả lập kế hoạch nhập hàng; chưa xác nhận tạo chứng từ.', 'verified'],
+    'purchase_planning:PURCHASE_NOT_NEEDED': ['Đối chiếu nhu cầu nhập', 'Tồn khả dụng không thấp hơn ngưỡng tối thiểu.', 'verified'],
+    'purchase_planning:PURCHASE_PLAN_HELD': ['Đối chiếu nhu cầu nhập', 'Chưa xác minh được kế hoạch nhập hàng.', 'held'],
     'backend_demand_risk:BACKEND_READ_REVIEW_ONLY': ['Đọc dữ liệu nghiệp vụ', 'Đã tiếp nhận thông tin rủi ro từ hệ thống nghiệp vụ.', 'recorded'],
     'backend_demand_risk:POLICY_HOLD': ['Kiểm tra rủi ro', 'Cần xem xét điều kiện nghiệp vụ trước khi tiếp tục.', 'held'],
     'backend_demand_risk:BACKEND_READ_FAILED': ['Đọc dữ liệu nghiệp vụ', 'Chưa xác minh được dữ liệu rủi ro.', 'held'],
@@ -284,8 +363,15 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
         const known = Object.prototype.hasOwnProperty.call(eventDescriptions, key) ? eventDescriptions[key] : undefined;
         const tool = textFor(graphTools, event.tool);
         const proof = event.d4Step;
-        const verifiedRead = key === 'd4_registry_execution:REGISTERED_READ_VERIFIED' && !!tool &&
-            !!proof && proof.tool === event.tool && proof.evidence.validated === true && proof.evidence.mode === 'BACKEND' && proof.evidence.status === 'SUCCEEDED';
+        const inventoryRead = key === 'tool_registry:BACKEND_READ_VALIDATED' && graph.inventoryObservationOnly === true &&
+            (graph.productIds.length ? event.tool === 'getProductInventoryEvidence' :
+                ['getIngredientAvailability', 'getIngredientBatches'].includes(event.tool ?? ''));
+        const planRead = key === 'purchase_planning:PURCHASE_PLAN_VERIFIED' &&
+            graph.inventoryObservationOnly === true && event.tool === 'getPurchaseDraftPlan';
+        const verifiedRead = !!tool && ((graph.checkpointDurable && (inventoryRead || planRead)) ||
+            (key === 'd4_registry_execution:REGISTERED_READ_VERIFIED' &&
+            !!proof && proof.tool === event.tool && proof.evidence.validated === true &&
+            proof.evidence.mode === 'BACKEND' && proof.evidence.status === 'SUCCEEDED'));
         return { order: i + 1, at: event.at, title: known?.[0] ?? 'Bước xử lý khác',
             description: verifiedRead ? 'Công cụ đã trả dữ liệu nghiệp vụ hợp lệ và được kiểm tra.' : known?.[1] ?? 'Đã ghi nhận sự kiện; chưa có diễn giải được xác minh.',
             state: verifiedRead ? 'verified' as const : known?.[2] ?? 'recorded' as const,
@@ -294,10 +380,56 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
             durationMs: proof?.evidence.durationMs ?? null, verifiedRead };
     });
     const occurred = (node: string, status: string) => graph.trace.some(e => e.node === node && e.status === status);
-    const selected = graph.trace.find(e => e.node === 'd4_planning' && e.status === 'LLM_READ_SELECTION_VERIFIED');
+    const selected = graph.trace.find(e => e.status === 'LLM_READ_SELECTION_VERIFIED' &&
+        (e.node === 'd4_planning' || (['inventory_observation', 'product_llm_selection', 'purchase_planning'].includes(e.node) &&
+            e.nativeSelection?.toolsExposed.includes(e.tool ?? ''))));
     const selectedTool = textFor(graphTools, selected?.tool);
     const llmReadVerified = !!selectedTool && events.some((event, i) => event.verifiedRead &&
         graph.trace[i]?.tool === selected?.tool && graph.trace.indexOf(selected!) < i);
+    const inventoryVerified = graph.inventoryObservationOnly === true && graph.checkpointDurable &&
+        llmReadVerified && occurred(graph.productIds.length ? 'product_analysis' : 'inventory_observation',
+            'INVENTORY_OBSERVATION_VERIFIED') &&
+        (graph.productIds.length
+            ? graph.productIds.every(id => graph.productEvidence?.some(row => row.productId === id)) &&
+                graph.trace.some((event, i) => event.tool === 'getProductInventoryEvidence' && events[i]?.verifiedRead)
+            : graph.ingredientIds.every(id => graph.perception?.some(row => row.ingredientId === id)) &&
+                ['getIngredientAvailability', 'getIngredientBatches'].every(tool =>
+                    graph.trace.some((event, i) => event.tool === tool && events[i]?.verifiedRead)));
+    // Explain the actual final business transition, not the final audit node.
+    // Old observation-only audits have no terminal code; the recorded node,
+    // verified read-only flag and absence of any planning event are sufficient
+    // to describe what ran, without attributing an unrecorded business blocker.
+    let terminalIndex = -1;
+    let heldIndex = -1;
+    graph.trace.forEach((event, index) => {
+        if (event.node === 'audit') return;
+        terminalIndex = index;
+        if (events[index]?.state === 'held') heldIndex = index;
+    });
+    const terminal = graph.trace[terminalIndex];
+    const stopIndex = graph.status === 'SUCCEEDED' ? terminalIndex : heldIndex >= 0 ? heldIndex : terminalIndex;
+    const stopped = graph.trace[stopIndex];
+    const stopEvent = events[stopIndex];
+    const readOnlyCompleted = graph.status === 'SUCCEEDED' && graph.readOnly && inventoryVerified &&
+        terminal?.status === 'INVENTORY_OBSERVATION_VERIFIED' &&
+        !graph.trace.some(event => event.node === 'purchase_planning');
+    const stopCode = readOnlyCompleted ? 'INVENTORY_READ_ONLY_SCOPE' :
+        (stopped?.code ?? graph.reason ?? null);
+    const stopReason = textFor(graphReasons, stopCode) ??
+        textFor(graphReasons, graph.reason) ??
+        (graph.status === 'SUCCEEDED'
+            ? 'Đã ghi nhận bước cuối của phiên. Chưa có lý do kết thúc cụ thể trong bằng chứng đã lưu.'
+            : 'Chưa xác minh được nguyên nhân cụ thể từ bằng chứng của phiên này.');
+    const completion = {
+        stage: stopEvent?.title ?? 'Chưa xác định bước kết thúc',
+        tool: stopEvent?.tool ?? null,
+        reason: stopReason,
+        reasonCode: textFor(graphReasons, stopCode) ? stopCode : null,
+        state: (graph.status === 'SUCCEEDED' && !['PURCHASE_PLAN_BLOCKED', 'DRAFT_SUPPLIER_MISSING',
+            'DRAFT_SOURCE_CHANGED', 'AI_LN_SHORTAGE_SOURCE_REVIEW_REQUIRED', 'REQUEST_LIMIT_EXCEEDED',
+            'DRAFT_AMOUNT_INVALID', 'DRAFT_PRODUCT_INVALID'].includes(stopCode ?? '')
+            ? 'completed' : 'held') as 'completed' | 'held'
+    };
     const reasons = (values: string[]) => [...new Set(values.map(v => textFor(graphReasons, v) ?? 'Có điều kiện nghiệp vụ cần đối chiếu thêm.'))];
     const reconciliation = graph.purchaseReconciliation;
     const verifiedReconciliation = reconciliation && graph.ingredientIds.includes(reconciliation.ingredientId) &&
@@ -320,14 +452,22 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
     return { graphId: graph.graphId, scanSessionId: graph.scanSessionId, auditId: row.id,
         status: graph.status, recordedAt: row.triggered_at.toISOString(), readOnly: graph.readOnly,
         checkpointDurable: graph.checkpointDurable, replayCached: graph.replayCached === true,
-        ingredientIds: graph.ingredientIds, perception: (graph.perception ?? []).filter(p => graph.ingredientIds.includes(p.ingredientId)),
+        inventoryObservationOnly: graph.inventoryObservationOnly === true, inventoryVerified,
+        completion,
+        ingredientIds: graph.ingredientIds, productIds: graph.productIds,
+        productEvidence: (graph.productEvidence ?? []).filter(row => graph.productIds.includes(row.productId)),
+        perception: (graph.perception ?? []).filter(p => graph.ingredientIds.includes(p.ingredientId)).map(p => {
+            const { lotBreakdown, ...facts } = p;
+            return { ...facts, batchCount: lotBreakdown?.length ?? null,
+                eligibleBatchCount: lotBreakdown?.filter(lot => lot.eligible && Number(lot.quantityRemaining) > 0).length ?? null };
+        }),
         reason: textFor(graphReasons, graph.reason) ?? (graph.reason ? 'Cần đối chiếu nguyên nhân trong nhật ký hệ thống.' : null),
         findings: reasons(graph.classifications ?? []), events,
         stockoutBeforeLeadTime: graph.ingredientIds.length === 1 &&
             (graph.classifications ?? []).includes('PROJECTED_STOCKOUT_BEFORE_LEAD_TIME'),
         selectedTool, llmReadVerified, registeredReads: events.filter(e => e.verifiedRead).length,
         planVerified: occurred('d4_planning', 'CONTEXT_PLAN_VERIFIED'),
-        evaluated: occurred('d4_evaluation', 'EVALUATED_READ_ONLY'),
+        evaluated: inventoryVerified || occurred('d4_evaluation', 'EVALUATED_READ_ONLY'),
         decisionRecorded: graph.trace.some(e => e.node === 'd4_recommendation' && ['HUMAN_REVIEW_REQUIRED_NO_WRITE', 'PROPOSAL_SOURCE_HELD', 'VERIFIED_DRAFT_CANDIDATE'].includes(e.status)),
         auditRecorded: occurred('audit', 'CHECKPOINTED'),
         reconciliation: verifiedReconciliation,
@@ -335,12 +475,21 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
             reasons: reasons(graph.d4Recommendation.reasons), confirmed: graph.d4Recommendation.confirmed,
             reviewWarnings: reasons(graph.d4Recommendation.reviewWarnings ?? []), supplier: verifiedSupplier } : null };
 }
-type GraphAuditLoader = (actorId: string, ingredientId?: string) => Promise<AgentGraphAuditRow[]>;
-const loadGraphAudits: GraphAuditLoader = (actorId, ingredientId) => prisma.agentLog.findMany({
+type GraphAuditFilter = { auditIds?: string[]; scanSessionId?: string };
+type GraphAuditLoader = (actorId: string, ingredientId?: string, filter?: GraphAuditFilter) => Promise<AgentGraphAuditRow[]>;
+const loadGraphAudits: GraphAuditLoader = (actorId, ingredientId, filter) => prisma.agentLog.findMany({
     where: { createdBy: actorId, reference_type: 'AgentGraphReadOnly', action: { in: graphActions },
-        ...(ingredientId ? { input: { contains: JSON.stringify(ingredientId) } } : {}) },
+        ...(filter?.auditIds ? { id: { in: filter.auditIds } } : {}),
+        AND: [
+            ...(ingredientId ? [{ input: { contains: JSON.stringify(ingredientId) } }] : []),
+            ...(filter?.scanSessionId ? [{ OR: [
+                { input: { contains: JSON.stringify(filter.scanSessionId) } },
+                { input: { contains: '"scanSessionId":"' + filter.scanSessionId + '_' } }
+            ] }] : [])
+        ] },
     select: { id: true, action: true, output: true, reference_id: true, createdBy: true, triggered_at: true },
-    orderBy: [{ triggered_at: 'desc' }, { id: 'desc' }], take: 30
+    orderBy: [{ triggered_at: 'desc' }, { id: 'desc' }],
+    take: filter?.auditIds?.length ?? (filter?.scanSessionId ? 201 : 30)
 });
 
 /** Injection is for isolated signed-JWT HTTP contract verification only. */
@@ -355,17 +504,32 @@ export function createAgentFrontendSummaryRouter(
         if (!actor?.id) throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
         const filter = ingredientRef.optional().safeParse(req.query.ingredientId);
         if (!filter.success) throw new HttpError(400, 'INVALID_INGREDIENT_ID');
-        const rows = await graphLoader(actor.id, filter.data);
+        const auditIds = z.string().max(12100).transform(value => value.split(','))
+            .pipe(z.array(runIdSchema).min(1).max(100)).optional().safeParse(req.query.auditIds);
+        const scanSession = sessionRef.optional().safeParse(req.query.scanSessionId);
+        if (!auditIds.success || !scanSession.success || (auditIds.data && scanSession.data))
+            throw new HttpError(400, 'Phạm vi nhật ký không hợp lệ.');
+        const requestedIds = auditIds.data ? [...new Set(auditIds.data)] : undefined;
+        const rows = await graphLoader(actor.id, filter.data, { auditIds: requestedIds, scanSessionId: scanSession.data });
+        const inSession = (value: string) => !scanSession.data || value === scanSession.data ||
+            (/^scan_[0-9]+_[a-z0-9]+$/.test(scanSession.data) && value.startsWith(scanSession.data + '_'));
         const runs = rows.map(row => toAgentGraphAuditSummary(row, actor.id)).filter(r => r !== null)
-            .filter(run => !filter.data || run.ingredientIds.includes(filter.data));
+            .filter(run => (!filter.data || run.ingredientIds.includes(filter.data)) &&
+                (!requestedIds || requestedIds.includes(run.auditId)) && inSession(run.scanSessionId));
         const ids = [...new Set(runs.flatMap(run => run.ingredientIds))];
         const ingredients = ids.length ? await prisma.ingredient.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }) : [];
         const names = new Map(ingredients.map(ingredient => [ingredient.id, ingredient.name]));
+        const productIds = [...new Set(runs.flatMap(run => run.productIds))];
+        const products = productIds.length ? await prisma.product.findMany({
+            where: { id: { in: productIds } }, select: { id: true, name: true }
+        }) : [];
+        const productNames = new Map(products.map(product => [product.id, product.name]));
         const supplierIds = [...new Set(runs.flatMap(run => run.recommendation?.supplier ? [run.recommendation.supplier.supplierId] : []))];
         const suppliers = supplierIds.length ? await prisma.supplier.findMany({ where: { id: { in: supplierIds } }, select: { id: true, name: true } }) : [];
         const supplierNames = new Map(suppliers.map(supplier => [supplier.id, supplier.name]));
         sendSuccess(res, 200, 'Nhật ký phân tích đã lưu của tài khoản hiện tại.', {
             runs: runs.map(run => ({ ...run, ingredients: run.ingredientIds.map(id => ({ id, name: names.get(id) ?? null })),
+                products: run.productIds.map(id => ({ id, name: productNames.get(id) ?? null })),
                 recommendation: run.recommendation ? { ...run.recommendation, supplier: run.recommendation.supplier ?
                     { ...run.recommendation.supplier, name: supplierNames.get(run.recommendation.supplier.supplierId) ?? null } : null } : null })),
             omitted: rows.length - runs.length

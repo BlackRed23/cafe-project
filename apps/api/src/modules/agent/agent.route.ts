@@ -14,6 +14,7 @@ import { createPurchaseProposalRouter } from './purchase-proposal.route';
 import { requireProposalService } from './purchase-proposal.route';
 import { purchaseProposalService } from './purchase-proposal.service';
 import { readIngredientDemandRisk } from './ingredient-demand-risk';
+import { readDemandAnalysis } from './demand-analysis.read';
 import { sendSuccess } from '../../common/response';
 import { HttpError } from '../../common/http-error';
 import { prisma, demandWindow, readVerifiedDemandLedger, readDemandForecast, consumedLedgerQuantity, DemandHistoryError } from '@cafe-project/database';
@@ -25,7 +26,7 @@ import { getOpenPurchaseRequests, reconcilePurchaseDemand } from '../purchase/pu
 import { authorizeRestrictedAgentRead } from './agent-read-attestation';
 import { authorizeRestrictedAgentProductRead } from './agent-read-attestation';
 import { createHash } from 'node:crypto';
-import { automaticDraftSchema, createAutomaticPurchaseDraft } from '../purchase/automatic-purchase-draft.service';
+import { automaticDraftSchema, createAutomaticPurchaseDraft, readAutomaticPurchasePlan } from '../purchase/automatic-purchase-draft.service';
 
 const router = Router();
 router.use(createAgentFrontendSummaryRouter());
@@ -43,6 +44,21 @@ const readActor = async (req: Request, actorId: string, ingredientId: string) =>
     if (!actor?.isActive || actor.role !== 'ADMIN') throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
 };
 const agentReadQuery = z.strictObject({ actorId: z.string().trim().min(1).max(120) });
+router.get('/internal/purchase-draft-plan/:itemType/:itemId', requireProposalService,
+    asyncHandler(async (req, res) => {
+        const query = agentReadQuery.safeParse(req.query);
+        const scope = z.strictObject({
+            itemType: z.enum(['INGREDIENT', 'PRODUCT']),
+            itemId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/)
+        }).safeParse(req.params);
+        if (!query.success || !scope.success) throw new HttpError(400, 'Phạm vi lập yêu cầu nhập hàng không hợp lệ.');
+        if (query.data.actorId === 'SYSTEM_READ_ONLY') {
+            if (scope.data.itemType === 'PRODUCT') await authorizeRestrictedAgentProductRead(req, scope.data.itemId);
+            else await authorizeRestrictedAgentRead(req, scope.data.itemId);
+        } else await readActor(req, query.data.actorId, scope.data.itemId);
+        sendSuccess(res, 200, 'Đã đối chiếu nhu cầu nhập hàng, chưa tạo chứng từ.',
+            await readAutomaticPurchasePlan(scope.data.itemType, scope.data.itemId));
+    }));
 router.post('/internal/pending-purchase-requests', requireProposalService,
     asyncHandler(async (req, res) => {
         const parsed = automaticDraftSchema.safeParse(req.body);
@@ -159,6 +175,12 @@ router.post('/recommendations/:id/create-purchase-request', ...adminOnly, asyncH
 // Never creates PR/PO, never interprets threshold as approved procurement policy.
 router.get('/demand-risk/:ingredientId', ...adminOnly, asyncHandler(async (req, res) => {
     sendSuccess(res, 200, 'Read-only demand and expiry risk.', await readIngredientDemandRisk(req.params.ingredientId));
+}));
+router.get('/demand-analysis/:kind/:id', ...adminOnly, asyncHandler(async (req, res) => {
+    const input = z.object({ kind: z.enum(['INGREDIENT', 'PRODUCT']),
+        id: z.string().regex(/^[A-Za-z0-9_-]{1,120}$/) }).safeParse(req.params);
+    if (!input.success) throw new HttpError(400, 'Loại kho hoặc mặt hàng không hợp lệ.');
+    sendSuccess(res, 200, 'Dữ liệu phân tích nhu cầu chỉ đọc.', await readDemandAnalysis(input.data.kind, input.data.id));
 }));
 // Service-to-Backend READ endpoint. A service credential alone is NOT an
 // ADMIN approval: recheck the supplied principal against the CURRENT database

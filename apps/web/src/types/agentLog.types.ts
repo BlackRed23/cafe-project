@@ -62,6 +62,8 @@ export interface AgentLogsResponse {
 }
 
 export interface AgentLogsQuery {
+  groupByScan?: boolean;
+  scanSessionId?: string;
   page?: number;
   limit?: number;
   status?: AgentLogStatus;
@@ -71,6 +73,8 @@ export interface AgentLogsQuery {
 }
 
 export interface ScanInventoryRequest {
+  inventoryObservationOnly?: true;
+  createPendingPurchaseRequests?: true;
   productIds?: string[];
   ingredientIds?: string[];
   scope?: "ALL" | "PRODUCT" | "INGREDIENT";
@@ -78,6 +82,18 @@ export interface ScanInventoryRequest {
 }
 
 export interface ScanInventoryResponse {
+  scanSummary?: { scope: "ALL" | "PRODUCT" | "INGREDIENT"; total: number; verified: number; failed: number;
+    purchaseRequestsCreated?: number;
+    purchaseBlocked?: number;
+    items: Array<{ id: string; name: string; kind: "INGREDIENT" | "PRODUCT"; verified: boolean; graphId?: string;
+      reason?: string; reasonCode?: string; attempts?: number; previousGraphId?: string;
+      purchase?: { state: "NOT_NEEDED" | "CREATED" | "EXISTS" | "BLOCKED" | "UNCONFIRMED";
+        reasonCode?: string; reason?: string;
+        request?: { purchaseRequestId: string; requestNumber: string; requestStatus: string; supplierName: string; quantity: number; unitPrice: string };
+        requests?: Array<{ id: string; requestNumber: string; status: string; quantity: number; quantityReceived: number }> };
+      stock?: { physical: string; reserved: string; available: string; threshold: string; shortage: string;
+        unit: string; batchCount: number; expired: string; qualityHold?: string; nearExpiry: boolean;
+        supplierCount?: number; openPurchaseRequestCount?: number } }> };
   results?: AgentLog[];
   createdPurchaseRequests?: Array<{
     id: string;

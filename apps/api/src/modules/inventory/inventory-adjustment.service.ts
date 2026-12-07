@@ -1,9 +1,95 @@
 import { prisma, Prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
+import { createHash } from 'node:crypto';
+import { isIngredientBatchUsable } from '../../common/ingredient-batch-availability';
+import { scanCommittedBusinessEvent } from '../agent/agent.client';
+import { inventoryRepository } from './inventory.repository';
+import type { ReconcileStockInput } from './inventory.validator';
 
 type AdjustmentInput = { requestId: string; batchId: string; measuredQuantity: number; reason: string };
 type AdjustmentNote = { batchId: string; batchQuantityBefore: string; measuredQuantity: string; reason: string; actorId: string; rejectedBy?: string; rejectedAt?: string };
 const prefix = 'ING-ADJUST-';
+
+const applyIngredientDelta = async (
+    tx: Prisma.TransactionClient, ingredientId: string, batch: { id: string; unitCost: Prisma.Decimal },
+    delta: Prisma.Decimal, actorId: string, reason: string,
+    reference: { referenceType: string; referenceId: string; idempotencyKey: string }
+) => {
+    await tx.ingredientBatch.update({ where: { id: batch.id }, data: { quantityRemaining: { increment: delta } } });
+    await tx.ingredient.update({ where: { id: ingredientId },
+        data: { quantity: { increment: delta }, rowVersion: { increment: 1 } } });
+    return tx.inventoryTransaction.create({ data: {
+        ingredientId, batchId: batch.id, type: 'ADJUSTMENT', quantity: delta,
+        unitCost: batch.unitCost, totalCost: delta.mul(batch.unitCost).toDecimalPlaces(2),
+        ...reference, performedBy: actorId, reason
+    } });
+};
+
+// Direct ADMIN reconciliation: reuse the ledger and existing mutation code, not a new stocktake session.
+export async function reconcileStock(input: ReconcileStockInput, actorId: string) {
+    const delta = new Prisma.Decimal(input.actualQuantity).sub(input.expectedQuantity);
+    if (delta.isZero()) throw new HttpError(400, 'Số lượng thực tế đã khớp tồn kho; không cần điều chỉnh.');
+    const requestKey = 'stock-reconcile:' + input.requestId;
+    const eventId = createHash('sha256').update(JSON.stringify([actorId, input.kind, input.itemId, input.batchId,
+        input.expectedQuantity, input.actualQuantity, input.reason,
+        input.kind === 'INGREDIENT' ? input.expectedRowVersion : input.expectedUpdatedAt, input.requestId])).digest('hex');
+    let replayed: boolean;
+    if (input.kind === 'PRODUCT') {
+        const inventory = await inventoryRepository.findById(input.itemId);
+        if (!inventory) throw new HttpError(404, 'Không tìm thấy sản phẩm trong kho.');
+        const result = await inventoryRepository.adjustStock(inventory, delta.toNumber(), input.reason, actorId,
+            input.batchId, eventId, { requestKey, expectedQuantity: input.expectedQuantity,
+                expectedUpdatedAt: input.expectedUpdatedAt });
+        replayed = result.replayed;
+    } else {
+        replayed = await prisma.$transaction(async tx => {
+            await tx.$queryRaw`SELECT "id" FROM "Ingredient" WHERE "id" = ${input.itemId} FOR UPDATE`;
+            const prior = await tx.inventoryTransaction.findUnique({ where: { idempotencyKey: requestKey } });
+            if (prior) {
+                if (prior.referenceId !== eventId || prior.ingredientId !== input.itemId ||
+                    prior.batchId !== input.batchId || prior.performedBy !== actorId) {
+                    throw new HttpError(409, 'Mã yêu cầu đã được sử dụng cho nội dung khác.');
+                }
+                return true;
+            }
+            const ingredient = await tx.ingredient.findFirst({
+                where: { id: input.itemId, isActive: true, deletedAt: null }, include: { batches: true }
+            });
+            if (!ingredient) throw new HttpError(404, 'Không tìm thấy nguyên liệu đang sử dụng.');
+            const batch = ingredient.batches.find(row => row.id === input.batchId);
+            if (!batch) throw new HttpError(404, 'Lô không thuộc nguyên liệu cần đối chiếu.');
+            if (ingredient.rowVersion !== input.expectedRowVersion ||
+                !batch.quantityRemaining.eq(input.expectedQuantity)) {
+                throw new HttpError(409, 'Tồn kho đã thay đổi. Hãy tải lại và kiểm đếm lại.');
+            }
+            const pending = await tx.stockCount.findFirst({ where: { OR: [
+                { kind: 'STOCKTAKE', status: { in: ['DRAFT', 'PENDING_APPROVAL', 'NEEDS_INVESTIGATION'] },
+                    stocktakeEntries: { some: { ingredientId: ingredient.id } } },
+                { status: { in: ['DRAFT', 'PENDING', 'PENDING_APPROVAL', 'NEEDS_INVESTIGATION'] },
+                    items: { some: { ingredientId: ingredient.id } } }
+            ] }, select: { id: true } });
+            if (pending) throw new HttpError(409, 'Nguyên liệu còn phiếu kiểm kê chưa xử lý. Hãy hoàn tất hoặc từ chối phiếu cũ trước.');
+            const aggregate = ingredient.batches.reduce((sum, row) => sum.add(row.quantityRemaining), new Prisma.Decimal(0));
+            if (!aggregate.eq(ingredient.quantity)) throw new HttpError(409, 'Tồn tổng và tồn theo lô không khớp; cần đối soát trước.');
+            const now = new Date();
+            if (!isIngredientBatchUsable(batch, now)) throw new HttpError(409, 'Lô hết hạn hoặc không khả dụng; hãy xử lý tại quản lý lô.');
+            const usable = ingredient.batches.reduce((sum, row) =>
+                isIngredientBatchUsable(row, now) ? sum.add(row.quantityRemaining) : sum, new Prisma.Decimal(0));
+            if (ingredient.quantity.add(delta).lt(ingredient.reserved) || usable.add(delta).lt(ingredient.reserved) ||
+                batch.quantityRemaining.add(delta).lt(0)) {
+                throw new HttpError(409, 'Điều chỉnh làm thiếu nguyên liệu đã giữ cho đơn hàng.');
+            }
+            await applyIngredientDelta(tx, ingredient.id, batch, delta, actorId, input.reason,
+                { referenceType: 'InventoryAdjustment', referenceId: eventId, idempotencyKey: requestKey });
+            return false;
+        });
+    }
+    if (!replayed) {
+        scanCommittedBusinessEvent('INVENTORY_ADJUSTED', eventId, actorId)
+            .catch(error => console.error('[AI_AGENT] Failed to scan after stock reconciliation', error));
+    }
+    return { replayed, difference: delta.toString(), requestId: input.requestId };
+}
 
 const parseNote = (value: string | null): AdjustmentNote => {
     try {
@@ -88,15 +174,10 @@ export const inventoryAdjustmentService = {
                 batch.quantityRemaining.add(delta).lt(0)) {
                 throw new HttpError(409, 'Điều chỉnh không hợp lệ hoặc xâm phạm tồn đã giữ chỗ.');
             }
-            await tx.ingredientBatch.update({ where: { id: batch.id }, data: { quantityRemaining: { increment: delta } } });
-            await tx.ingredient.update({ where: { id: ingredientId },
-                data: { quantity: { increment: delta }, rowVersion: { increment: 1 } } });
-            await tx.inventoryTransaction.create({ data: {
-                ingredientId, batchId: batch.id, type: 'ADJUSTMENT', quantity: delta,
-                unitCost: batch.unitCost, totalCost: delta.mul(batch.unitCost).toDecimalPlaces(2),
+            await applyIngredientDelta(tx, ingredientId, batch, delta, actorId, note.reason, {
                 referenceType: 'StockCount', referenceId: current.id,
-                idempotencyKey: `ingredient-adjust:${current.id}`, performedBy: actorId, reason: note.reason
-            } });
+                idempotencyKey: `ingredient-adjust:${current.id}`
+            });
             const updated = await tx.stockCount.update({ where: { id: current.id },
                 data: { status: 'COMPLETED', approvedById: actorId, approvedAt: new Date() }, include: { items: true } });
             return { request: updated, replayed: false };

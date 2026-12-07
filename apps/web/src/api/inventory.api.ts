@@ -1,5 +1,5 @@
 import { apiClient, unwrapApiData, unwrapApiList } from "./client";
-import type { Inventory, InventoryTransaction } from "../types/inventory.types";
+import type { Inventory, InventoryTransaction, StockReconcileInput } from "../types/inventory.types";
 
 type InventoryWire = Inventory & { inventoryId?: string; productImageUrl?: string };
 type InventoryMutationWire = { inventory?: InventoryWire; warnings?: Array<{ message: string }>; message?: string };
@@ -136,6 +136,13 @@ const resolveInventoryId = async (productIdOrInventoryId: string): Promise<strin
 };
 
 export const inventoryApi = {
+  reconcileStock: async (input: StockReconcileInput) => {
+    const response = await apiClient.post('/inventories/reconcile', input);
+    const result = unwrapApiData<{ replayed: boolean; difference: string; requestId: string }>(response.data);
+    if (result?.requestId !== input.requestId || typeof result.difference !== 'string' ||
+        typeof result.replayed !== 'boolean') throw new Error('Chưa xác minh được kết quả điều chỉnh.');
+    return result;
+  },
   getInventories: async (): Promise<Inventory[]> => {
     const response = await apiClient.get("/inventories");
     return unwrapApiList<InventoryWire>(response.data, "inventories").map(normalizeInventory);

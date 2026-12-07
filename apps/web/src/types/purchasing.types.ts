@@ -1,7 +1,34 @@
+export interface PurchasingOrderSummary {
+  id: string; code: string; status: string; createdAt: string;
+  purchaseRequestId?: string; supplierName?: string; currency?: string;
+  items?: Array<{ingredientId:string|null;quantityOrdered:number;quantityReceived:number;unit:string;unitPrice:string}>;
+  invoices?: Array<{status:string}>;
+  _count?: {receipts:number;discrepancies:number;supplierReturns:number};
+}
 export interface PurchasingOrderItem {
-  id: string; purchaseRequestItemId: string; ingredientId: string;
+  id: string; purchaseRequestItemId: string; ingredientId: string | null;
+  requestItem?: { productId: string | null; inventoryId: string | null;
+    product: {name:string;sku:string} | null;
+    inventory: {unit:string;product:{name:string;sku:string}} | null;
+    ingredient: {name:string;sku:string;baseUnit:string} | null };
   quantityOrdered: number; quantityReceived: number;
   unit: string; conversionToBase: string; unitPrice: string; currency: string;
+}
+export interface PurchasingOrderPreview {
+  createPOAllowed:boolean; supplierId:string; supplierName:string; previewHash:string; total:string;
+  items:Array<{purchaseRequestItemId:string; name:string; ingredientId:string|null; productId:string|null;
+    inventoryId:string|null; quantityOrdered:number; unit:string; baseUnit:string; conversionToBase:string;
+    baseQuantity:string; unitPrice:string; total:string}>;
+}
+export interface PurchasingOrderEmailPreview {
+  orderId: string; code: string; status: string;
+  to: string; subject: string; body: string; previewHash: string;
+  canSend: boolean; smtpEnabled: boolean; blockedReason: string | null;
+  canEditRecipient: boolean; supplierEmail: string; recipientRevision: string;
+  contentSource: 'TEMPLATE' | 'DRAFT' | 'SEND_SNAPSHOT' | 'LEGACY_PREVIEW';
+  defaultSubject: string; defaultBody: string;
+  emailState: 'NOT_SENT' | 'SMTP_ACCEPTED' | 'SUBMISSION_RESERVED' | 'UNKNOWN';
+  lastAttemptAt: string | null; externalDeliveryVerified: false;
 }
 export interface PurchasingOrder {
   id: string; code: string; status: string; currency: string; supplierId: string;

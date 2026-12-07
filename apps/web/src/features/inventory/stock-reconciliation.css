@@ -1,0 +1,26 @@
+.stock-reconcile{display:grid;grid-template-columns:minmax(0,1fr);gap:1.25rem;min-width:0;color:var(--admin-ink);container-type:inline-size}
+.stock-reconcile h1{font:600 clamp(1.7rem,2.5vw,2.3rem) "Playfair Display",Georgia,serif}
+.stock-reconcile h2{font:600 1.3rem "Playfair Display",Georgia,serif;margin:0 0 .9rem}
+.stock-reconcile p{font-size:.875rem;color:var(--admin-muted);line-height:1.65;margin:.5rem 0}
+.sr-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;align-items:start}
+.sr-panel{min-width:0;border:1px solid var(--admin-line);background:var(--admin-panel);padding:clamp(1rem,2vw,1.5rem);border-radius:.65rem}
+.sr-form{display:grid;gap:.9rem}
+.sr-form label{display:grid;gap:.35rem;font-size:.85rem;font-weight:600}
+.sr-form :is(input:not([type=checkbox]),select,textarea){width:100%;padding:.65rem;border:1px solid var(--admin-line);background:var(--admin-paper);color:var(--admin-ink);border-radius:.35rem}
+.sr-form textarea{min-height:82px;resize:vertical}
+.sr-form .sr-confirm{display:flex;align-items:center;gap:.6rem}
+.sr-primary{min-height:44px;background:var(--admin-primary);color:var(--admin-on-primary);border-radius:.35rem;font-weight:650;padding:.65rem}
+.sr-primary:disabled{opacity:.5;cursor:not-allowed}
+.sr-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;margin-bottom:1rem}
+.sr-metrics>div{padding:1rem;background:var(--admin-soft);border:1px solid var(--admin-line);border-radius:.4rem;overflow-wrap:anywhere}
+.sr-metrics span{display:block;color:var(--admin-muted);font-size:.8rem}
+.sr-metrics strong{display:block;font-size:1.35rem;margin-top:.35rem;font-variant-numeric:tabular-nums}
+.sr-negative{color:var(--admin-accent)}
+.stock-reconcile a{text-decoration:underline;font-size:.85rem;color:var(--admin-primary)}
+.sr-heading{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
+.sr-scroll{overflow-x:auto}
+.sr-scroll table{width:100%;min-width:700px;border-collapse:collapse;font-size:.84rem}
+.sr-scroll :is(th,td){padding:.75rem;text-align:left;border-bottom:1px solid var(--admin-line)}
+.stock-reconcile .sr-alert,.stock-reconcile .sr-message{padding:.8rem 1rem;border-left:3px solid var(--admin-accent);background:var(--admin-soft);color:var(--admin-ink)}
+.stock-reconcile .sr-message{border-color:var(--admin-primary)}
+@container(max-width:760px){.sr-grid{grid-template-columns:minmax(0,1fr)}}

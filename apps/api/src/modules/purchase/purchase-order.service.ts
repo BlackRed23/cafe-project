@@ -2,11 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
 import { isIngredientBatchUsable } from '../../common/ingredient-batch-availability';
+import { getUnitConversionFactor, isKnownUnit, normalizeUnitString } from '../../common/unit-conversion';
 import { purchaseService } from './purchase.service';
 import { emailService } from '../email/email.service';
 import nodemailer from 'nodemailer';
 import type {
-    PoCreateInput, PoDispatchInput, PoEmailSendInput, PoDecisionInput, PoCancelInput,
+    PoCreateInput, PoDispatchInput, PoEmailSendInput, PoEmailRecipientInput, PoDecisionInput, PoCancelInput,
     PoSelectSupplierInput, PoReceiptInput, PoDiscrepancyInput, PoReturnInput, PoInvoiceInput,
     PurchasingHoldInput, PurchasingAssignInput, PoOverdeliveryAmendmentInput,
     PoShelfLifeRuleInput, PoCancelResolutionInput, PurchasingAggregationInput
@@ -27,8 +28,13 @@ const lockOrder = async (tx: DB, id: string) => {
     const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "PurchaseOrder" WHERE "id"=${id} FOR UPDATE`;
     if (rows.length !== 1) throw new HttpError(404, 'Không tìm thấy PO.');
 };
-const include = { items: true, events: { orderBy: { createdAt: 'asc' as const } },
-    supplier: { select: { id: true, name: true, email: true, status: true, deletedAt: true } },
+const include = { items: { include: { requestItem: { select: {
+    productId: true, inventoryId: true,
+    product: { select: { name: true, sku: true } },
+    inventory: { select: { unit: true, product: { select: { name: true, sku: true } } } },
+    ingredient: { select: { name: true, sku: true, baseUnit: true } }
+} } } }, events: { orderBy: { createdAt: 'asc' as const } },
+    supplier: { select: { id: true, name: true, email: true, status: true, deletedAt: true, updatedAt: true } },
     receipts: { orderBy: { receivedAt: 'asc' as const } },
     discrepancies: { orderBy: { createdAt: 'asc' as const } },
     supplierReturns: { orderBy: { createdAt: 'asc' as const } },
@@ -41,34 +47,129 @@ const detail = async (tx: DB, id: string) =>
 type OrderDetail = Awaited<ReturnType<typeof detail>>;
 const emailEnabled = () => process.env.PURCHASE_ORDER_SMTP_ENABLED === 'YES';
 const emailAddress = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+const isExampleEmail = (address: string) => {
+    const domain = address.split('@').pop()?.toLowerCase() ?? '';
+    return /(?:^|\.)(?:invalid|test|example|localhost)$/.test(domain) ||
+        /(?:^|\.)example\.(?:com|net|org)$/.test(domain);
+};
+const formatOrderMoney = (value: Prisma.Decimal, currency: string) => {
+    const [whole, fraction] = value.toFixed(2).split('.');
+    const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const decimals = fraction.replace(/0+$/, '');
+    return grouped + (decimals ? ',' + decimals : '') + (currency === 'VND' ? ' đ' : ' ' + currency);
+};
+// Existing immutable order events are sufficient to persist email drafts.
+// A monotonically increasing version is assigned under the PO lock so that
+// simultaneous edits never select a draft by an ambiguous timestamp.
+const latestEmailDraft = (po: OrderDetail) => {
+    let latest: { id: string; version: number; subject: string; body: string } | null = null;
+    for (const entry of po.events) {
+        if (entry.type !== 'PO_EMAIL_DRAFT_UPDATED' || !entry.details || typeof entry.details !== 'object' || Array.isArray(entry.details)) continue;
+        const data = entry.details as Prisma.JsonObject;
+        if (typeof data.version !== 'number' || !Number.isSafeInteger(data.version) || data.version <= 0 ||
+            typeof data.subject !== 'string' || typeof data.body !== 'string') continue;
+        if (!latest || data.version > latest.version)
+            latest = { id: entry.id, version: data.version, subject: data.subject, body: data.body };
+    }
+    return latest;
+};
+const recipientRevision = (po: OrderDetail) => hash({
+    orderId: po.id, orderUpdatedAt: po.updatedAt.toISOString(), recipient: po.recipientEmail,
+    supplierEmail: po.supplier.email, supplierUpdatedAt: po.supplier.updatedAt.toISOString(),
+    draftId: latestEmailDraft(po)?.id ?? null
+});
 /** Use the persisted PO, not the editable/LLM-generated PR draft. The reviewed
  * hash binds the exact recipient, subject, quantities, units and prices. */
 const orderEmailPreview = async (tx: DB, po: OrderDetail) => {
-    const ingredientIds = po.items.flatMap(item => item.ingredientId ? [item.ingredientId] : []);
-    const names = new Map((await tx.ingredient.findMany({
-        where: { id: { in: ingredientIds } }, select: { id: true, name: true, sku: true }
-    })).map(row => [row.id, row]));
     const lines = [...po.items].sort((a, b) => a.id.localeCompare(b.id)).map((item, i) => {
-        const ingredient = item.ingredientId ? names.get(item.ingredientId) : undefined;
-        const label = ingredient ? ingredient.name + ' (' + ingredient.sku + ')' : item.ingredientId ?? item.purchaseRequestItemId;
-        return `${i + 1}. ${label}: ${item.quantityOrdered} ${item.unit}; đơn giá ${item.unitPrice.toFixed(2)} ${po.currency}; thành tiền ${item.unitPrice.mul(item.quantityOrdered).toFixed(2)} ${po.currency}.`;
+        const product = item.requestItem.ingredient ?? item.requestItem.product ?? item.requestItem.inventory?.product;
+        const label = product ? product.name + ' (' + product.sku + ')' : 'Mặt hàng chưa xác định';
+        const baseUnit = item.requestItem.ingredient?.baseUnit ?? item.requestItem.inventory?.unit;
+        const conversion = baseUnit && (!item.conversionToBase.eq(1) || item.unit !== baseUnit)
+            ? '\n   Quy cách: 1 ' + item.unit + ' = ' + item.conversionToBase.toString().replace('.', ',') + ' ' + baseUnit : '';
+        return `${i + 1}. ${label}\n   Số lượng đặt: ${item.quantityOrdered.toLocaleString('vi-VN')} ${item.unit}${conversion}\n   Đơn giá: ${formatOrderMoney(item.unitPrice, po.currency)}/${item.unit}\n   Thành tiền: ${formatOrderMoney(item.unitPrice.mul(item.quantityOrdered), po.currency)}`;
     });
     const total = po.items.reduce((sum, item) => sum.add(item.unitPrice.mul(item.quantityOrdered)), zero);
-    const to = po.recipientEmail?.trim() ?? '';
-    const subject = 'Đơn mua hàng ' + po.code;
-    const body = [
-        'Kính gửi ' + po.supplierName + ',', '', 'Đơn mua hàng: ' + po.code,
-        'Mã yêu cầu: ' + po.purchaseRequestId, '', ...lines, '',
-        'Tổng giá trị đơn mua: ' + total.toFixed(2) + ' ' + po.currency,
-        '', 'Vui lòng phản hồi mã đơn mua, khả năng cung ứng, thời gian giao hàng, hạn sử dụng và mọi thay đổi về điều kiện mua.',
-        'Trân trọng.'
+    const defaultSubject = 'Đặt hàng - ' + po.code;
+    const defaultBody = [
+        'Kính gửi ' + po.supplierName + ',', '',
+        'Chúng tôi gửi Quý nhà cung cấp thông tin đặt hàng như sau:', '',
+        'Mã đơn mua: ' + po.code,
+        'Ngày lập: ' + po.createdAt.toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }), '',
+        'CHI TIẾT ĐẶT HÀNG', '', lines.join('\n\n'), '',
+        'Tổng giá trị đơn mua: ' + formatOrderMoney(total, po.currency), '',
+        'Vui lòng xác nhận số lượng có thể cung ứng, thời gian giao hàng dự kiến và hạn sử dụng của hàng giao. Nếu có thay đổi về giá hoặc quy cách, vui lòng phản hồi trước khi giao hàng.',
+        '', 'Xin cảm ơn Quý nhà cung cấp.', 'Trân trọng.'
     ].join('\n');
+    const attempt = [...po.dispatchAttempts].reverse().find(row => row.mode === 'SMTP');
+    const draft = latestEmailDraft(po);
+    const reserved = attempt ? po.events.find(entry =>
+        entry.type === 'SMTP_SUBMISSION_RESERVED' && entry.requestId === attempt.requestId) : undefined;
+    const reservedDetails = reserved?.details;
+    const snapshot = reservedDetails && typeof reservedDetails === 'object' && !Array.isArray(reservedDetails)
+        ? (reservedDetails as Prisma.JsonObject).emailSnapshot : null;
+    const sentContent = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) &&
+        typeof snapshot.to === 'string' && typeof snapshot.subject === 'string' && typeof snapshot.body === 'string'
+        ? { to: snapshot.to, subject: snapshot.subject, body: snapshot.body } : null;
+    const to = sentContent?.to ?? po.recipientEmail?.trim() ?? '';
+    const subject = sentContent?.subject ?? draft?.subject ?? defaultSubject;
+    const body = sentContent?.body ?? draft?.body ?? defaultBody;
+    const contentSource = sentContent ? 'SEND_SNAPSHOT' as const : attempt ? 'LEGACY_PREVIEW' as const :
+        draft ? 'DRAFT' as const : 'TEMPLATE' as const;
     const previewHash = hash({ orderId: po.id, to, subject, body });
-    const canSend = po.status === 'CREATED' && po.items.length > 0 && emailEnabled() &&
-        emailAddress.test(to) && po.supplier.status === 'ACTIVE' && !po.supplier.deletedAt &&
-        po.supplier.email?.trim() === to && !po.dispatchAttempts.some(row => row.mode === 'SMTP');
+    const emailState = !attempt ? 'NOT_SENT' : attempt.providerStatus === 'SMTP_ACCEPTED' ? 'SMTP_ACCEPTED' :
+        attempt.providerStatus === 'SUBMISSION_RESERVED' ? 'SUBMISSION_RESERVED' : 'UNKNOWN';
+    const editableOrder = po.status === 'CREATED' && po.dispatchAttempts.length === 0 &&
+        !po.supplier.deletedAt && po.supplier.status === 'ACTIVE';
+    const request = editableOrder ? await tx.purchaseRequest.findUnique({
+        where: { id: po.purchaseRequestId },
+        select: { status: true, approvedBy: true, approvedAt: true, supplierId: true }
+    }) : null;
+    const approvedRequest = !!request && request.status === 'APPROVED' &&
+        !!request.approvedBy && !!request.approvedAt && request.supplierId === po.supplierId;
+    const canEditRecipient = editableOrder && approvedRequest;
+    let blockedReason: string | null = null;
+    if (emailState === 'SMTP_ACCEPTED')
+        blockedReason = 'Máy chủ gửi thư đã tiếp nhận email này. Không gửi lại; cần chờ nhà cung cấp phản hồi.';
+    else if (attempt)
+        blockedReason = 'Lần gửi email trước chưa xác nhận được kết quả cuối cùng. Cần đối soát, không gửi lại.';
+    else if (po.status !== 'CREATED')
+        blockedReason = 'Đơn mua không còn ở trạng thái mới lập nên không thể gửi email đặt hàng lần đầu.';
+    else if (!po.items.length)
+        blockedReason = 'Đơn mua chưa có mặt hàng.';
+    else if (po.items.some(item => !item.ingredientId))
+        blockedReason = 'Đã có nội dung email cho sản phẩm đóng gói, nhưng chưa hỗ trợ gửi đơn và xử lý giao nhận của loại kho này.';
+    else if (po.supplier.deletedAt || po.supplier.status !== 'ACTIVE')
+        blockedReason = 'Nhà cung cấp ' + po.supplierName + ' không còn hoạt động.';
+    else if (!emailAddress.test(to))
+        blockedReason = 'Đơn mua chưa có địa chỉ email hợp lệ. Chọn Sửa email để bổ sung người nhận.';
+    else if (isExampleEmail(to))
+        blockedReason = 'Email ' + to + ' là địa chỉ mẫu, không thể nhận thư thật. Chọn Sửa email và lưu địa chỉ hợp lệ.';
+    else if (po.supplier.email?.trim() !== to)
+        blockedReason = 'Email nhà cung cấp đã thay đổi. Chọn Sửa email để đồng bộ địa chỉ cho đơn mua chưa gửi.';
+    else {
+        if (!approvedRequest)
+            blockedReason = 'Yêu cầu nhập không còn phê duyệt hợp lệ hoặc nhà cung cấp không khớp đơn mua.';
+        else {
+            try {
+                await eligibleSupplier(tx, po.supplierId, [...new Set(po.items.map(item => item.ingredientId!))]);
+            } catch (error) {
+                if (!(error instanceof HttpError)) throw error;
+                blockedReason = error.message;
+            }
+        }
+        if (!blockedReason && !emailEnabled())
+            blockedReason = 'Hệ thống chưa bật chức năng gửi email đặt hàng thật. Liên hệ quản trị viên để bật gửi email PO.';
+        if (!blockedReason && (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS))
+            blockedReason = 'Hệ thống chưa cấu hình đầy đủ dịch vụ gửi email. Liên hệ quản trị viên kiểm tra cấu hình.';
+    }
+    const canSend = blockedReason === null;
     return { orderId: po.id, code: po.code, status: po.status, to, subject, body, previewHash,
-        smtpEnabled: emailEnabled(), canSend, externalDeliveryVerified: false as const };
+        blockedReason, emailState, lastAttemptAt: attempt?.createdAt ?? null,
+        smtpEnabled: emailEnabled(), canSend, canEditRecipient,
+        supplierEmail: po.supplier.email ?? '', recipientRevision: recipientRevision(po),
+        contentSource, defaultSubject, defaultBody,
+        externalDeliveryVerified: false as const };
 };
 const demand = async (tx: DB, id: string) =>
     tx.purchaseRequest.findUniqueOrThrow({ where: { id },
@@ -96,19 +197,123 @@ const event = async (tx: DB, orderId: string, requestId: string, type: string, a
     return false;
 };
 const eligibleSupplier = async (tx: DB, supplierId: string, ingredientIds: string[]) => {
-    const supplier = await tx.supplier.findFirst({ where: { id: supplierId, status: 'ACTIVE', deletedAt: null },
+    const supplier = await tx.supplier.findUnique({ where: { id: supplierId },
         include: { ingredients: { where: { ingredientId: { in: ingredientIds } } } } });
-    if (!supplier) throw new HttpError(409, 'Không có nhà cung cấp đang hoạt động.');
-    if (ingredientIds.some(id => !supplier.ingredients.some(row => row.ingredientId === id &&
-        row.conversionQuantity.gt(0) && row.conversionTargetUnit.length > 0))) {
-        throw new HttpError(409, 'Nhà cung cấp chưa có quy cách hợp lệ cho nguyên liệu được đặt.');
-    }
+    if (!supplier || supplier.deletedAt)
+        throw new HttpError(409, 'Nhà cung cấp đã chọn không còn tồn tại hoặc đã bị xóa.', 'PO_SUPPLIER_NOT_FOUND');
+    if (supplier.status !== 'ACTIVE')
+        throw new HttpError(409, 'Nhà cung cấp ' + supplier.name + ' đang ngừng hoạt động.', 'PO_SUPPLIER_INACTIVE');
     const ingredients = await tx.ingredient.findMany({ where: { id: { in: ingredientIds }, isActive: true, deletedAt: null } });
-    if (ingredients.length !== ingredientIds.length || ingredients.some(i => {
-        const link = supplier.ingredients.find(x => x.ingredientId === i.id)!;
-        return link.conversionTargetUnit !== i.baseUnit;
-    })) throw new HttpError(409, 'Quy cách cung ứng không đúng đơn vị cơ sở nguyên liệu.');
+    if (ingredients.length !== ingredientIds.length) {
+        const missing = ingredientIds.filter(id => !ingredients.some(i => i.id === id));
+        const inactive = await tx.ingredient.findMany({ where: { id: { in: missing } }, select: { id: true, name: true } });
+        const names = missing.map(id => inactive.find(row => row.id === id)?.name || id);
+        throw new HttpError(409, 'Nguyên liệu không còn hoạt động hoặc không tồn tại: ' + names.join(', ') + '.', 'PO_INGREDIENT_UNAVAILABLE');
+    }
+    for (const ingredient of ingredients) {
+        const prefix = supplier.name + ' — ' + ingredient.name + ': ';
+        const link = supplier.ingredients.find(x => x.ingredientId === ingredient.id);
+        if (!link) throw new HttpError(409, prefix + 'chưa có liên kết cung cấp. Hãy bổ sung tại trang Nhà cung cấp.', 'PO_SUPPLIER_LINK_MISSING');
+        if (!link.conversionQuantity.gt(0))
+            throw new HttpError(409, prefix + 'số lượng quy đổi trong mỗi đơn vị mua phải lớn hơn 0.', 'PO_CONVERSION_QUANTITY_INVALID');
+        if (!link.conversionTargetUnit || link.conversionTargetUnit !== ingredient.baseUnit)
+            throw new HttpError(409, prefix + 'đơn vị quy đổi đang là ' + (link.conversionTargetUnit || 'chưa nhập') +
+                ', phải là ' + ingredient.baseUnit + ' theo kho. Hãy sửa quy cách tại trang Nhà cung cấp.', 'PO_CONVERSION_UNIT_MISMATCH');
+    }
     return supplier;
+};
+const requireApprovedDemand = (r: Awaited<ReturnType<typeof demand>>) => {
+    if (r.status !== 'APPROVED' || !r.approvedBy || !r.approvedAt)
+        throw new HttpError(409, 'Yêu cầu nhập hàng chưa có phê duyệt hợp lệ của ADMIN.', 'PO_REQUEST_NOT_APPROVED');
+};
+/** Shared read-only readiness check and creation preparation. The actual POST
+ * calls this again while holding the PR lock; a successful preview is not authority. */
+const prepareOrder = async (tx: DB, r: Awaited<ReturnType<typeof demand>>) => {
+    const existing = await tx.purchaseOrder.findFirst({ where: {
+        purchaseRequestId: r.id, status: { notIn: ['REJECTED', 'CANCELLED'] }
+    }, select: { code: true } });
+    if (existing) throw new HttpError(409, 'Yêu cầu này đã có đơn mua ' + existing.code + '. Không tạo thêm đơn mua.', 'PO_ALREADY_EXISTS');
+    if (!r.items.length) throw new HttpError(409, 'Yêu cầu nhập hàng chưa có mặt hàng.', 'PO_ITEMS_MISSING');
+    if (!r.supplierId) throw new HttpError(409, 'Yêu cầu nhập hàng chưa được gán nhà cung cấp.', 'PO_SUPPLIER_MISSING');
+    const missingItem = r.items.find(item => !item.ingredientId && !item.productId && !item.inventoryId);
+    if (missingItem) throw new HttpError(409, 'Yêu cầu có dòng hàng chưa xác định được nguyên liệu hoặc sản phẩm.', 'PO_ITEM_REFERENCE_MISSING');
+    const supplier = await eligibleSupplier(tx, r.supplierId,
+        [...new Set(r.items.flatMap(item => item.ingredientId ? [item.ingredientId] : []))]);
+    const poItems = await Promise.all(r.items.map(async item => {
+        const remaining = item.quantity - item.quantityReceived;
+        if (remaining <= 0) throw new HttpError(409, 'Yêu cầu không còn số lượng cần đặt cho một hoặc nhiều mặt hàng.', 'PO_NO_REMAINING_QUANTITY');
+        if (item.ingredientId) {
+            const mapping = supplier.ingredients.find(m => m.ingredientId === item.ingredientId)!;
+            const ingredient = await tx.ingredient.findUniqueOrThrow({ where: { id: item.ingredientId }, select: { name: true, baseUnit: true } });
+            return { purchaseRequestItemId: item.id, ingredientId: item.ingredientId,
+                quantityOrdered: remaining, unit: mapping.purchaseUnit,
+                conversionToBase: mapping.conversionQuantity, unitPrice: item.unitPrice ?? zero,
+                name: ingredient.name, baseUnit: ingredient.baseUnit, productId: null, inventoryId: null };
+        }
+        // Product PR quantities and prices are stored in inventory units.
+        // A PO is expressed in supplier purchase units, without rounding up
+        // an already approved demand or changing its approved total.
+        const inventory = item.inventoryId ? await tx.inventory.findUnique({
+            where: { id: item.inventoryId },
+            include: { product: { select: { id: true, name: true, isActive: true, requiresRecipe: true, deletedAt: true, pendingDeleteUntil: true } } }
+        }) : null;
+        if (!inventory || (item.productId && item.productId !== inventory.productId))
+            throw new HttpError(409, 'Dòng sản phẩm chưa có liên kết kho đúng với yêu cầu đã duyệt.', 'PO_PRODUCT_INVENTORY_INVALID');
+        const product = inventory.product;
+        const prefix = supplier.name + ' — ' + product.name + ': ';
+        if (!product.isActive || product.requiresRecipe || product.deletedAt || product.pendingDeleteUntil)
+            throw new HttpError(409, prefix + 'sản phẩm đóng gói không còn hoạt động hoặc đang chờ xóa.', 'PO_PRODUCT_UNAVAILABLE');
+        const mapping = await tx.supplierProduct.findUnique({ where: {
+            supplierId_productId: { supplierId: supplier.id, productId: product.id }
+        } });
+        if (!mapping) throw new HttpError(409, prefix + 'chưa có liên kết cung cấp sản phẩm.', 'PO_SUPPLIER_LINK_MISSING');
+        if (!mapping.purchaseUnit?.trim())
+            throw new HttpError(409, prefix + 'chưa có đơn vị đặt hàng.', 'PO_PURCHASE_UNIT_MISSING');
+        if (mapping.conversionTargetUnit !== inventory.unit)
+            throw new HttpError(409, prefix + 'đơn vị quy đổi phải là ' + inventory.unit + ' theo kho; hiện đang là ' +
+                (mapping.conversionTargetUnit || 'chưa nhập') + '.', 'PO_CONVERSION_UNIT_MISMATCH');
+        const factor = mapping.conversionQuantity;
+        if (factor === null || !Number.isSafeInteger(factor) || factor <= 0 || factor > 2147483647)
+            throw new HttpError(409, prefix + 'số lượng trong mỗi đơn vị đặt hàng phải là số nguyên dương hợp lệ.', 'PO_CONVERSION_QUANTITY_INVALID');
+        const purchaseUnit = mapping.purchaseUnit.trim();
+        if (normalizeUnitString(purchaseUnit) === normalizeUnitString(inventory.unit) || isKnownUnit(purchaseUnit)) {
+            let standardValid = false;
+            try { standardValid = getUnitConversionFactor(purchaseUnit, inventory.unit).eq(factor); } catch { /* incompatible units */ }
+            if (!standardValid) throw new HttpError(409, prefix + 'quy cách không đúng quy đổi chuẩn giữa các đơn vị.', 'PO_CONVERSION_QUANTITY_INVALID');
+        }
+        if (!Number.isSafeInteger(mapping.minOrderQuantity) || mapping.minOrderQuantity <= 0)
+            throw new HttpError(409, prefix + 'chưa có số lượng đặt tối thiểu hợp lệ.', 'PO_MOQ_INVALID');
+        if (remaining < mapping.minOrderQuantity)
+            throw new HttpError(409, prefix + 'số lượng còn đặt ' + remaining + ' ' + inventory.unit +
+                ' thấp hơn MOQ hiện tại ' + mapping.minOrderQuantity + ' ' + inventory.unit + '. Cần xem xét lại yêu cầu.', 'PO_MOQ_NOT_MET');
+        if (remaining % factor !== 0)
+            throw new HttpError(409, prefix + remaining + ' ' + inventory.unit + ' không chia hết cho quy cách 1 ' +
+                purchaseUnit + ' = ' + factor + ' ' + inventory.unit + '. Cần xem xét lại yêu cầu, không tự làm tròn tăng số lượng.', 'PO_PACK_QUANTITY_MISMATCH');
+        if (!item.unitPrice?.gt(0) || !mapping.price.gt(0))
+            throw new HttpError(409, prefix + 'thiếu giá nhập hợp lệ trong yêu cầu hoặc liên kết nhà cung cấp.', 'PO_PRICE_INVALID');
+        if (!mapping.price.eq(item.unitPrice))
+            throw new HttpError(409, prefix + 'giá nhập hiện tại ' + mapping.price.toFixed(2) + ' đ/' + inventory.unit +
+                ' khác giá đã duyệt ' + item.unitPrice.toFixed(2) + ' đ/' + inventory.unit + '. Cần xem xét lại yêu cầu.', 'PO_PRICE_CHANGED');
+        const packPrice = item.unitPrice.mul(factor);
+        if (packPrice.gt('9999999999.99'))
+            throw new HttpError(409, prefix + 'giá mỗi đơn vị đặt hàng vượt giới hạn lưu trữ.', 'PO_PRICE_INVALID');
+        return { purchaseRequestItemId: item.id, ingredientId: null,
+            quantityOrdered: remaining / factor, unit: purchaseUnit,
+            conversionToBase: new Prisma.Decimal(factor), unitPrice: packPrice,
+            name: product.name, baseUnit: inventory.unit, productId: product.id, inventoryId: inventory.id };
+    }));
+    const previewItems = poItems.map(item => ({
+        purchaseRequestItemId: item.purchaseRequestItemId, name: item.name,
+        ingredientId: item.ingredientId, productId: item.productId, inventoryId: item.inventoryId,
+        quantityOrdered: item.quantityOrdered, unit: item.unit, baseUnit: item.baseUnit,
+        conversionToBase: item.conversionToBase.toString(),
+        baseQuantity: item.conversionToBase.mul(item.quantityOrdered).toString(),
+        unitPrice: item.unitPrice.toFixed(2), total: item.unitPrice.mul(item.quantityOrdered).toFixed(2)
+    })).sort((a, b) => a.purchaseRequestItemId.localeCompare(b.purchaseRequestItemId));
+    const total = poItems.reduce((sum, item) => sum.add(item.unitPrice.mul(item.quantityOrdered)), zero).toFixed(2);
+    const previewHash = hash({ requestId: r.id, approvedAt: r.approvedAt?.toISOString(), supplierId: supplier.id,
+        currency: 'VND', items: previewItems, total });
+    return { supplier, poItems, previewItems, total, previewHash };
 };
 const evidenceAt = (poCreated: Date, input: PoDecisionInput | PoCancelResolutionInput): Date => {
     const observed = input.observedAt ? new Date(input.observedAt) : new Date();
@@ -201,6 +406,27 @@ export const purchaseOrderService = {
                 include: { items: true, supplier: true } }), replayed: false };
         }, { timeout: 20000 });
     },
+    async list(actor: Actor) {
+        if (actor.role === 'STAFF') {
+            // Operational identifiers only; never expose supplier, prices or invoice data.
+            return prisma.purchaseOrder.findMany({
+                where: { status: { in: ['CONFIRMED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'COMPLETED'] } },
+                select: { id: true, code: true, status: true, createdAt: true },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }]
+            });
+        }
+        onlyAdmin(actor);
+        return prisma.purchaseOrder.findMany({
+            select: { id: true, code: true, status: true, createdAt: true, purchaseRequestId: true,
+                supplierName: true, currency: true,
+                items: { select: { ingredientId: true, quantityOrdered: true, quantityReceived: true, unit: true, unitPrice: true } },
+                invoices: { select: { status: true }, orderBy: { createdAt: 'desc' } },
+                _count: { select: { receipts: true, discrepancies: true, supplierReturns: true } }
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }]
+        });
+    },
+
     async get(id: string, actor: Actor) {
         onlyAdmin(actor);
         return prisma.$transaction(tx => detail(tx, id));
@@ -215,12 +441,62 @@ export const purchaseOrderService = {
         }, { isolationLevel: 'RepeatableRead' });
     },
 
+    /** Explicit ADMIN draft edit before the first dispatch. The saved
+     * correspondence is separate from approved quantities and prices. */
+    async updateEmailRecipient(id: string, input: PoEmailRecipientInput, actor: Actor) {
+        onlyAdmin(actor);
+        const email = input.email.trim();
+        const hasContent = input.subject !== undefined && input.body !== undefined;
+        const eventType = hasContent ? 'PO_EMAIL_DRAFT_UPDATED' : 'PO_EMAIL_RECIPIENT_UPDATED';
+        return orderTransaction(id, async (tx, po) => {
+            const previous = await tx.purchaseOrderEvent.findUnique({ where: { requestId: input.requestId } });
+            if (previous) {
+                await event(tx, id, input.requestId, eventType, actor, input, {});
+                return orderEmailPreview(tx, po);
+            }
+            const preview = await orderEmailPreview(tx, po);
+            if (!preview.canEditRecipient)
+                throw new HttpError(409, 'Chỉ sửa email của đơn mua đã duyệt, chưa gửi và chưa có lần điều phối nào.', 'PO_EMAIL_EDIT_NOT_ALLOWED');
+            if (preview.recipientRevision !== input.recipientRevision)
+                throw new HttpError(409, 'Email hoặc đơn mua đã thay đổi. Hãy kiểm tra lại trước khi lưu.', 'PO_EMAIL_EDIT_STALE');
+            const recipientChanged = email !== (po.recipientEmail?.trim() ?? '');
+            const supplierChanged = email !== (po.supplier.email?.trim() ?? '');
+            const syncSupplier = supplierChanged && (recipientChanged || input.confirmSupplierEmailUpdate);
+            if ((recipientChanged || syncSupplier) && (!emailAddress.test(email) || isExampleEmail(email)))
+                throw new HttpError(400, 'Nhập địa chỉ email thật, đúng định dạng; không sử dụng địa chỉ mẫu.', 'PO_EMAIL_RECIPIENT_INVALID');
+            if (syncSupplier && !input.confirmSupplierEmailUpdate)
+                throw new HttpError(400, 'Cần xác nhận cập nhật email liên hệ của nhà cung cấp.', 'PO_EMAIL_SUPPLIER_CONFIRM_REQUIRED');
+            if (syncSupplier) {
+                // Compare the supplier revision on write to prevent overwriting
+                // a concurrent contact edit from supplier management.
+                const updated = await tx.supplier.updateMany({
+                    where: { id: po.supplierId, status: 'ACTIVE', deletedAt: null,
+                        email: po.supplier.email, updatedAt: po.supplier.updatedAt },
+                    data: { email }
+                });
+                if (updated.count !== 1)
+                    throw new HttpError(409, 'Thông tin nhà cung cấp vừa thay đổi. Hãy tải lại email.', 'PO_EMAIL_EDIT_STALE');
+            }
+            if (recipientChanged)
+                await tx.purchaseOrder.update({ where: { id }, data: { recipientEmail: email } });
+            const priorDraft = latestEmailDraft(po);
+            await event(tx, id, input.requestId, eventType, actor, input, {
+                supplierId: po.supplierId, previousRecipient: po.recipientEmail,
+                previousSupplierEmail: po.supplier.email, recipient: email,
+                supplierEmailUpdated: syncSupplier,
+                ...(hasContent ? { version: (priorDraft?.version ?? 0) + 1,
+                    subject: input.subject!, body: input.body! } : {})
+            });
+            return orderEmailPreview(tx, await detail(tx, id));
+        });
+    },
+
     /** Manual ADMIN action only. Commit an attempt before SMTP; a crash,
      * timeout or ambiguous result must never cause an automatic second send.
      * SMTP acceptance is NOT delivery or supplier confirmation. */
     async sendEmail(id: string, input: PoEmailSendInput, actor: Actor) {
         onlyAdmin(actor);
-        if (!emailEnabled()) throw new HttpError(409, 'Gửi email thật từ PO chưa được bật.', 'BLOCKED_POLICY');
+        if (!emailEnabled()) throw new HttpError(409, 'Hệ thống chưa bật chức năng gửi email đặt hàng thật.', 'BLOCKED_POLICY');
         const smtp = await emailService.getSmtpConfig();
         const prepared = await orderTransaction(id, async (tx, po) => {
             const old = await tx.purchaseDispatchAttempt.findUnique({ where: { requestId: input.requestId } });
@@ -231,14 +507,13 @@ export const purchaseOrderService = {
                     throw new HttpError(409, 'requestId đã được dùng khác nội dung.');
                 return { order: po, attempt: old, preview: null, replayed: true };
             }
-            const request = await demand(tx, po.purchaseRequestId);
-            const preview = await orderEmailPreview(tx, po);
-            if (request.status !== 'APPROVED' || !request.approvedBy || !request.approvedAt ||
-                request.supplierId !== po.supplierId || !preview.canSend || preview.previewHash !== input.previewHash)
-                throw new HttpError(409, 'PO hoặc nội dung email không còn hợp lệ; hãy tải lại và đối chiếu.');
             if (po.items.some(item => !item.ingredientId))
-                throw new HttpError(409, 'Chưa xác minh hợp đồng gửi PO cho mặt hàng ngoài kho nguyên liệu.');
-            await eligibleSupplier(tx, po.supplierId, po.items.map(item => item.ingredientId!));
+                throw new HttpError(409, 'Chưa hỗ trợ gửi email đặt mua và nhận hàng theo PO sản phẩm đóng gói.', 'PO_PRODUCT_FULFILLMENT_UNSUPPORTED');
+            const preview = await orderEmailPreview(tx, po);
+            if (!preview.canSend)
+                throw new HttpError(409, preview.blockedReason || 'Đơn mua chưa đủ điều kiện gửi email.');
+            if (preview.previewHash !== input.previewHash)
+                throw new HttpError(409, 'Nội dung email đã thay đổi. Hãy xem lại email trước khi gửi.');
             const attempt = await tx.purchaseDispatchAttempt.create({ data: {
                 requestId: input.requestId, purchaseOrderId: id,
                 attemptNumber: po.dispatchAttempts.length + 1, dispatchIdentity: preview.previewHash,
@@ -246,7 +521,9 @@ export const purchaseOrderService = {
                 requestedById: actor.id
             } });
             await event(tx, id, input.requestId, 'SMTP_SUBMISSION_RESERVED', actor, input,
-                { previewHash: preview.previewHash, attemptId: attempt.id, externalDeliveryVerified: false });
+                { previewHash: preview.previewHash, attemptId: attempt.id,
+                    emailSnapshot: { to: preview.to, subject: preview.subject, body: preview.body },
+                    externalDeliveryVerified: false });
             await tx.purchaseOrder.update({ where: { id }, data: { status: 'DISPATCH_UNKNOWN' } });
             return { order: await detail(tx, id), attempt, preview, replayed: false };
         });
@@ -287,48 +564,44 @@ export const purchaseOrderService = {
         });
     },
 
+    async checkCreate(requestId: string, actor: Actor) {
+        onlyAdmin(actor);
+        return prisma.$transaction(async tx => {
+            if (!await tx.purchaseRequest.findUnique({ where: { id: requestId }, select: { id: true } }))
+                throw new HttpError(404, 'Không tìm thấy yêu cầu nhập hàng.');
+            const r = await demand(tx, requestId);
+            requireApprovedDemand(r);
+            const { supplier, previewItems, total, previewHash } = await prepareOrder(tx, r);
+            return { createPOAllowed: true, supplierId: supplier.id, supplierName: supplier.name, items: previewItems, total, previewHash };
+        }, { isolationLevel: 'RepeatableRead' });
+    },
+
     async create(input: PoCreateInput, actor: Actor) {
         onlyAdmin(actor);
         return prisma.$transaction(async tx => {
             await lockRequest(tx, input.purchaseRequestId);
             const r = await demand(tx, input.purchaseRequestId);
-            if (r.status !== 'APPROVED' || !r.approvedBy || !r.approvedAt)
-                throw new HttpError(409, 'Chỉ tạo PO khi Purchase Request đã được ADMIN phê duyệt.');
+            requireApprovedDemand(r);
             const replay = await tx.purchaseOrderEvent.findUnique({ where: { requestId: input.requestId } });
             if (replay) {
                 if (replay.type !== 'CREATED' || replay.actorId !== actor.id ||
                     replay.payloadHash !== hash(input)) throw new HttpError(409, 'requestId đã dùng cho nội dung khác.');
                 return { order: await detail(tx, replay.purchaseOrderId), replayed: true };
             }
-            const existing = await tx.purchaseOrder.findMany({ where: { purchaseRequestId: r.id },
-                orderBy: { createdAt: 'desc' }, include: { items: true } });
-            if (existing.some(po => !['REJECTED', 'CANCELLED'].includes(po.status)))
-                throw new HttpError(409, 'Đã có PO đang xử lý cho yêu cầu này.');
-            const ids = [...new Set(r.items.flatMap(i => i.ingredientId ? [i.ingredientId] : []))];
-            if (!r.supplierId) throw new HttpError(409, 'Phải chọn nhà cung cấp trước khi tạo PO.');
-            const supplier = await eligibleSupplier(tx, r.supplierId, ids);
-            const poItems = r.items.map(item => {
-                const remaining = item.quantity - item.quantityReceived;
-                if (remaining <= 0) throw new HttpError(409, 'Yêu cầu không còn số lượng cần đặt.');
-                const mapping = supplier.ingredients.find(m => m.ingredientId === item.ingredientId);
-                if (item.ingredientId && !mapping) throw new HttpError(409, 'Nhà cung cấp không hỗ trợ nguyên liệu.');
-                if (!item.ingredientId) throw new HttpError(409, 'PO mới hỗ trợ yêu cầu nguyên liệu; Inventory legacy dùng luồng cũ.');
-                return {
-                    purchaseRequestItemId: item.id, ingredientId: item.ingredientId,
-                    quantityOrdered: remaining, unit: mapping!.purchaseUnit,
-                    conversionToBase: mapping!.conversionQuantity,
-                    unitPrice: item.unitPrice ?? zero, currency: input.currency
-                };
-            });
+            const { supplier, poItems, previewItems, previewHash } = await prepareOrder(tx, r);
+            if (poItems.some(item => !item.ingredientId) && !input.previewHash)
+                throw new HttpError(409, 'Vui lòng kiểm tra và xác nhận quy cách, số lượng và đơn giá của đơn mua sản phẩm đóng gói trước khi tạo.', 'PO_PREVIEW_REQUIRED');
+            if (input.previewHash && input.previewHash !== previewHash)
+                throw new HttpError(409, 'Quy cách, giá hoặc số lượng đặt hàng đã thay đổi. Hãy kiểm tra và xác nhận lại đơn mua.', 'PO_PREVIEW_CHANGED');
             const po = await tx.purchaseOrder.create({ data: {
                 code: 'PO-' + randomUUID(), purchaseRequestId: r.id,
                 supplierId: supplier.id, supplierName: supplier.name,
                 recipientEmail: supplier.email, currency: input.currency, createdById: actor.id,
-                items: { create: poItems }
+                items: { create: poItems.map(({ name, baseUnit, productId, inventoryId, ...item }) => ({ ...item, currency: input.currency })) }
             } });
             await event(tx, po.id, input.requestId, 'CREATED', actor, input,
                 { supplierId: supplier.id, purchaseRequestId: r.id, currency: input.currency,
-                    approvedBy: r.approvedBy, approvedAt: r.approvedAt.toISOString() });
+                    approvedBy: r.approvedBy!, approvedAt: r.approvedAt!.toISOString(), items: previewItems });
             return { order: await detail(tx, po.id), replayed: false };
         }, { timeout: 20000 });
     },
@@ -346,6 +619,8 @@ export const purchaseOrderService = {
             }
             if (!['CREATED', 'DISPATCH_UNKNOWN', 'SANDBOX_SENT'].includes(order.status))
                 throw new HttpError(409, 'PO không ở trạng thái có thể chuẩn bị/gửi thử.');
+            if (order.items.some(item => !item.ingredientId))
+                throw new HttpError(409, 'Đơn mua sản phẩm đóng gói đã được hỗ trợ lập chứng từ; bước điều phối và nhận hàng chưa được nghiệm thu.', 'PO_PRODUCT_FULFILLMENT_UNSUPPORTED');
             if (order.dispatchAttempts.some(row => row.mode === 'SMTP'))
                 throw new HttpError(409, 'PO đã có lần gửi SMTP; cần đối soát, không điều phối lại.');
             const preview = input.previewHash ? await orderEmailPreview(tx, order) : null;
@@ -390,7 +665,12 @@ export const purchaseOrderService = {
                     externalConfirmation: 'ADMIN_ATTESTATION_NOT_INDEPENDENTLY_VERIFIED' };
             }
             if (!['CREATED', 'SANDBOX_SENT', 'DISPATCH_UNKNOWN', 'SMTP_SUBMITTED'].includes(po.status))
-                throw new HttpError(409, 'PO đã được xác nhận/từ chối hoặc đã kết thúc.');
+                throw new HttpError(409, 'Đơn mua đã được xác nhận, từ chối hoặc đã kết thúc.');
+            if (po.items.some(item => !item.ingredientId))
+                throw new HttpError(409, 'Chưa hỗ trợ xác nhận giao hàng và nhập kho theo đơn mua sản phẩm đóng gói.', 'PO_PRODUCT_FULFILLMENT_UNSUPPORTED');
+            if (po.status !== 'SMTP_SUBMITTED' || !po.dispatchAttempts.some(attempt =>
+                attempt.mode === 'SMTP' && attempt.providerStatus === 'SMTP_ACCEPTED'))
+                throw new HttpError(409, 'Chưa xác nhận được email đặt hàng đã được máy chủ gửi thư tiếp nhận. Phải gửi email từ đơn mua trước khi xác nhận giao hàng.', 'PO_EMAIL_NOT_SENT');
             const evidence = await captureSupplierEvidence(tx, po, input, actor, 'CONFIRMED');
             await event(tx, id, input.requestId, 'MANUAL_CONFIRM', actor, input,
                 { evidenceReference: input.evidenceReference, reason: input.reason, ...evidence });
@@ -448,6 +728,8 @@ export const purchaseOrderService = {
                     throw new HttpError(409, 'requestId đã dùng với nội dung khác.');
                 return { request: await demand(tx, requestId), replayed: true };
             }
+            if (r.items.some(item => !item.ingredientId))
+                throw new HttpError(409, 'Chưa hỗ trợ đổi nhà cung cấp sau phê duyệt cho yêu cầu sản phẩm đóng gói.', 'PO_PRODUCT_RESELECT_UNSUPPORTED');
             await eligibleSupplier(tx, input.supplierId, r.items.flatMap(i => i.ingredientId ? [i.ingredientId] : []));
             const supplier = await tx.supplier.findUniqueOrThrow({ where: { id: input.supplierId },
                 include: { ingredients: true } });

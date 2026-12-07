@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { CalendarDays, Coffee, Info, Package, Play, Plus, RefreshCw, Shuffle, Trash2 } from "lucide-react";
-import { productsApi } from "../../api/products.api";
 import { simulateSaleApi } from "../../api/simulateSale.api";
-import type { PendingRestore, SimulationDay, SimulationItem, SimulationPreview, SimulationResult } from "../../api/simulateSale.api";
+import type { PendingRestore, SimulationDay, SimulationItem, SimulationPreview, SimulationResult, SellableSimulationProduct } from "../../api/simulateSale.api";
 import { getErrorMessage } from "../../api/client";
-import type { Product } from "../../types/product.types";
 import { Button } from "../../components/common/Button";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { Loading } from "../../components/common/Loading";
@@ -53,7 +51,7 @@ function scenarioDates(period: Period, start: string, end: string): string[] {
 }
 
 const stockLabel = (kind: "INGREDIENT" | "PRODUCT") => kind === "INGREDIENT" ? "Kho nguyên liệu" : "Kho sản phẩm";
-const productKind = (product?: Product) => product?.requiresRecipe === true ? "INGREDIENT" :
+const productKind = (product?: SellableSimulationProduct) => product?.requiresRecipe === true ? "INGREDIENT" :
   product?.requiresRecipe === false ? "PRODUCT" : undefined;
 
 function StockBadge({ kind }: { kind?: "INGREDIENT" | "PRODUCT" }) {
@@ -66,7 +64,7 @@ function StockBadge({ kind }: { kind?: "INGREDIENT" | "PRODUCT" }) {
 
 export const AdminSimulateSalePage = () => {
   const toast = useToast();
-  const [products, setProducts] = useState<Product[]>([]);
+  const [products, setProducts] = useState<SellableSimulationProduct[]>([]);
   const [pending, setPending] = useState<PendingRestore[]>([]);
   const [catalogReady, setCatalogReady] = useState(false);
   const [restoreReady, setRestoreReady] = useState(false);
@@ -101,11 +99,14 @@ export const AdminSimulateSalePage = () => {
     setCatalogError("");
     setRestoreError("");
     const [catalog, restores] = await Promise.allSettled([
-      productsApi.getProducts(), simulateSaleApi.getPendingRestore()
+      simulateSaleApi.getSellableProducts(), simulateSaleApi.getPendingRestore()
     ]);
     if (catalog.status === "fulfilled") {
-      setProducts(catalog.value.filter(product => product.isActive !== false && !product.deletedAt &&
-        !product.pendingDeleteUntil && typeof product.requiresRecipe === "boolean"));
+      setProducts(catalog.value);
+      const eligibleIds = new Set(catalog.value.map(product => product.id));
+      setManual(previous => eligibleIds.has(previous.productId) ? previous : { ...previous, productId: "" });
+      setItems(previous => previous.map(item => eligibleIds.has(item.productId) ? item : { ...item, productId: "" }));
+      setRandomCount(previous => Math.min(previous, Math.max(1, catalog.value.length)));
       setCatalogReady(true);
     } else {
       setCatalogError("Không tải được danh mục sản phẩm: " + getErrorMessage(catalog.reason));
@@ -415,7 +416,7 @@ export const AdminSimulateSalePage = () => {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div><h2 className="text-base font-bold text-[var(--admin-ink)]">3. Kết quả ghi kho</h2>
             <p className="mt-1 break-all text-xs text-[var(--admin-muted)]">Mã kịch bản: {result.scenarioId}</p></div>
-          <span className="rounded-full bg-[light-dark(#edf6ef,#243b2d)] px-3 py-1.5 text-xs font-semibold text-[light-dark(#245b42,#b4dfc5)]">Backend xác nhận đã ghi</span>
+          <span className="rounded-full bg-[light-dark(#edf6ef,#243b2d)] px-3 py-1.5 text-xs font-semibold text-[light-dark(#245b42,#b4dfc5)]">Hệ thống đã xử lý</span>
         </div>
         <div className="my-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
           {[

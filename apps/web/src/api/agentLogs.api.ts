@@ -149,6 +149,8 @@ const cleanParams = (query?: AgentLogsQuery) => {
   if (query.action?.trim()) params.action = query.action.trim();
   if (query.triggerType?.trim()) params.triggerType = query.triggerType.trim();
   if (query.productId?.trim()) params.productId = query.productId.trim();
+  if (query.groupByScan) params.groupByScan = "true";
+  if (query.scanSessionId?.trim()) params.scanSessionId = query.scanSessionId.trim();
 
   return Object.keys(params).length ? params : undefined;
 };

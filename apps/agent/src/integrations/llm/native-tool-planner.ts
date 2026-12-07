@@ -3,6 +3,9 @@ import { validateDynamicPlan, type DynamicToolName, type DynamicToolPlan, type T
 import { TOOL_CONTRACTS } from '../../tools/contracts/tool-contracts';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { PENDING_DRAFT_ACTION_CONTRACT, pendingDraftActionInput,
+    type PendingDraftActionInput } from '../../tools/contracts/tool-contracts';
 
 type PlannerTool = { name: DynamicToolName; purpose: string };
 type Config = Record<string, string | undefined>;
@@ -134,5 +137,64 @@ export async function generateNativeToolPlan(prompt: string, tools: PlannerTool[
         diagnostic.durationMs = Date.now() - started;
         options.onDiagnostic?.(structuredClone(diagnostic));
     }
+}
+
+/** Dedicated native action proposal for one already verified PENDING draft.
+ * Generic READ planning never exposes this WRITE contract. No dispatch here. */
+export async function selectNativePendingDraft(expected: PendingDraftActionInput,
+    config: Config, businessFacts: { quantity: number; unitPrice: string; quantityBasis: string }) {
+    const contract = PENDING_DRAFT_ACTION_CONTRACT;
+    const input = pendingDraftActionInput.parse(expected);
+    const key = config.LLM_API_KEY?.trim(), model = config.LLM_MODEL?.trim();
+    const base = config.LLM_BASE_URL;
+    if (!key || !model || !base || (config.LLM_API_TYPE || 'chat_completions') !== 'chat_completions')
+        throw new Error('INVENTORY_LLM_UNAVAILABLE');
+    let endpoint: URL;
+    try {
+        const url = new URL(base);
+        if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw Error();
+        endpoint = new URL(url.pathname.replace(/\/+$/, '') + '/chat/completions', url.origin);
+    } catch { throw new Error('INVALID_LLM_BASE_URL'); }
+    const timeout = Number(config.LLM_TIMEOUT_MS || 30000);
+    if (!Number.isFinite(timeout) || timeout <= 0 || timeout > 120000) throw new Error('INVALID_LLM_TIMEOUT');
+    const signal = AbortSignal.timeout(timeout);
+    const requestId = randomUUID();
+    let status: number | undefined;
+    let data: ProviderResponse;
+    try {
+        const response = await fetch(endpoint, { method: 'POST', signal, redirect: 'error',
+            headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model, parallel_tool_calls: false, tool_choice: 'required',
+                tools: [{ type: 'function', function: { name: contract.name,
+                    description: contract.purpose, parameters: z.toJSONSchema(contract.input) } }],
+                messages: [{ role: 'system', content: 'Propose exactly one listed function call only when the verified purchase plan supports a pending draft. Copy the supplied input exactly. No approval, PO, stock change, email or invented values. Do not execute any operation.' },
+                    { role: 'user', content: JSON.stringify({ verifiedPendingDraft: input, terms: businessFacts }) }] }) });
+        status = response.status;
+        if (!response.ok) throw Error();
+        data = await response.json();
+    } catch {
+        throw new Error(signal.aborted ? 'PROVIDER_TIMEOUT' : status === 503 ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_REQUEST_FAILED');
+    }
+    const choice = data?.choices?.[0];
+    const calls = choice?.message?.tool_calls;
+    if (data?.error || choice?.message?.refusal || choice?.finish_reason !== 'tool_calls' ||
+        !Array.isArray(calls) || calls.length !== 1) throw new Error('LLM_READ_SELECTION_DENIED');
+    const call = calls[0] as NativeToolCall;
+    if (call?.type !== 'function' || call.function?.name !== contract.name ||
+        typeof call.id !== 'string' || !/^[\w-]{1,120}$/.test(call.id) ||
+        typeof call.function.arguments !== 'string' || call.function.arguments.length > 20000)
+        throw new Error('LLM_READ_SELECTION_DENIED');
+    let args: unknown;
+    try { args = JSON.parse(call.function.arguments); }
+    catch { throw new Error('LLM_READ_SELECTION_DENIED'); }
+    const parsed = contract.input.safeParse(args);
+    if (!parsed.success || !isDeepStrictEqual(parsed.data, input)) throw new Error('LLM_READ_SELECTION_DENIED');
+    const proof = { requestId, model, httpStatus: 200, finishReason: 'tool_calls',
+        toolCallsCount: 1, toolsExposed: [contract.name], nativeToolCallId: call.id,
+        validatedArguments: parsed.data, argumentsValidation: 'PASS' as const };
+    console.info('[AgentLLM]', JSON.stringify({ graphId: input.actionGraphId, providerRequestId: requestId,
+        status: 'PASS', httpStatus: 200, selectedTool: contract.name, toolCallsCount: 1,
+        argumentsValidation: 'PASS' }));
+    return proof;
 }
 

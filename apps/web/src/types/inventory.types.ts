@@ -17,6 +17,7 @@ export interface InventoryBatch {
 }
 
 export interface Inventory {
+  updatedAt?: string;
   batches?: InventoryBatch[];
   inventoryId?: string;
   sku?: string;
@@ -56,6 +57,13 @@ export interface Inventory {
   sellableQuantity?: number;
 }
 
+type ReconcileFields = { requestId: string; itemId: string; batchId: string;
+  expectedQuantity: number; actualQuantity: number; reason: string };
+export type StockReconcileInput = ReconcileFields & (
+  { kind: 'INGREDIENT'; expectedRowVersion: number } |
+  { kind: 'PRODUCT'; expectedUpdatedAt: string }
+);
+
 export interface InventoryTransaction {
   id: string;
   productId: string;
@@ -65,6 +73,13 @@ export interface InventoryTransaction {
   itemType?: "INGREDIENT" | "PRODUCT";
   unit?: string;
   batchCode?: string | null;
+  referenceType?: string | null;
+  referenceId?: string | null;
+  orderItemId?: string | null;
+  saleProductId?: string | null;
+  saleProductName?: string | null;
+  saleQuantity?: number | null;
+  saleUnit?: string | null;
   product?: {
     id: string;
     name: string;

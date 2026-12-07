@@ -1,7 +1,7 @@
 import { PurchaseRequestStatus } from '@cafe-project/database';
 import { prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
-import { buildPurchaseRequestEmailDraft } from '../purchase/purchase.service';
+import { getHistoricalPurchaseEmail } from '../purchase/purchase.service';
 import { getOptionalSettingValue } from '../system-setting/system-setting.service';
 
 
@@ -27,42 +27,19 @@ export const emailService = {
     async getPreview(id: string) {
         const request = await prisma.purchaseRequest.findUnique({
             where: { id },
-            include: {
-                supplier: { include: { products: true } },
-                items: {
-                    include: {
-                        product: true,
-                        inventory: {
-                            include: {
-                                product: {
-                                    include: { category: true }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            select: { status: true, emailContent: true, emailSentAt: true,
+                retryCount: true, lastEmailError: true }
         });
-
-        if (!request) {
-            throw new HttpError(404, 'Purchase request not found.');
-        }
-
-        if (request.status !== PurchaseRequestStatus.APPROVED && request.status !== PurchaseRequestStatus.SENT) {
-            throw new HttpError(400, 'Purchase request must be APPROVED or SENT to preview email.');
-        }
-
-        const supplierEmail = request.supplier?.email || '';
-        const emailDraft = await buildPurchaseRequestEmailDraft(request);
-
+        if (!request) throw new HttpError(404, 'Không tìm thấy yêu cầu nhập hàng.');
+        if (request.status !== PurchaseRequestStatus.APPROVED && request.status !== PurchaseRequestStatus.SENT)
+            throw new HttpError(400, 'Chỉ tra cứu email của yêu cầu đã duyệt hoặc đã ghi nhận gửi.');
+        const history = getHistoricalPurchaseEmail(request);
         return {
-            to: supplierEmail,
-            subject: emailDraft.subject,
-            body: emailDraft.body,
-            canSend: false, // PR preview is historical/reference only.
-            emailStatus: request.emailSentAt ? 'SENT' : (request.retryCount > 0 ? 'FAILED' : 'PENDING'),
-            retryCount: request.retryCount,
-            lastEmailError: request.lastEmailError
+            to: history.to, subject: history.subject, body: history.body,
+            canSend: false, emailStatus: request.emailSentAt ? 'SENT' :
+                (request.retryCount > 0 ? 'FAILED' : 'PENDING'),
+            retryCount: request.retryCount, lastEmailError: request.lastEmailError,
+            sentAt: request.emailSentAt
         };
     }
 };

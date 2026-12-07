@@ -114,7 +114,9 @@ const executeScoped = async (trigger: string, sourceId: string, scope: EventScop
     try {
         const scans: Array<{ scanSessionId: string; graphId?: string;
             status: string; checkpointDurable?: boolean }> = [];
-        const chunkSize = process.env.AGENT_D4_PURCHASING_INTELLIGENCE === 'YES' ? 1 : 4;
+        // One scoped item per graph keeps the native tool call and its
+        // observation unambiguous for both kinds of inventory.
+        const chunkSize = 1;
         for (const kind of ['INGREDIENT', 'PRODUCT'] as const) {
           const ids = kind === 'INGREDIENT' ? ingredientIds : productIds;
           for (let offset = 0; offset < ids.length; offset += chunkSize) {
@@ -130,13 +132,13 @@ const executeScoped = async (trigger: string, sourceId: string, scope: EventScop
                     scanSessionId: session, expiresAt: Date.now() + 300000 }, async () => {
                     if (kind === 'PRODUCT') {
                         const result = await runLiveProductReadOnlyGraph({ scope: 'PRODUCT', productIds: chunk,
-                            triggerType: trigger, sourceId, businessActorId },
+                            triggerType: trigger, sourceId, businessActorId, inventoryObservationOnly: true },
                             'SYSTEM_READ_ONLY', session, true);
                         return { graphId: result.graphId, status: result.status,
                             checkpointDurable: result.checkpointDurable };
                     }
                     const result = await runLiveReadOnlyGraph({ scope: 'INGREDIENT', ingredientIds: chunk,
-                        triggerType: trigger, sourceId, businessActorId },
+                        triggerType: trigger, sourceId, businessActorId, inventoryObservationOnly: true },
                         'SYSTEM_READ_ONLY', session, undefined, false, true);
                     return { graphId: result.graphId, status: result.status,
                         checkpointDurable: result.checkpointDurable };
@@ -189,13 +191,38 @@ export const runScheduledReadOnlyAnalysis = async () => {
     if (await agentRepository.getSettingValue('ai.enabled') === 'false') {
         return { status: 'DISABLED' as const, scans: [] };
     }
-    const rows = await prisma.ingredient.findMany({ where: { isActive: true, deletedAt: null },
-        select: { id: true, quantity: true, reserved: true, minThreshold: true } });
-    const low = rows.filter(row => row.quantity.minus(row.reserved).lte(row.minThreshold))
-        .map(row => row.id).sort();
-    if (!low.length) return { status: 'NO_RISK' as const, scans: [] };
-    if (low.length > 100) return { status: 'SCOPE_LIMIT' as const, scans: [] };
+    const now = new Date();
+    const [ingredients, products] = await Promise.all([
+        prisma.ingredient.findMany({ where: { isActive: true, deletedAt: null },
+            select: { id: true, quantity: true, reserved: true, minThreshold: true,
+                batches: { select: { quantityRemaining: true, qualityStatus: true, expirationDate: true } } } }),
+        prisma.inventory.findMany({ where: { product: { isActive: true, requiresRecipe: false,
+            deletedAt: null, pendingDeleteUntil: null } },
+            select: { productId: true, quantity: true, reservedStock: true, minThreshold: true,
+                batches: { select: { quantity: true, expirationDate: true } } } })
+    ]);
+    // Select only affected/risk scopes; the graph independently validates
+    // the aggregate, lot balance, expiry, reservations and threshold.
+    const low = ingredients.filter(row => {
+        const eligible = row.batches.reduce((sum, lot) =>
+            lot.qualityStatus === 'AVAILABLE' && (!lot.expirationDate || lot.expirationDate > now)
+                ? sum.plus(lot.quantityRemaining) : sum, row.quantity.mul(0));
+        const total = row.batches.reduce((sum, lot) => sum.plus(lot.quantityRemaining), row.quantity.mul(0));
+        return eligible.minus(row.reserved).lte(row.minThreshold) || !total.eq(row.quantity) ||
+            row.reserved.lt(0) || row.batches.some(lot => lot.quantityRemaining.lt(0) ||
+                lot.quantityRemaining.gt(0) && (lot.qualityStatus !== 'AVAILABLE' ||
+                    lot.expirationDate !== null && lot.expirationDate <= now));
+    }).map(row => row.id).sort();
+    const lowProducts = products.filter(row => {
+        const eligible = row.batches.filter(lot => lot.expirationDate > now)
+            .reduce((sum, lot) => sum + lot.quantity, 0);
+        return eligible - row.reservedStock <= row.minThreshold || row.reservedStock < 0 ||
+            row.batches.reduce((sum, lot) => sum + lot.quantity, 0) !== row.quantity ||
+            row.batches.some(lot => lot.quantity < 0 || lot.quantity > 0 && lot.expirationDate <= now);
+    }).map(row => row.productId).sort();
+    if (!low.length && !lowProducts.length) return { status: 'NO_RISK' as const, scans: [] };
+    if (low.length + lowProducts.length > 100) return { status: 'SCOPE_LIMIT' as const, scans: [] };
     const slot = new Date();
     slot.setUTCSeconds(0, 0);
-    return executeScoped('SCHEDULED', slot.toISOString(), { ingredientIds: low, productIds: [] });
+    return executeScoped('SCHEDULED', slot.toISOString(), { ingredientIds: low, productIds: lowProducts });
 };

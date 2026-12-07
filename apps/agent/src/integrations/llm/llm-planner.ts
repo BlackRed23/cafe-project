@@ -110,3 +110,49 @@ export async function generateConfiguredLlmPlan(prompt: string, tools: PlannerTo
     return generateNativeToolPlan(prompt, tools, { ...config, LLM_API_KEY: resolved.key,
         LLM_MODEL: resolved.model, LLM_BASE_URL: resolved.baseUrl }, { policy, onDiagnostic });
 }
+
+/** Only select an existing evidence index. Numeric terms never come from the LLM. */
+export const supplierTermsCandidatesSchema = z.strictObject({
+    baseUnit: z.string().min(1).max(24),
+    candidates: z.array(z.strictObject({
+        source: z.enum(['SAVED_MAPPING', 'RECEIVED_ORDER']),
+        capturedAt: z.iso.datetime(), purchaseUnit: z.string().min(1).max(24),
+        conversionQuantity: z.number().finite().positive(), price: z.number().finite().positive(),
+        minOrderQuantity: z.number().int().positive().nullable(),
+        leadTimeDays: z.number().int().nonnegative().nullable()
+    })).min(1).max(6)
+});
+export async function selectSupplierTermsCandidate(raw: unknown) {
+    const evidence = supplierTermsCandidatesSchema.parse(raw);
+    const config = resolveLlmPlannerConfig();
+    if (config.provider === 'anthropic' || !config.baseUrl)
+        throw new Error('SUPPLIER_TERMS_PROVIDER_UNSUPPORTED');
+    const base = new URL(config.baseUrl);
+    if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash)
+        throw new Error('INVALID_LLM_BASE_URL');
+    const endpoint = new URL(base.pathname.replace(/\/+$/, '') + '/chat/completions', base.origin);
+    const configured = Number(process.env.LLM_TIMEOUT_MS || 25000);
+    const timeout = Number.isFinite(configured) && configured > 0 ? Math.min(25000, configured) : 25000;
+    const schema = z.strictObject({ candidateIndex: z.number().int().min(0).max(evidence.candidates.length - 1) });
+    const name = 'selectSupplierTermsCandidate';
+    const response = await fetch(endpoint, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
+        headers: { Authorization: `Bearer ${config.key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: config.model, tool_choice: 'required', parallel_tool_calls: false,
+            tools: [{ type: 'function', function: { name, description: 'Select exactly one existing candidate index. Never invent terms.',
+                parameters: z.toJSONSchema(schema) } }],
+            messages: [{ role: 'system', content: 'Choose a recorded supplier purchase-terms candidate for ADMIN review. Prefer the current valid saved mapping; otherwise the most recent received order. Missing MOQ or lead time must remain missing. Return one function call only. No writes and no invented values.' },
+                { role: 'user', content: JSON.stringify(evidence) }] }) });
+    if (!response.ok) throw new Error('SUPPLIER_TERMS_PROVIDER_UNAVAILABLE');
+    const body = await response.json() as { choices?: Array<{ finish_reason?: string; message?: {
+        refusal?: unknown; tool_calls?: Array<{ type?: string; function?: { name?: string; arguments?: string } }> } }> };
+    const choice = body.choices?.[0];
+    const calls = choice?.message?.tool_calls;
+    if (choice?.finish_reason !== 'tool_calls' || choice.message?.refusal || !Array.isArray(calls) || calls.length !== 1 ||
+        calls[0]?.type !== 'function' || calls[0]?.function?.name !== name ||
+        typeof calls[0].function.arguments !== 'string' || calls[0].function.arguments.length > 256)
+        throw new Error('SUPPLIER_TERMS_SELECTION_INVALID');
+    const result = schema.parse(JSON.parse(calls[0].function.arguments));
+    console.info('[AgentSupplierTerms]', JSON.stringify({ status: 'PASS', tool: name, httpStatus: response.status,
+        candidateCount: evidence.candidates.length, selectedIndex: result.candidateIndex }));
+    return result;
+}

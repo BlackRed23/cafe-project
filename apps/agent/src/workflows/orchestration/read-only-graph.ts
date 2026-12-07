@@ -18,7 +18,7 @@ import { AgentWorkflow } from './agent-workflow';
 import { ReadOnlySessionRepository } from '../../repositories/read-only-session.repository';
 import { PostgresAgentRepository } from '../../repositories/postgres-agent.repository';
 import { createLiveBackendReadRegistry, createLiveProductReadRegistry } from '../../tools/registry/backend-read-registry';
-import { requireRestrictedProductReadScope } from '../../integrations/backend/restricted-read-identity';
+import { requireRestrictedProductReadScope, requireRestrictedReadScope } from '../../integrations/backend/restricted-read-identity';
 import { readBackendPerceptionRisk } from '../../integrations/backend/demand-risk';
 import { inspectBackendProposalRevision } from '../../integrations/backend/proposal-review';
 import type { ProposalReviewReference } from '../../integrations/backend/proposal-review';
@@ -29,7 +29,6 @@ import type { InventoryRow, StockRecommendation } from '../planning/replenishmen
 import { analyzeInventoryPerception } from '../perception/inventory-perception';
 import { perceptionHoldReason } from '../perception/perception-hold-reason';
 import { createSessionD4LiveAuthority } from '../../integrations/backend/session-d4-authority';
-import { readPendingStocktakeScenarioSource } from '../../integrations/backend/stocktake-scenario-source';
 import { readD4LivePlanningEvidence } from '../../integrations/backend/d4-planning-evidence';
 import { createVerifiedGraphD4Proposal, executeVerifiedGraphD4Proposal } from '../purchasing/graph-purchasing';
 import type { D4Context } from '../planning/d4-purchasing-intelligence';
@@ -41,6 +40,8 @@ export type ReadOnlyGraphScope = {
     triggerType?: string;
     sourceId?: string;
     businessActorId?: string;
+    inventoryObservationOnly?: true;
+    purchasePlanning?: true;
 };
 type JointReadOnlyReview = { reference: ProposalReviewReference; mode: 'PLAN' | 'RESUME' };
 
@@ -59,10 +60,12 @@ export async function runLiveProductReadOnlyGraph(scope: ReadOnlyGraphScope, act
     } else {
         await requireAgentUser(actorId, ['ADMIN']);
     }
-    const registry = createLiveProductReadRegistry(ids, actorId);
+    if (scope.purchasePlanning && !scope.inventoryObservationOnly) throw new Error('INVALID_INVENTORY_SCOPE');
+    const registry = createLiveProductReadRegistry(ids, actorId, scope.purchasePlanning);
     const port: BusinessPort = {
         authorize: async (actor, permission) => {
-            if (actor !== actorId || !['agent.run', 'inventory.read'].includes(permission))
+            if (actor !== actorId || (!['agent.run', 'inventory.read'].includes(permission) &&
+                !(scope.purchasePlanning && permission === 'purchase.plan')))
                 throw new Error('FORBIDDEN');
             return restrictedPrincipal ? actor : requireAgentUser(actor, ['ADMIN']);
         },
@@ -103,13 +106,22 @@ export async function runLiveProductReadOnlyGraph(scope: ReadOnlyGraphScope, act
     const result = await workflow.runLangGraph({ requestId, actorId,
         prompt: 'Read-only product inventory analysis, scope=' +
             createHash('sha256').update(JSON.stringify(ids)).digest('hex'),
-        budget: 2, mode: 'PLAN', productIds: ids });
+        budget: 2, mode: 'PLAN', productIds: ids,
+        ...(scope.inventoryObservationOnly ? { inventoryObservationOnly: true as const } : {}),
+        ...(scope.purchasePlanning ? { purchasePlanning: true as const } : {}) });
     const durable = await store.atomic(state => state.graphRuns?.[graphId]);
-    if (!durable || durable.status !== result.status || result.status !== 'HELD_POLICY' ||
+    if (!durable || durable.status !== result.status ||
+        (result.status !== 'HELD_POLICY' && !(scope.inventoryObservationOnly && result.status === 'SUCCEEDED')) ||
         (result.productEvidence?.length && (result.productEvidence.length !== ids.length ||
             result.productEvidence.some(row => !ids.includes(row.productId)))))
         throw new Error('INVALID_GRAPH_CHECKPOINT');
     const audit = { graphId, requestId, scanSessionId, status: result.status,
+        ...(scope.inventoryObservationOnly ? { inventoryObservationOnly: true,
+            reason: result.status === 'SUCCEEDED' ?
+                [...durable.trace].reverse().find(event => event.code &&
+                    ['INVENTORY_OBSERVATION_VERIFIED', 'PURCHASE_NOT_NEEDED', 'PURCHASE_PLAN_VERIFIED'].includes(event.status))?.code ?? null :
+                perceptionHoldReason(result.trace) } : {}),
+        ...(result.purchasePlan ? { purchasePlan: result.purchasePlan } : {}),
         source: result.source,
         triggerType: scope.triggerType, sourceId: scope.sourceId,
         businessActorId: scope.businessActorId, executionPrincipal: actorId,
@@ -131,12 +143,13 @@ export async function runLiveProductReadOnlyGraph(scope: ReadOnlyGraphScope, act
             sourceVersion: row.sourceVersion })),
         checkpointDurable: true, auditDurable: true,
         approvalOrPurchaseAttempted: false };
-    const log = await agentRepository.createLog({ action: 'AGENT_LANGGRAPH_PRODUCT_READONLY_HELD',
+    const log = await agentRepository.createLog({ action: scope.inventoryObservationOnly && result.status === 'SUCCEEDED'
+            ? 'AGENT_LANGGRAPH_PRODUCT_READONLY' : 'AGENT_LANGGRAPH_PRODUCT_READONLY_HELD',
         input: JSON.stringify({ scanSessionId, productIds: ids, ingredientIds: [],
             triggerType: scope.triggerType, sourceId: scope.sourceId,
             businessActorId: scope.businessActorId, executionPrincipal: actorId, readOnly: true }),
         output: JSON.stringify(audit), reasoning: 'Verified product inventory Graph analysis; no purchase or approval authority.',
-        result: 'SKIPPED', fallback_used: false,
+        result: result.status === 'SUCCEEDED' ? 'SUCCESS' : 'SKIPPED', fallback_used: false,
         reference_type: 'AgentGraphReadOnly', reference_id: graphId,
         creator: restrictedPrincipal ? undefined : { connect: { id: actorId } } });
     console.info('[AgentProductAudit]', JSON.stringify({ graphId, scanSessionId, auditId: log.id,
@@ -284,8 +297,13 @@ export async function runLiveReadOnlyGraph(
         return rows.sort((a, b) => a.id.localeCompare(b.id));
     };
     const durableReadOnly = process.env.AGENT_GRAPH_PG_READONLY === 'YES';
-    const d4PurchasingIntelligence = process.env.AGENT_D4_PURCHASING_INTELLIGENCE === 'YES';
-    const purchaseFlow = !restrictedPrincipal && process.env.AGENT_GRAPH_PURCHASING === 'YES';
+    const observationOnly = scope.inventoryObservationOnly === true;
+    if (observationOnly && (!durableReadOnly || ingredientIds.length !== 1 || joint || resumePurchase ||
+        process.env.AGENT_GRAPH_READONLY !== 'YES')) throw new Error('INVALID_INVENTORY_SCOPE');
+    if (observationOnly && restrictedPrincipal)
+        for (const id of ingredientIds) requireRestrictedReadScope(actorId, id);
+    const d4PurchasingIntelligence = !observationOnly && process.env.AGENT_D4_PURCHASING_INTELLIGENCE === 'YES';
+    const purchaseFlow = !observationOnly && !restrictedPrincipal && process.env.AGENT_GRAPH_PURCHASING === 'YES';
     if (resumePurchase && !purchaseFlow) throw new Error('GRAPH_PURCHASING_DISABLED');
     if (purchaseFlow && (!durableReadOnly || !d4PurchasingIntelligence ||
         process.env.AGENT_GRAPH_READONLY !== 'YES' ||
@@ -293,7 +311,7 @@ export async function runLiveReadOnlyGraph(
         throw new Error('GRAPH_PURCHASING_DISABLED');
     }
     const liveLlmReadPlanner = process.env.AGENT_GRAPH_LLM_READ_PLANNER === 'YES';
-    if (liveLlmReadPlanner && (!durableReadOnly || !d4PurchasingIntelligence ||
+    if (liveLlmReadPlanner && (!durableReadOnly || (!observationOnly && !d4PurchasingIntelligence) ||
         process.env.AGENT_GRAPH_READONLY !== 'YES')) {
         throw new Error('LLM_GRAPH_READ_MODE_DISABLED');
     }
@@ -304,7 +322,7 @@ export async function runLiveReadOnlyGraph(
     }
     // D4 source attestation is a separate explicit opt-in. Never silently
     // substitute fixture or ephemeral repository authority for real PostgreSQL.
-    const d4SourceEnabled = !restrictedPrincipal && process.env.AGENT_SESSION_D4_LIVE_AUTHORITY === 'YES';
+    const d4SourceEnabled = !observationOnly && !restrictedPrincipal && process.env.AGENT_SESSION_D4_LIVE_AUTHORITY === 'YES';
     if (d4SourceEnabled && (!durableReadOnly ||
         process.env.AGENT_GRAPH_READONLY !== 'YES' ||
         process.env.AGENT_ACT_READ_EXECUTION !== 'YES' ||
@@ -333,7 +351,7 @@ export async function runLiveReadOnlyGraph(
             // strictly read-only permissions. This grants no purchase WRITE or
             // approval capability and is unavailable in legacy graph mode.
             if (!['agent.run', 'inventory.read', 'supplier.read'].includes(permission) &&
-                !(d4PurchasingIntelligence && ['purchase.plan', 'purchase.read'].includes(permission))) {
+                !((d4PurchasingIntelligence || scope.purchasePlanning) && ['purchase.plan', 'purchase.read'].includes(permission))) {
                 throw new Error('FORBIDDEN');
             }
             return requireAgentUser(actor, ['ADMIN']);
@@ -448,10 +466,10 @@ export async function runLiveReadOnlyGraph(
     // Separate opt-in only: actual Postgres checkpoint on the existing
     // read-only graph. The default AGENT_GRAPH_READONLY mode stays unchanged.
     if (durableReadOnly) port.toolRegistry = createLiveBackendReadRegistry(ingredientIds,
-        restrictedPrincipal ? actorId : undefined);
+        restrictedPrincipal ? actorId : undefined, scope.purchasePlanning);
     // Separate strict opt-in for the Backend-owned internal read route. Never
     // synthesize an ADMIN JWT or call any proposal/purchasing endpoint.
-    if (durableReadOnly && process.env.AGENT_GRAPH_BACKEND_RISK === 'YES') {
+    if (!observationOnly && durableReadOnly && process.env.AGENT_GRAPH_BACKEND_RISK === 'YES') {
         port.demandRisk = readBackendPerceptionRisk;
     }
     if (joint || purchaseFlow) port.inspectProposal = inspectBackendProposalRevision;
@@ -472,8 +490,7 @@ export async function runLiveReadOnlyGraph(
     const workflow = new AgentWorkflow(readStore, port, readOnlyPlan,
         ['inventory.read', 'inventory.recommend'], () => new Date(), durableReadOnly,
         d4SourceEnabled ? createSessionD4LiveAuthority(readStore) : undefined,
-        !restrictedPrincipal && durableReadOnly && process.env.AGENT_GRAPH_STOCKTAKE_SCENARIOS === 'YES'
-            ? readPendingStocktakeScenarioSource : undefined,
+        undefined,
         d4PurchasingIntelligence ? async (actor: string, p: import('../perception/inventory-perception').PerceptionContext):
             Promise<D4Context> => {
             const live = await readD4LivePlanningEvidence(actor, p, purchaseFlow);
@@ -481,8 +498,6 @@ export async function runLiveReadOnlyGraph(
                 Number(b.isPreferred) - Number(a.isPreferred) ||
                 Number(a.pricePerBaseUnit) - Number(b.pricePerBaseUnit) ||
                 a.leadTimeDays - b.leadTimeDays || a.supplierId.localeCompare(b.supplierId))[0];
-            const stocktake = live.pendingStocktakes
-                ? await readPendingStocktakeScenarioSource(actor, p) : null;
             const verifiedAt = new Date().toISOString();
             // Neither an ingredient threshold nor an LLM forecast is an
             // independently approved safety-stock setting. Missing facts are
@@ -496,7 +511,7 @@ export async function runLiveReadOnlyGraph(
                 demandDailyBase: live.demandDailyBase ?? '0',
                 leadTimeDays: preferred?.leadTimeDays ?? 0,
                 safetyStockBase: live.safetyStockBase ?? '0',
-                stocktake, incomingBase: live.incomingBase ?? '0',
+                incomingBase: live.incomingBase ?? '0',
                 activePurchaseRequests: live.activePurchaseRequests ?? 0,
                 ...(live.purchaseOrderIds?.length ?
                     { purchaseOrderIds: live.purchaseOrderIds } : {}),
@@ -581,10 +596,12 @@ export async function runLiveReadOnlyGraph(
         budget: 2, mode: joint?.mode ??
             (lostProposalAck ? 'PLAN' :
                 ((existing?.executionId || (d4PurchasingIntelligence && existing)) ? 'RESUME' : 'PLAN')),
+        ...(observationOnly ? { inventoryObservationOnly: true as const } : {}),
+        ...(scope.purchasePlanning ? { purchasePlanning: true as const } : {}),
         ...(d4PurchasingIntelligence ? { d4Intelligence: true as const } : {}),
         ...(purchaseFlow ? { purchaseFlow: true as const } : {}),
         ...(joint ? { jointReview: true as const, proposalReview: joint.reference } : {}),
-        ...(durableReadOnly && !d4PurchasingIntelligence ? { readTools: ingredientIds.flatMap(id => [
+        ...(durableReadOnly && !d4PurchasingIntelligence && !observationOnly ? { readTools: ingredientIds.flatMap(id => [
             { name: 'getIngredientAvailability', input: { ingredientId: id }, version: '1.0.0' },
             { name: 'getIngredientBatches', input: { ingredientId: id }, version: '1.0.0' },
             ...(!restrictedPrincipal && ingredientIds.length === 1 ? [
@@ -654,7 +671,13 @@ export async function runLiveReadOnlyGraph(
         graphId: result.graphId, requestId, graphExecutionId: requestId,
         actExecutionId: actProjection?.id ?? null,
         source: result.source, status: result.status,
+        ...(observationOnly ? { inventoryObservationOnly: true } : {}),
+        ...(result.purchasePlan ? { purchasePlan: result.purchasePlan } : {}),
         ...(result.status !== 'SUCCEEDED' ? { reason: perceptionHoldReason(result.trace) } : {}),
+        ...(observationOnly && result.status === 'SUCCEEDED' ? {
+            reason: [...(durableRun?.trace ?? result.trace)].reverse().find(event => event.code &&
+                ['INVENTORY_OBSERVATION_VERIFIED', 'PURCHASE_NOT_NEEDED', 'PURCHASE_PLAN_VERIFIED'].includes(event.status))?.code
+        } : {}),
         executionId: result.execution?.id,
         trace: durableRun?.trace ?? result.trace, classifications: [...new Set([...result.classifications,
             ...lotEvidence.filter(e => e.risk !== 'NONE').map(e => e.risk)])],
@@ -681,6 +704,7 @@ export async function runLiveReadOnlyGraph(
         registeredBackendReads: durableRun?.trace.filter(e =>
             ((e.node === 'tool_registry' || e.node === 'stocktake_scenario_tool_registry') &&
                 e.status === 'BACKEND_READ_VALIDATED') ||
+            (e.node === 'purchase_planning' && e.status === 'PURCHASE_PLAN_VERIFIED') ||
             (e.node === 'd4_registry_execution' && e.status === 'REGISTERED_READ_VERIFIED')).length ?? 0,
         count: ingredientIds.length, ingredientIds, readOnly: !purchaseFlow,
         replayCached: Boolean(durableReadOnly && existing?.status === 'SUCCEEDED'),
@@ -715,7 +739,9 @@ export async function runLiveReadOnlyGraph(
         decision: result.d4Recommendation?.status, reasons: result.d4Recommendation?.reasons,
         confirmed: result.d4Recommendation?.confirmed,
         approvalOrPurchaseAttempted: audit.approvalOrPurchaseAttempted }));
-    return { ...audit, log, verified: result.status === 'SUCCEEDED' && result.execution?.outcome?.verified === true };
+    return { ...audit, log, verified: result.status === 'SUCCEEDED' &&
+        (observationOnly ? result.trace.some(event => event.status === 'INVENTORY_OBSERVATION_VERIFIED') :
+            result.execution?.outcome?.verified === true) };
 }
 
 /** No raw provider, SQL, LLM output or authorization tokens are placed in a log. */

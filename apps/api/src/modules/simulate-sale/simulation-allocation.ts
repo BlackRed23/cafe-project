@@ -23,6 +23,10 @@ const charge = (perUnit: number, quantity: number) =>
 const validConsumption = (candidate: SaleCandidate, quantity: number) =>
     candidate.needs.every(need => Math.round(need.perUnit * quantity * SCALE) > 0);
 
+export const isInitiallySellable = (candidate: SaleCandidate, stock: ReadonlyMap<string, number>) =>
+    candidate.needs.length > 0 && validConsumption(candidate, 1) &&
+    candidate.needs.every(need => charge(need.perUnit, 1) <= Math.max(0, Math.round((stock.get(need.key) ?? 0) * SCALE)));
+
 const shuffle = <T>(items: T[], random: () => number): T[] => {
     const copy = [...items];
     for (let i = copy.length - 1; i > 0; i--) {
@@ -51,9 +55,7 @@ export function allocateSimulation(
     const remaining = new Map([...stock].map(([key, value]) =>
         [key, Math.max(0, Math.round(value * SCALE))]));
     const byId = new Map(candidates.map(candidate => [candidate.productId, candidate]));
-    const initiallySellable = new Set(candidates.filter(candidate => candidate.needs.length > 0 &&
-        candidate.needs.every(need => charge(need.perUnit, 1) <= (remaining.get(need.key) ?? 0)) &&
-        validConsumption(candidate, 1)).map(candidate => candidate.productId));
+    const initiallySellable = new Set(candidates.filter(candidate => isInitiallySellable(candidate, stock)).map(candidate => candidate.productId));
     const requested = new Map<string, number>();
     const allocated = new Map<string, number>();
     const slots: Slot[] = [];
@@ -66,13 +68,11 @@ export function allocateSimulation(
             }
         }
     } else {
-        // Keep the requested number of distinct products in the daily plan.
-        // Prioritize products with usable stock; fill remaining target slots
-        // from the catalog, without pretending unavailable stock can be sold.
+        // Only select products that can sell at the start of this scenario.
+        // Keep zero allocations on later days without adding unavailable products.
         const sellable = candidates.filter(candidate => initiallySellable.has(candidate.productId));
-        const unavailable = candidates.filter(candidate => !initiallySellable.has(candidate.productId));
         for (let day = 0; day < dates.length; day++) {
-            const selected = [...shuffle(sellable, random), ...shuffle(unavailable, random)].slice(0, request.productCount);
+            const selected = shuffle(sellable, random).slice(0, request.productCount);
             for (const candidate of selected) {
                 const limit = request.minQuantity + Math.floor(random() * (request.maxQuantity - request.minQuantity + 1));
                 slots.push({ day, productId: candidate.productId, limit, quantity: 0 });

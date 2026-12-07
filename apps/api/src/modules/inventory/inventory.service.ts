@@ -56,6 +56,13 @@ export type InventoryTransactionDto = {
     createdBy: string | null;
     createdByEmail: string | null;
     createdAt: Date;
+    referenceType?: string | null;
+    referenceId?: string | null;
+    orderItemId?: string | null;
+    saleProductId?: string | null;
+    saleProductName?: string | null;
+    saleQuantity?: number | null;
+    saleUnit?: string | null;
 };
 
 export type InventoryMutationDto = {
@@ -342,8 +349,40 @@ export const getInventoryById = async (id: string): Promise<InventoryDto> => {
 
 export const getInventoryTransactions = async (): Promise<InventoryTransactionDto[]> => {
     const transactions = await inventoryRepository.findTransactions();
+    // Order ingredient movements store orderItemId, not a productId. Resolve
+    // the original sold product once for the entire read, without inferring
+    // from timestamps, today's recipe, or free-text transaction reasons.
+    const orderItemIds = [...new Set(transactions
+        .filter(row => row.ingredientId && row.referenceType === 'Order' && row.orderItemId)
+        .map(row => row.orderItemId!))];
+    const orderItems = orderItemIds.length
+        ? await prisma.orderItem.findMany({
+            where: { id: { in: orderItemIds } },
+            select: { id: true, productId: true, quantity: true, product: { select: { name: true, servingUnit: true } } }
+        })
+        : [];
+    const itemsById = new Map(orderItems.map(item => [item.id, item]));
 
-    return transactions.map(toTransactionDto);
+    return transactions.map(row => {
+        const orderItem = row.referenceType === 'Order' && row.orderItemId
+            ? itemsById.get(row.orderItemId) : undefined;
+        const isRecipeSimulation = Boolean(row.ingredientId && row.referenceType === 'SimulateSaleRecipe' &&
+            row.referenceId && row.productId && row.product?.name);
+        const simulatedCups = isRecipeSimulation
+            ? /\[sim-cups:(\d+)\]/.exec(row.reason || '') : null;
+        const dto = toTransactionDto(row);
+        return {
+            ...dto,
+            referenceType: row.referenceType,
+            referenceId: row.referenceId,
+            orderItemId: row.orderItemId,
+            saleProductId: orderItem?.productId ?? (isRecipeSimulation ? row.productId : null),
+            saleProductName: orderItem?.product.name ?? (isRecipeSimulation ? row.product?.name ?? null : null),
+            saleQuantity: orderItem?.quantity ??
+                (simulatedCups && Number(simulatedCups[1]) > 0 ? Number(simulatedCups[1]) : null),
+            saleUnit: orderItem?.product.servingUnit ?? (isRecipeSimulation ? row.product?.servingUnit ?? null : null)
+        };
+    });
 };
 
 export const importInventory = async (input: ImportInventoryInput, userId: string): Promise<InventoryMutationDto> => {
@@ -454,7 +493,7 @@ export const adjustInventory = async (input: AdjustInventoryInput, userId: strin
         throw new HttpError(400, 'Số lượng điều chỉnh không được bằng 0.');
     }
 
-    const updatedInventory = await inventoryRepository.adjustStock(inventory, input.quantity, normalizeNote(input.note), userId, input.batchId, eventId);
+    const { inventory: updatedInventory } = await inventoryRepository.adjustStock(inventory, input.quantity, normalizeNote(input.note), userId, input.batchId, eventId);
     const dto = toInventoryDto(updatedInventory);
 
     const availableStockAfter = dto.quantity - dto.reservedStock;

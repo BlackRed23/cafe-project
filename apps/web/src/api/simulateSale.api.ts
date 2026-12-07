@@ -1,6 +1,7 @@
 import { apiClient, unwrapApiData } from "./client";
 
 export type SimulationItem = { productId: string; quantity: number };
+export type SellableSimulationProduct = { id: string; name: string; unit: string; requiresRecipe: boolean };
 export type SimulationDay = { date: string; items: SimulationItem[] };
 export type SimulationPreviewInput = { dates: string[]; items: SimulationItem[] } | {
   dates: string[];
@@ -46,6 +47,17 @@ const sumItems = (days: SimulationDay[]) => days.reduce(
 );
 
 export const simulateSaleApi = {
+  getSellableProducts: async (): Promise<SellableSimulationProduct[]> => {
+    const response = await apiClient.get("/simulate-sale/sellable-products");
+    const data = unwrapApiData<{ products: SellableSimulationProduct[] }>(response.data);
+    if (response.data?.success === false || !Array.isArray(data?.products) ||
+        new Set(data.products.map(product => product.id)).size !== data.products.length ||
+        data.products.some(product => !product.id || typeof product.name !== "string" ||
+          typeof product.unit !== "string" || typeof product.requiresRecipe !== "boolean")) {
+      throw new Error("Không xác nhận được danh sách sản phẩm đang bán.");
+    }
+    return data.products;
+  },
   previewAllocation: async (payload: SimulationPreviewInput): Promise<SimulationPreview> => {
     const response = await apiClient.post("/simulate-sale/preview", payload);
     const data = unwrapApiData<SimulationPreview>(response.data);

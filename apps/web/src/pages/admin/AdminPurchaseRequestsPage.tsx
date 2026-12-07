@@ -1,15 +1,14 @@
 import { schedulePageLoad } from "../../utils/schedulePageLoad";
 import { isAxiosError } from "axios";
 import React, { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { AdminPurchasingWorkspace } from "./AdminPurchasingWorkspace";
 import { Eye, FileSpreadsheet, MailWarning, Plus, X } from "lucide-react";
 import { purchaseRequestsApi } from "../../api/purchaseRequests.api";
 import { ingredientsApi } from "../../api/ingredients.api";
 import { suppliersApi } from "../../api/suppliers.api";
 import { purchasingApi } from "../../api/purchasing.api";
-import { agentWorkspaceApi } from "../../api/agentWorkspace.api";
-import type { WorkflowRunEvidence } from "../../features/agent/agentWorkspace.types";
-import { GraphPurchasingPanel } from "../../features/agent/GraphPurchasingPanel";
+import { AgentPurchaseScanPanel } from "../../features/agent/AgentPurchaseScanPanel";
 import "../../features/agent/agent-workspace.css";
 import type { PurchaseRequest } from "../../types/purchaseRequest.types";
 import { formatDate } from "../../utils/formatDate";
@@ -34,26 +33,25 @@ const FILTER_OPTIONS = [
   { label: "Đã từ chối", value: "REJECTED" },
 ];
 
-export const AdminPurchaseRequestsPage: React.FC = () => <LegacyAdminPurchaseRequestsPage />;
+export const AdminPurchaseRequestsPage: React.FC = () => {
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') === 'reconciliation' ? 'reconciliation' : params.get('tab') === 'orders' || params.has('po') ? 'orders' : 'requests';
+  const [locked, setLocked] = useState(false);
+  return <div className="flex flex-col gap-5">
+    <nav aria-label="Quản lý mua hàng" className="flex flex-wrap gap-2 border-b border-[var(--admin-line)] pb-3">
+      {([{id:'requests',label:'Yêu cầu mua hàng'},{id:'orders',label:'Đơn mua hàng'},{id:'reconciliation',label:'Đối soát mua hàng'}] as const).map(t =>
+        <button key={t.id} type="button" aria-pressed={tab===t.id} disabled={locked && tab!==t.id}
+          className={`rounded-md border px-4 py-2.5 text-sm font-semibold disabled:opacity-50 ${tab===t.id?'border-[var(--admin-primary)] bg-[var(--admin-primary)] text-[var(--admin-on-primary)]':'border-[var(--admin-line)] text-[var(--admin-ink)]'}`}
+          onClick={()=>setParams(old=>{const next=new URLSearchParams(old);next.set('tab',t.id);if(t.id==='requests')next.delete('po');return next;})}>{t.label}</button>)}
+    </nav>
+    {tab==='requests'?<LegacyAdminPurchaseRequestsPage/>:<AdminPurchasingWorkspace view={tab} onLockChange={setLocked}/>}
+  </div>;
+};
 
 const LegacyAdminPurchaseRequestsPage: React.FC = () => {
   const navigate = useNavigate();
   const { isStaff, isAdmin } = useAuth();
   const [showAgent, setShowAgent] = useState(false);
-  const [selectedGraph, setSelectedGraph] = useState("");
-  const [analysisRuns, setAnalysisRuns] = useState<WorkflowRunEvidence[] | null>(null);
-  const [analysisError, setAnalysisError] = useState(false);
-  const [analysisRefresh, setAnalysisRefresh] = useState(0);
-  useEffect(() => {
-    if (!isAdmin || !showAgent) return;
-    let active = true;
-    setAnalysisRuns(null);
-    setAnalysisError(false);
-    agentWorkspaceApi.workflowRuns().then(data => {
-      if (active) setAnalysisRuns(data.runs);
-    }).catch(() => { if (active) setAnalysisError(true); });
-    return () => { active = false; };
-  }, [isAdmin, showAgent, analysisRefresh]);
   const [purchaseRequests, setPurchaseRequests] = useState<PurchaseRequest[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -71,12 +69,16 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
   const [eligibilityIngredient, setEligibilityIngredient] = useState("");
   const [uncertainCreate, setUncertainCreate] = useState(false);
   const createIntent = useRef<Parameters<typeof purchaseRequestsApi.createPurchaseRequest>[0] | null>(null);
+  const holdIntent = useRef<Parameters<typeof purchasingApi.sourcingHold>[0] | null>(null);
+  const submitLock = useRef(false);
+  const waitingForSupplier = isStaff || (eligibilityIngredient === selectedProductId && eligibility?.status === 'NEEDS_SUPPLIER');
   const [note, setNote] = useState("");
   const toast = useToast();
 
   const fetchPRs = async () => {
     try {
       setIsLoading(true);
+      setError(null);
       const data = await purchaseRequestsApi.getPurchaseRequests();
       const sorted = data.sort((a, b) => {
         const t1 = a.createdAt || a.created_at || "";
@@ -101,9 +103,9 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
     try {
       const [ingRes, suppRes] = await Promise.all([
         ingredientsApi.getIngredients(),
-        suppliersApi.getSuppliers(),
+        isAdmin ? suppliersApi.getSuppliers() : Promise.resolve([]),
       ]);
-      setProducts(ingRes);
+      setProducts(ingRes.filter(ingredient => ingredient.isActive));
       setSuppliers(suppRes);
     } catch {
       toast.error("Không thể tải danh sách nguyên liệu hoặc nhà cung cấp.");
@@ -122,25 +124,53 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
     setEligibility(null);
     setEligibilityIngredient("");
     createIntent.current = null;
+    holdIntent.current = null;
     setNote("");
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLock.current || isFormLoading) return;
     if (!selectedProductId) return toast.error("Vui lòng chọn nguyên liệu.");
-    if (!selectedSupplierId) return toast.error("Vui lòng chọn nhà cung cấp.");
     if (!quantity) return toast.error("Vui lòng nhập số lượng đề xuất.");
 
     const qty = Number(quantity);
     if (!Number.isSafeInteger(qty) || qty <= 0) return toast.error("Số lượng đề xuất phải là số nguyên dương.");
+    if (waitingForSupplier || holdIntent.current) {
+      if (!note.trim()) return toast.error('Vui lòng nhập lý do cần mua hàng.');
+      if (!window.confirm(uncertainCreate ? 'Xác minh lại yêu cầu trước đó?' : 'Lưu nhu cầu mua hàng và chờ bổ sung nhà cung cấp?')) return;
+      const body = holdIntent.current ?? {requestId:crypto.randomUUID(),ingredientId:selectedProductId,quantity:qty,reason:note.trim()};
+      holdIntent.current=body;
+      submitLock.current=true;
+      setIsFormLoading(true);
+      try {
+        await purchasingApi.sourcingHold(body);
+        holdIntent.current=null;
+        setUncertainCreate(false);
+        setIsModalOpen(false);
+        setSelectedProductId('');setSelectedSupplierId('');setQuantity('');setUnitPrice('');setNote('');setEligibility(null);setEligibilityIngredient('');
+        setStatusFilter('PENDING');
+        toast.success('Đã ghi nhận yêu cầu mua hàng đang chờ nhà cung cấp.');
+        void fetchPRs();
+      } catch(err) {
+        const response=isAxiosError<{message?:string}>(err)?err.response:undefined;
+        const unknown=!response?.status || response.status>=500 || response.status===408;
+        setUncertainCreate(unknown);
+        if(!unknown)holdIntent.current=null;
+        toast.error(unknown?'Chưa xác định kết quả. Vui lòng xác minh lại yêu cầu trước.':response?.data?.message || 'Không thể lưu yêu cầu chờ nhà cung cấp.');
+      } finally {submitLock.current=false;setIsFormLoading(false);}
+      return;
+    }
+    if (!selectedSupplierId) return toast.error("Vui lòng chọn nhà cung cấp.");
     const price = Number(unitPrice);
     if (unitPrice.trim() && (!Number.isFinite(price) || price < 0)) return toast.error("Đơn giá phải không âm.");
     if (eligibilityIngredient !== selectedProductId || !eligibility?.eligible.some(s=>s.supplierId===selectedSupplierId))
-      return toast.error("Nhà cung cấp chưa được xác minh hợp lệ cho nguyên liệu này. Hãy chọn lại hoặc tạo sourcing hold.");
+      return toast.error("Nhà cung cấp chưa được xác minh hợp lệ cho nguyên liệu này. Hãy chọn lại.");
     if (!window.confirm(uncertainCreate
-      ? 'Xác nhận thử lại yêu cầu cũ với cùng demandSourceKey và nội dung?'
-      : 'Xác nhận tạo Purchase Request đang chờ ADMIN phê duyệt?')) return;
+      ? 'Xác minh lại yêu cầu trước đó?'
+      : 'Xác nhận tạo yêu cầu mua hàng chờ quản lý phê duyệt?')) return;
 
+    submitLock.current=true;
     setIsFormLoading(true);
     toast.info("Đang tạo yêu cầu nhập nguyên liệu...");
 
@@ -158,7 +188,8 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
       setUncertainCreate(false);
       toast.success("Đã tạo yêu cầu mua hàng. Đang chờ phê duyệt.");
       setStatusFilter(newPr.status || "PENDING");
-      handleCloseModal();
+      setIsModalOpen(false);
+      setSelectedProductId('');setSelectedSupplierId('');setQuantity('');setUnitPrice('');setNote('');setEligibility(null);setEligibilityIngredient('');
       fetchPRs();
     } catch (err) {
       const response = isAxiosError<{ message?: string }>(err) ? err.response : undefined;
@@ -167,6 +198,7 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
       const msg = response?.data?.message || (err instanceof Error ? err.message : undefined) || "Không thể tạo yêu cầu nhập hàng, vui lòng thử lại.";
       toast.error(msg);
     } finally {
+      submitLock.current=false;
       setIsFormLoading(false);
     }
   };
@@ -175,13 +207,15 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
     const matchesStatus = statusFilter === "ALL" || pr.status === statusFilter;
     const matchesSearch =
       (pr.product?.name || "").toLowerCase().includes(search.toLowerCase()) ||
+      pr.items?.some(item => item.productName.toLowerCase().includes(search.toLowerCase())) ||
+      (pr.requestNumber || pr.id).toLowerCase().includes(search.toLowerCase()) ||
       pr.id.toLowerCase().includes(search.toLowerCase());
     return matchesStatus && matchesSearch;
   });
 
   const pendingCount = purchaseRequests.filter((pr) => pr.status === "PENDING").length;
 
-  if (isLoading) {
+  if (isLoading && !showAgent) {
     return (
       <div className="flex items-center justify-center py-24">
         <Loading message="Đang tải danh sách yêu cầu nhập hàng..." />
@@ -197,7 +231,7 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
       ),
     },
     {
-      header: "Nguyên liệu đề xuất",
+      header: "Mặt hàng đề xuất",
       render: (pr: PurchaseRequest) => {
         const isPending = pr.status === "PENDING";
         const isPendingDelete = pr.items?.some((item) => !!item.productPendingDelete);
@@ -206,12 +240,12 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
             <div className="flex items-center gap-2">
               {isPending && <MailWarning className="flex-shrink-0 animate-bounce text-amber-700" size={13} />}
               <span className={`font-semibold ${isPending ? "text-amber-900" : "text-slate-800"}`}>
-                {pr.product?.name || "Nguyên liệu"}
+                {pr.items?.map(item => item.productName).filter(Boolean).join(", ") || pr.product?.name || "Chưa có tên mặt hàng"}
               </span>
             </div>
             {isPendingDelete && (
               <span className="w-fit rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                Nguyên liệu đã ngừng
+                Mặt hàng đã ngừng
               </span>
             )}
           </div>
@@ -302,40 +336,14 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
     <div className="flex flex-col gap-6">
       {isAdmin && <div className="flex flex-wrap items-center gap-3">
         <button type="button" aria-pressed={!showAgent} className="rounded-xl border px-4 py-2 text-sm font-semibold" onClick={() => { setShowAgent(false); void fetchPRs(); }}>Yêu cầu nhập hàng</button>
-        <button type="button" aria-pressed={showAgent} className="rounded-xl border px-4 py-2 text-sm font-semibold" onClick={() => setShowAgent(true)}>Đề xuất AI Agent</button>
+        <button type="button" aria-pressed={showAgent} className="rounded-xl border px-4 py-2 text-sm font-semibold" onClick={() => { setShowAgent(true); setStatusFilter("ALL"); setSearch(""); }}>Đề xuất nhập hàng từ AI</button>
       </div>}
-      {showAgent && isAdmin ? <div className="agent-workspace space-y-4">
-        <GraphPurchasingPanel selectedId={selectedGraph} select={setSelectedGraph} showGraphDiagnostics={false} />
+      {showAgent && isAdmin ? <div className="agent-workspace agent-operational space-y-4">
+        <AgentPurchaseScanPanel onComplete={() => void fetchPRs()} />
         <section className="agent-panel">
-          <div className="agent-record-head"><h2>Kết quả phân tích nhu cầu gần đây</h2>
-            <button type="button" className="agent-outline" onClick={() => setAnalysisRefresh(v => v + 1)}>Tải lại</button></div>
-          <p>Đây là kết quả đã lưu, không phải yêu cầu nhập hàng. Thông tin cung ứng chưa xác nhận chỉ được dùng để tham khảo.</p>
-          <button type="button" className="agent-outline" onClick={() => navigate("/admin/agent")}>Phân tích nhu cầu mới</button>
-          {analysisError ? <p role="alert">Không tải được kết quả phân tích.</p> : analysisRuns === null ? <p role="status">Đang tải kết quả…</p> :
-            (() => {
-              const latest = new Map<string, WorkflowRunEvidence>();
-              for (const run of analysisRuns) {
-                if (run.ingredients.length === 1 && !latest.has(run.ingredients[0].id)) latest.set(run.ingredients[0].id, run);
-              }
-              return latest.size === 0 ? <p>Chưa có kết quả phân tích nguyên liệu đã lưu của tài khoản này.</p> :
-                <div className="agent-table-scroll"><table className="agent-table">
-                  <thead><tr><th>Nguyên liệu</th><th>Nhu cầu thiếu hụt</th><th>Phương án mua tham chiếu</th><th>Nhà cung cấp tham chiếu</th><th>Kết luận</th></tr></thead>
-                  <tbody>{[...latest.values()].map(run => {
-                    const rec = run.recommendation;
-                    const unit = run.perception[0]?.baseUnit ?? "";
-                    return <tr key={run.auditId}>
-                      <td>{run.ingredients[0].name ?? "Nguyên liệu"}<small>{formatDate(run.recordedAt)}</small></td>
-                      <td>{rec?.confirmed && unit ? rec.confirmed.shortageBase + " " + unit : "Chưa xác định"}</td>
-                      <td>{rec?.supplier && rec.confirmed?.purchasePacks != null ? rec.confirmed.purchasePacks + " " + rec.supplier.purchaseUnit : "Chưa xác minh"}</td>
-                      <td>{rec?.supplier?.name ?? "Chưa xác minh"}{rec?.supplier && <small>Chưa phải cam kết giao hàng</small>}</td>
-                      <td>{rec?.status === "HOLD" ? "Cần xác nhận trước khi đặt hàng" : rec?.status === "REVIEW_CANDIDATE" ? "Có phương án cần xem xét" : rec?.status === "NO_PURCHASE_NEEDED" ? "Chưa cần nhập" : "Chưa có kết luận đã xác minh"}
-                        {rec?.reasons.map(reason => <small key={reason}>{reason}</small>)}
-                        <button type="button" className="agent-outline" onClick={() => navigate("/admin/agent-logs?scanSessionId=" + encodeURIComponent(run.scanSessionId))}>Xem nhật ký</button>
-                      </td>
-                    </tr>;
-                  })}</tbody>
-                </table></div>;
-            })()}
+          <div className="agent-record-head"><h2>Yêu cầu nhập do AI Agent tạo</h2><button type="button" className="agent-outline" onClick={() => void fetchPRs()}>Tải lại</button></div>
+          <p className="agent-intro">Danh sách chứng từ đã lưu, không phải dự báo hoặc đề xuất tham khảo.</p>
+          {isLoading ? <Loading message="Đang tải yêu cầu nhập..." /> : error ? <p role="alert">{error}</p> : <DataTable columns={columns} data={filteredPRs.filter(pr => pr.aiGenerated === true)} searchPlaceholder="Tìm mặt hàng hoặc mã yêu cầu..." searchValue={search} onSearchChange={setSearch}/>}
         </section>
       </div> : <>
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -352,16 +360,15 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
           )}
         </div>
 
-        {!isStaff && (
+        {(isAdmin || isStaff) && (
           <button
             onClick={handleOpenModal}
             className="flex items-center gap-2 rounded-xl bg-amber-800 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-amber-900"
           >
             <Plus size={16} />
-            Tạo yêu cầu nhập hàng
+            {isStaff ? 'Đề nghị nhập hàng khi chưa có nhà cung cấp' : 'Tạo yêu cầu nhập hàng'}
           </button>
         )}
-        <button onClick={()=>navigate('/admin/purchasing')} className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-900">Đơn mua & nhập theo PO</button>
       </div>
 
       {error && <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm font-medium text-rose-800">{error}</div>}
@@ -398,7 +405,7 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
         <DataTable
           columns={columns}
           data={filteredPRs}
-          searchPlaceholder="Tìm theo tên nguyên liệu..."
+          searchPlaceholder="Tìm theo tên mặt hàng..."
           searchValue={search}
           onSearchChange={setSearch}
         />
@@ -431,9 +438,9 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
                       setSelectedSupplierId("");
                       setEligibility(null);
                       setEligibilityIngredient("");
-                      if(newProductId) purchasingApi.eligibleSuppliers(newProductId)
+                      if(newProductId && isAdmin) purchasingApi.eligibleSuppliers(newProductId)
                         .then(data=>{setEligibility(data);setEligibilityIngredient(newProductId);})
-                        .catch(()=>toast.error("Không xác minh được nhà cung cấp; không thể tạo PR với nguồn chưa kiểm tra."));
+                        .catch(()=>toast.error("Không kiểm tra được nhà cung cấp. Vui lòng thử lại."));
                     }}
                     disabled={isFormLoading||uncertainCreate}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
@@ -447,7 +454,7 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
                   </select>
                 </div>
 
-                <div className="flex flex-col gap-1.5">
+                {!isStaff&&!waitingForSupplier&&<div className="flex flex-col gap-1.5">
                   <label className="text-sm font-semibold text-slate-700">
                     Nhà cung cấp <span className="text-rose-500">*</span>
                   </label>
@@ -465,8 +472,8 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
                       </option>
                     ))}
                   </select>
-                </div>
-                {selectedProductId&&eligibilityIngredient===selectedProductId&&!eligibility?.createPOAllowed&&<p className="text-sm text-amber-800">Chưa có nhà cung cấp hợp lệ. Sử dụng Sourcing hold trong trang Mua hàng & đối soát.</p>}
+                </div>}
+                {waitingForSupplier&&<p className="rounded-lg border border-[var(--admin-line)] p-3 text-sm text-[var(--admin-ink)]">{isStaff?'Hệ thống sẽ kiểm tra nguyên liệu chưa có nhà cung cấp phù hợp trước khi lưu đề nghị.':'Chưa có nhà cung cấp phù hợp. Có thể lưu yêu cầu và bổ sung nhà cung cấp sau.'}</p>}
 
                 <div className="flex flex-col gap-1.5">
                   <label className="text-sm font-semibold text-slate-700">
@@ -482,15 +489,15 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
                   />
                 </div>
-                <div className="flex flex-col gap-1.5">
+                {!waitingForSupplier&&<div className="flex flex-col gap-1.5">
                   <label className="text-sm font-semibold text-slate-700">Đơn giá theo đơn vị mua (VND, nếu có)</label>
                   <input type="number" min="0" step="0.01" value={unitPrice} onChange={e=>setUnitPrice(e.target.value)}
                     disabled={isFormLoading||uncertainCreate} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"/>
-                </div>
-                {uncertainCreate&&<p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">Chưa xác định kết quả tạo PR. Giữ nguyên biểu mẫu và demandSourceKey; kiểm tra danh sách trước khi thử lại đúng yêu cầu cũ.</p>}
+                </div>}
+                {uncertainCreate&&<p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">Chưa xác định kết quả lưu yêu cầu. Vui lòng giữ nguyên thông tin và xác minh lại để tránh tạo trùng.</p>}
 
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-sm font-semibold text-slate-700">Ghi chú</label>
+                  <label className="text-sm font-semibold text-slate-700">{waitingForSupplier?'Lý do cần mua hàng (bắt buộc)':'Ghi chú'}</label>
                   <textarea
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
@@ -518,7 +525,7 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
                 disabled={isFormLoading}
                 className="rounded-xl bg-amber-800 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-900 disabled:opacity-50"
               >
-                {isFormLoading ? "Đang xử lý..." : uncertainCreate ? "Xác nhận thử lại cùng mã yêu cầu" : "Tạo yêu cầu"}
+                {isFormLoading ? "Đang xử lý..." : uncertainCreate ? "Xác minh lại yêu cầu" : waitingForSupplier ? "Lưu yêu cầu chờ nhà cung cấp" : "Tạo yêu cầu"}
               </button>
             </div>
           </div>

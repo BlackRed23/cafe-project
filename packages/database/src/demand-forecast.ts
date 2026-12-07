@@ -140,7 +140,7 @@ export function evaluateDemandForecast(series: readonly DailyDemandObservation[]
 }
 
 /** Single read contract shared by Backend and Agent, within the caller's read snapshot. */
-export async function readDemandForecast(
+export async function readDemandForecastEvidence(
     db: Pick<Prisma.TransactionClient, 'inventoryTransaction' | 'orderItem'>,
     itemType: DemandItemType, itemId: string, asOf: Date
 ) {
@@ -151,5 +151,12 @@ export async function readDemandForecast(
     const series = buildDailyDemandSeries(quality === 'VERIFIED' ? history.rows.map(row => ({
         ...row, createdAt: new Date(Math.max(row.createdAt.getTime(), row.committedAt.getTime()))
     })) : [], window.windowEnd);
-    return evaluateDemandForecast(series, window.windowEnd, quality);
+    return { forecast: evaluateDemandForecast(series, window.windowEnd, quality), series };
+}
+
+export async function readDemandForecast(
+    db: Pick<Prisma.TransactionClient, 'inventoryTransaction' | 'orderItem'>,
+    itemType: DemandItemType, itemId: string, asOf: Date
+): Promise<ForecastResult> {
+    return (await readDemandForecastEvidence(db, itemType, itemId, asOf)).forecast;
 }

@@ -287,17 +287,14 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                 status: 'REP_NOT_APPLICABLE'; reason: 'FIXED_READ_IDENTITY_NO_VERIFIED_PLN';
                 graphId: string; actorId: string; executionId: string; sourceAttested: true;
             }> },
-        private readonly stocktakeScenarioSource?: (actorId: string,
-            context: import('../perception/inventory-perception').PerceptionContext) =>
-            Promise<import('../perception/stocktake-scenario-continuation').StocktakeScenarioSource>,
+        // Reserved positional slot for existing callers of the retired scenario adapter.
+        // Never retain or invoke the adapter.
+        _retiredStocktakeScenarioSource?: unknown,
         private readonly d4ContextSource?: (actorId: string,
             context: import('../perception/inventory-perception').PerceptionContext) =>
             Promise<import('../planning/d4-purchasing-intelligence').D4Context>) {
         if (readOnlyGraphExecution && allowlist.some(tool => tool !== 'inventory.read' && tool !== 'inventory.recommend')) {
             throw new Error('INVALID_READ_ONLY_ALLOWLIST');
-        }
-        if (stocktakeScenarioSource && !readOnlyGraphExecution) {
-            throw new Error('INVALID_READ_ONLY_SCENARIO_ADAPTER');
         }
         if (d4ContextSource && !readOnlyGraphExecution) {
             throw new Error('INVALID_READ_ONLY_D4_ADAPTER');
@@ -319,6 +316,8 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
             mode: z.enum(['PLAN', 'RESUME']),
             productIds: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/))
                 .min(1).max(4).optional(),
+            inventoryObservationOnly: z.literal(true).optional(),
+            purchasePlanning: z.literal(true).optional(),
             replenishment: z.strictObject({
                 supplierId: z.string().trim().min(1),
                 unitCosts: z.record(z.string(), z.string())
@@ -341,6 +340,15 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
         if (!parsed.success) throw new Error('INVALID_GRAPH_REQUEST');
         const request = parsed.data as AgentGraphInput;
         if (!this.repository) throw new Error('POSTGRES_NOT_VERIFIED: Agent graph persistence adapter unavailable');
+        if (request.purchasePlanning && (!request.inventoryObservationOnly ||
+            !this.readBusiness.toolRegistry?.capabilities().some(c => c.name === 'getPurchaseDraftPlan' &&
+                c.bound && c.mode === 'BACKEND'))) throw new Error('INVALID_GRAPH_REQUEST');
+        if (request.inventoryObservationOnly && (!this.readOnlyGraphExecution ||
+            !this.readBusiness.toolRegistry || request.mode !== 'PLAN' ||
+            request.purchaseFlow || request.d4Intelligence || request.proposalReview ||
+            request.jointReview || request.replenishment || request.readTools?.length ||
+            (request.productIds ? request.productIds.length !== 1 : !this.readBusiness.perceiveInventory)))
+            throw new Error('INVALID_GRAPH_REQUEST');
         if (request.d4Intelligence && (!this.readOnlyGraphExecution ||
             !this.d4ContextSource || !this.readBusiness.toolRegistry ||
             !this.readBusiness.perceiveInventory || request.jointReview ||
@@ -373,6 +381,8 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
             actorId: request.actorId, prompt: request.prompt, budget: request.budget,
             replenishment: request.replenishment ?? null, readTools: request.readTools ?? [],
             productIds: request.productIds ?? [],
+            ...(request.inventoryObservationOnly ? { inventoryObservationOnly: true } : {}),
+            ...(request.purchasePlanning ? { purchasePlanning: true } : {}),
             proposalReview: request.proposalReview ?? null,
             ...(request.jointReview ? { jointReview: true } : {}),
             ...(request.d4Intelligence ? { d4Intelligence: true } : {}),
@@ -488,7 +498,6 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
             recommendations: (actor, inventory) => this.business.recommendInventory(actor, inventory) as Promise<import('../planning/replenishment').StockRecommendation[]>,
             ...(this.business.perceiveInventory ? { perceive: (actor: string, rows: import('../planning/replenishment').InventoryRow[]) =>
                 this.business.perceiveInventory!(actor, rows) } : {}),
-            ...(this.stocktakeScenarioSource ? { stocktakeScenarioSource: this.stocktakeScenarioSource } : {}),
             ...(request.d4Intelligence && this.d4ContextSource
                 ? { d4Context: this.d4ContextSource } : {}),
             ...(request.purchaseFlow && this.readBusiness.createD4Proposal &&
@@ -507,7 +516,7 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                     },
                     proposalReview: this.readBusiness.inspectProposal
                 } : {}),
-            ...((request.d4Intelligence || request.productIds?.length) && this.readOnlyGraphExecution &&
+            ...((request.inventoryObservationOnly || request.d4Intelligence || request.productIds?.length) && this.readOnlyGraphExecution &&
                 process.env.AGENT_GRAPH_LLM_READ_PLANNER === 'YES' && this.llm.planDynamic
                 ? { selectD4LlmRead: async (actor: string,
                     steps: import('../planning/d4-purchasing-intelligence').D4PlanStep[],
@@ -1011,7 +1020,7 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                     }
                     run.updatedAt = this.clock().toISOString();
                 });
-                if (this.readOnlyGraphExecution && (request.d4Intelligence || request.productIds?.length)) {
+                if (this.readOnlyGraphExecution && (request.inventoryObservationOnly || request.d4Intelligence || request.productIds?.length)) {
                     console.info('[AgentGraph]', JSON.stringify({ graphId, requestId: request.requestId,
                         node: event.node, next: event.edge, status: event.status, code: event.code,
                         tool: event.tool, attempt: event.d4Step?.attempt ?? event.attempt,

@@ -9,6 +9,8 @@ import { sendSuccess } from '../../common/response';
 import { HttpError } from '../../common/http-error';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
 import { supplierSupplyEvidenceService, supplyEvidenceInput } from './supplier-supply-evidence.service';
+import { supplierService } from './supplier.service';
+import { selectSupplierTermsViaAgentService } from '../agent/agent.client';
 
 const supplierRoutes = Router();
 const supplierProductRoutes = Router();
@@ -23,6 +25,29 @@ supplierRoutes.get('/ingredients/:ingredientId/eligibility', ...adminOnly,
         await readIngredientSupplierEligibility(req.params.ingredientId))));
 supplierRoutes.get('/:id', ...canView, asyncHandler(findSupplier));
 supplierRoutes.get('/:supplierId/products', ...canView, asyncHandler(listProductsBySupplier));
+supplierRoutes.post('/:supplierId/products/:productId/terms-suggestion', ...adminOnly,
+    asyncHandler(async (req: AuthenticatedRequest, res) => {
+        if (!req.user?.id) throw new HttpError(403, 'Không xác minh được người quản lý.');
+        const { supplierId, productId } = req.params;
+        const evidence = await supplierService.readPurchaseTermsCandidates(supplierId, productId);
+        const context = { supplierId, itemId: productId, baseUnit: evidence.baseUnit };
+        if (!evidence.candidates.length)
+            return sendSuccess(res, 200, 'Chưa có quy cách và giá đã lưu hợp lệ hoặc lịch sử nhận hàng.', { ...context, state: 'NO_EVIDENCE' });
+        try {
+            const result = await selectSupplierTermsViaAgentService({ baseUnit: evidence.baseUnit,
+                candidates: evidence.candidates.map(({ reference, conversionTargetUnit, ...row }) => row) }, req.user.id);
+            if (result.state === 'DISABLED')
+                return sendSuccess(res, 200, 'AI Agent đang tắt.', { ...context, state: 'DISABLED' });
+            if (result.state !== 'SELECTED' || !Number.isInteger(result.candidateIndex) ||
+                result.candidateIndex! < 0 || result.candidateIndex! >= evidence.candidates.length)
+                throw new Error('Invalid AI selection');
+            return sendSuccess(res, 200, 'Gợi ý từ dữ liệu đã ghi nhận; cần người quản lý xác nhận.', {
+                ...context, state: 'SUGGESTED', suggestion: evidence.candidates[result.candidateIndex!]
+            });
+        } catch {
+            return sendSuccess(res, 200, 'Chưa nhận được gợi ý hợp lệ từ AI Agent.', { ...context, state: 'UNAVAILABLE' });
+        }
+    }));
 supplierRoutes.post('/', ...adminOnly, validateBody(createSupplierSchema), asyncHandler(storeSupplier));
 supplierRoutes.put('/:id', ...adminOnly, validateBody(updateSupplierSchema), asyncHandler(patchSupplier));
 supplierRoutes.delete('/:id', ...adminOnly, asyncHandler(removeSupplier));

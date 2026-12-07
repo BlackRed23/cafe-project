@@ -5,6 +5,8 @@ import { URL } from 'node:url';
 import { agentFailureLogService } from './agent-failure-log.service';
 
 type ScanInventoryInput = {
+    inventoryObservationOnly?: true;
+    createPendingPurchaseRequests?: true;
     productIds?: string[];
     ingredientIds?: string[];
     scope?: 'ALL' | 'PRODUCT' | 'INGREDIENT';
@@ -91,7 +93,8 @@ const buildUrl = (path: string, query?: Record<string, unknown>) => {
 const requestJson = async <T>(method: 'GET' | 'POST', path: string, body?: unknown, query?: Record<string, unknown>, userId?: string): Promise<T> => {
     const token = internalSecret();
     await authorize(method, path, userId);
-    const deadline = path === '/internal/agent/graph-purchasing-resume'
+    const deadline = path === '/internal/agent/supplier-terms-selection' ? Math.max(AGENT_SERVICE_TIMEOUT_MS, 35000) :
+        path === '/internal/agent/graph-purchasing-resume'
         ? Math.max(AGENT_SERVICE_TIMEOUT_MS, 30000) : scanDeadline(method, path);
     return new Promise<T>((resolve, reject) => {
         const url = buildUrl(path, query);
@@ -179,6 +182,10 @@ export const getAgentLogsViaAgentService = async (query: Record<string, unknown>
 
 export const recommendReorderViaAgentService = (input: RecommendReorderInput, userId: string) =>
     requestJson<unknown>('POST', '/internal/agent/recommend-reorder', { input }, undefined, userId);
+
+export const selectSupplierTermsViaAgentService = (evidence: unknown, actorId: string) =>
+    requestJson<{ state: 'SELECTED' | 'DISABLED' | 'UNAVAILABLE'; candidateIndex?: number }>(
+        'POST', '/internal/agent/supplier-terms-selection', evidence, undefined, actorId);
 
 export const getRecommendationsViaAgentService = (userId?: string) =>
     requestJson<unknown>('GET', '/internal/agent/recommendations', undefined, undefined, userId);

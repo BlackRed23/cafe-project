@@ -1,4 +1,11 @@
 export type StocktakeStatus = 'DRAFT' | 'PENDING_APPROVAL' | 'NEEDS_INVESTIGATION' | 'COMPLETED' | 'REJECTED';
+export type StocktakeView = 'ALL' | 'ACTIVE' | 'HISTORY';
+export interface StocktakeList {
+  summary: Record<StocktakeStatus, number>;
+  total: number; page: number; pageSize: number;
+  items: Array<{ id: string; code: string; status: StocktakeStatus; scopeCount: number;
+    assignedCounterName: string | null; updatedAt: string; createdAt: string }>;
+}
 export type CountReasonCategory = 'COUNTED' | 'DAMAGED' | 'VERIFIED_WASTE' | 'WRONG_LOT' | 'EXPIRED' | 'UNEXPLAINED';
 export const countReasons: CountReasonCategory[] = ['COUNTED','DAMAGED','VERIFIED_WASTE','WRONG_LOT','EXPIRED','UNEXPLAINED'];
 export interface StocktakeEntry {
@@ -24,6 +31,5 @@ export interface StocktakeData {
   untrackedBatches: Array<{ ingredientId: string; batchId: string; quantityRemaining: string }>;
   replayed?: boolean; blockedForInvestigation?: boolean;
 }
-export interface StocktakeCreate { requestId: string; ingredientIds: string[]; assignedCounterId: string; note?: string }
 export interface StocktakeCount { requestId: string; batchId: string; expectedCursor: string; expectedRevision: number;
   actualQty: number; reason: string; reasonCategory: CountReasonCategory }

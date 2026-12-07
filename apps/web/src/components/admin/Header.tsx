@@ -26,7 +26,7 @@ const BREADCRUMB_MAP: Record<string, string[]> = {
   "/admin/suppliers": ["Admin", "Nhà cung cấp"],
   "/admin/orders": ["Admin", "Đơn hàng"],
   "/admin/simulate-sale": ["Admin", "Mô phỏng bán"],
-  "/admin/purchase-requests": ["Admin", "Yêu cầu mua hàng"],
+  "/admin/purchase-requests": ["Admin", "Quản lý mua hàng"],
   "/admin/agent-logs": ["Admin", "Nhật ký Agent"],
 };
 

@@ -54,6 +54,26 @@ export const supplierRepository = {
     async updateSupplierProduct(id: string, data: Prisma.SupplierProductUncheckedUpdateInput): Promise<SupplierProductRecord> { return prisma.supplierProduct.update({ where: { id }, data, include: supplierProductInclude }); },
     async deleteSupplierProduct(id: string): Promise<SupplierProductRecord> { return prisma.supplierProduct.delete({ where: { id }, include: supplierProductInclude }); },
     async productExists(productId: string): Promise<boolean> { return Boolean(await prisma.product.findFirst({ where: { id: productId, isActive: true }, select: { id: true } })); },
+    async findActiveProductInventoryUnit(productId: string) {
+        return prisma.inventory.findFirst({
+            where: { productId, product: { isActive: true, requiresRecipe: false, deletedAt: null, pendingDeleteUntil: null } },
+            select: { unit: true }
+        });
+    },
+    async findReceivedOrderTerms(supplierId: string, itemId: string, ingredient: boolean) {
+        return prisma.purchaseOrderItem.findMany({
+            where: { quantityReceived: { gt: 0 },
+                requestItem: ingredient ? { ingredientId: itemId } :
+                    { OR: [{ productId: itemId }, { inventory: { productId: itemId } }] },
+                purchaseOrder: { supplierId, confirmedAt: { not: null },
+                    status: { notIn: ['CANCELLED', 'REJECTED'] },
+                    receipts: { some: { status: 'CONFIRMED' } } } },
+            select: { id: true, unit: true, conversionToBase: true, unitPrice: true, currency: true,
+                purchaseOrder: { select: { code: true, receipts: { where: { status: 'CONFIRMED' },
+                    orderBy: { receivedAt: 'desc' }, take: 1, select: { receivedAt: true, receiptNumber: true } } } } },
+            orderBy: [{ purchaseOrder: { createdAt: 'desc' } }, { id: 'desc' }], take: 5
+        });
+    },
 
     async findSupplierIngredients(): Promise<SupplierIngredientRecord[]> { return prisma.supplierIngredient.findMany({ include: supplierIngredientInclude, orderBy: { createdAt: 'desc' } }); },
     async findSupplierIngredientById(id: string): Promise<SupplierIngredientRecord | null> { return prisma.supplierIngredient.findUnique({ where: { id }, include: supplierIngredientInclude }); },

@@ -8,6 +8,7 @@ export interface Supplier {
 }
 
 export interface SupplierProduct {
+  termsBasis?: "PURCHASE_UNIT";
   id: string;
   supplierId: string;
   supplier_id?: string;
@@ -34,6 +35,14 @@ export interface SupplierProduct {
   conversion_quantity?: number | null;
   conversionTargetUnit?: string | null;
   conversion_target_unit?: string | null;
+}
+
+export interface SupplierTermsSuggestion {
+  supplierId: string; itemId: string; baseUnit: string;
+  state: "SUGGESTED" | "NO_EVIDENCE" | "DISABLED" | "UNAVAILABLE";
+  suggestion?: { source: "SAVED_MAPPING" | "RECEIVED_ORDER"; reference: string; capturedAt: string;
+    purchaseUnit: string; conversionQuantity: number; conversionTargetUnit: string;
+    price: number; minOrderQuantity: number | null; leadTimeDays: number | null };
 }
 
 export type SupplyEvidenceInput =

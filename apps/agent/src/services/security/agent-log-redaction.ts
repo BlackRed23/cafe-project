@@ -30,6 +30,13 @@ function ref(value: unknown): string | null {
     return typeof value === 'string' && safeRef.test(value) &&
         !unsafeHint.test(value) && !longOpaqueToken.test(value) ? value : null;
 }
+// Exact generated scan lineage, including a bounded per-item retry suffix.
+// This is not a general exception for long opaque tokens.
+const scanRef = (value: unknown): string | null =>
+    typeof value === 'string' && /^scan_[0-9]{1,16}_[a-z0-9]{1,16}(?:_[0-9]{1,8}(?:_retry1)?)?$/.test(value)
+        ? value : ref(value);
+const count = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 function date(value: unknown): string | null {
     if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : null;
     return typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value) &&
@@ -41,12 +48,14 @@ function bool(value: unknown): boolean {
 const safeContextFields = Object.freeze({
     // Never include arbitrary nested keys, raw prompt/instruction, or evidence.
     ingredientId: ref, productId: ref, inventoryId: ref,
-    purchaseRequestId: ref, scanSessionId: ref, sourceId: ref,
+    purchaseRequestId: ref, scanSessionId: scanRef, sourceId: ref,
     sourceType: code, triggerType: code, itemType: code,
     baseUnit: (v: unknown) => ['g', 'ml', 'piece'].includes(String(v)) ? String(v) : null,
     reason: code, status: code, result: code,
     reasonCode: code, correlationId: ref,
     operation: code,
+    scope: (v: unknown) => ['ALL', 'INGREDIENT', 'PRODUCT'].includes(String(v)) ? String(v) : null,
+    total: count, verified: count, failed: count, createdPurchaseRequestCount: count, purchaseBlocked: count,
     timestamp: date,
     availableStock: (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : null,
     currentQuantity: (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : null,
@@ -80,7 +89,7 @@ export function sanitizePublicAgentLog<T extends Record<string, unknown>>(raw: T
         reason: code(raw.reason),
         message: safeText(raw.message, 240) ?? 'Nhật ký Agent đã được ghi nhận.',
         triggerType: code(raw.triggerType),
-        scanSessionId: ref(raw.scanSessionId),
+        scanSessionId: scanRef(raw.scanSessionId),
         itemType: code(raw.itemType),
         ingredientId: ref(raw.ingredientId),
         ingredientName: safeText(raw.ingredientName, 100),

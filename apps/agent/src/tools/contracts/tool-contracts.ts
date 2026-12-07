@@ -80,9 +80,49 @@ const supplier = object({ supplierId: id, ingredientId: id, purchaseUnit: z.stri
     conversionQuantity: qty.positive(), baseUnit: unit, pricePerBaseUnit: qty });
 const dates = object({ productId: id, from: z.iso.datetime(), to: z.iso.datetime() })
     .refine(v => Date.parse(v.from) < Date.parse(v.to) && Date.parse(v.to) - Date.parse(v.from) <= 90 * 86400000);
+export const purchaseDraftScopeSchema = object({ itemType: z.enum(['INGREDIENT', 'PRODUCT']), itemId: id });
+export const purchaseDraftPlanSchema = purchaseDraftScopeSchema.extend({
+    capturedAt: z.iso.datetime(), policy: z.literal('VERIFIED_THRESHOLD_REVIEW_V1'),
+    decision: z.enum(['READY', 'EXISTING', 'BLOCKED']),
+    reason: z.string().nullable(),
+    requests: z.array(object({ id, requestNumber: z.string(), status: z.enum(['PENDING', 'APPROVED', 'SENT']),
+        supplierId: id.nullable(), updatedAt: z.iso.datetime(), aiGenerated: z.boolean(),
+        quantity: qty.int(), quantityReceived: qty.int(), unitPrice: z.string().nullable() })).max(100),
+    plan: object({ planHash: z.string().regex(/^[a-f0-9]{64}$/), supplierId: id, supplierName: z.string(), quantity: qty.int().positive(),
+        unitPrice: z.string().regex(/^\d+\.\d{2}$/), quantityBasis: z.enum(['PURCHASE_PACK', 'INVENTORY_UNIT']),
+        notes: z.string().max(4000) }).nullable()
+}).refine(value => value.decision === 'READY' ? value.plan !== null && value.requests.length === 0 :
+    value.plan === null && (value.decision !== 'EXISTING' || value.requests.length > 0));
+export type PurchaseDraftPlan = z.infer<typeof purchaseDraftPlanSchema>;
+// Versioned, narrowly scoped action. The original v1 READ registry contract
+// remains blocked, including any generic planner/registry invocation.
+export const pendingDraftActionInput = purchaseDraftScopeSchema.extend({
+    auditId: id, planHash: z.string().regex(/^[a-f0-9]{64}$/),
+    actionGraphId: z.string().regex(/^[a-f0-9]{64}$/)
+});
+export type PendingDraftActionInput = z.infer<typeof pendingDraftActionInput>;
+export const pendingDraftActionOutput = object({
+    status: z.enum(['CREATED', 'EXISTS']), purchaseRequestId: id,
+    requestNumber: z.string().min(1),
+    requestStatus: z.enum(['PENDING', 'APPROVED', 'SENT', 'RECEIVED', 'COMPLETED', 'REJECTED']),
+    supplierId: id, supplierName: z.string().min(1),
+    quantity: qty.int().positive(), unitPrice: z.string().regex(/^\d+\.\d{2}$/),
+    message: z.string()
+});
+export type PendingDraftActionResult = z.infer<typeof pendingDraftActionOutput>;
+export const PENDING_DRAFT_ACTION_CONTRACT = Object.freeze({
+    name: 'createDraftPurchaseRequest' as const, version: '2.0.0',
+    category: 'WRITE' as const, status: 'IMPLEMENTED' as const,
+    permission: 'purchase.pending.create', input: pendingDraftActionInput,
+    output: pendingDraftActionOutput, purpose: 'Create only a PENDING purchase request from this exact verified inventory and purchase-plan audit. Never approve, order, send email or receive stock.',
+    policy: { timeoutMs: 25000, attempts: 1 }
+});
 
 /** Contract catalog only; no planner, executor, database access or write registration. */
 const definitions = {
+    getPurchaseDraftPlan: { category: 'CALCULATION', purpose: 'Read Backend-verified threshold shortage, eligible supplier terms and active purchase commitments for one item; never creates a request.',
+        permission: 'purchase.plan', service: 'readAutomaticPurchasePlan', status: 'IMPLEMENTED',
+        input: purchaseDraftScopeSchema, output: purchaseDraftPlanSchema },
     getProductInventoryEvidence: { category: 'READ', purpose: 'Read scoped committed product stock, batches, supplier, purchasing and sales evidence; no writes.',
         permission: 'inventory.read', service: 'Backend product inventory evidence', status: 'IMPLEMENTED',
         input: product, output: productInventoryEvidenceSchema },
@@ -142,6 +182,7 @@ const definitions = {
 export const TOOL_POLICY = Object.freeze({ timeoutMs: 5000, attempts: 1, idempotency: 'READ/CALCULATION: no mutation; WRITE disabled' });
 export const TOOL_ERRORS = Object.freeze(['INVALID_INPUT', 'FORBIDDEN', 'NOT_FOUND', 'INVALID_OUTPUT', 'TIMEOUT', 'BACKEND_FAILURE', 'BLOCKED', 'UNKNOWN_TOOL', 'VERSION_MISMATCH'] as const);
 const bindings = {
+    getPurchaseDraftPlan: 'purchaseDraftPlan',
     getProductInventoryEvidence: 'productInventory',
     getOpenPurchaseRequests: 'openPurchaseRequests', reconcilePurchaseDemand: 'purchaseReconciliation',
     getIngredientAvailability: 'availability', getIngredientBatches: 'batches', getRecipeRequirements: 'recipe',

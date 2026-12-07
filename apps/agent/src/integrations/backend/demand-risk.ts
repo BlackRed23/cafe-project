@@ -73,6 +73,7 @@ export async function fetchBackendRiskJson(url: URL, token: string): Promise<unk
     // supplier catalog eligibility projection. Never allow arbitrary internal
     // paths, proposals, approvals, purchasing writes or supplier dispatches.
     const allowedRead =
+        /^\/api\/agent\/internal\/purchase-draft-plan\/(INGREDIENT|PRODUCT)\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(url.pathname) ||
         /^\/api\/agent\/internal\/demand-risk\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(url.pathname) ||
         /^\/api\/agent\/internal\/products\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}\/inventory-evidence$/.test(url.pathname) ||
         /^\/api\/agent\/internal\/ingredients\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}\/(open-purchase-requests|reconcile-purchase-demand)$/.test(url.pathname) ||

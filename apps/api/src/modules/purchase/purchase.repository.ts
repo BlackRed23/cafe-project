@@ -50,6 +50,47 @@ export const ACTIVE_PURCHASE_REQUEST_STATUSES = [
 ] as const;
 export const ACTIVE_PURCHASE_REQUEST_MESSAGE = 'Sản phẩm/Nguyên liệu này đã có yêu cầu nhập hàng đang xử lý.';
 
+// One canonical demand fingerprint for preflight, transaction replay and
+// persisted PRs. Keep the existing field ordering for historical requests.
+export const purchaseDemandHash = (input: CreatePurchaseRequestInput): string => createHash('sha256')
+    .update(JSON.stringify({ supplierId: input.supplierId, notes: input.notes ?? null,
+        items: input.items.map(i => ({ ingredientId: i.ingredientId, inventoryId: i.inventoryId,
+            quantity: i.quantity, unitPrice: i.unitPrice ?? null, notes: i.notes ?? null })) }))
+    .digest('hex');
+
+type PendingPurchaseItem = Prisma.PurchaseRequestItemCreateWithoutRequestInput & {
+    quantity: number;
+    unitPrice: Prisma.Decimal;
+};
+
+/**
+ * Shared persistence for validated PENDING requests. The caller owns the
+ * transaction, source locks, supplier checks and duplicate checks. Never
+ * starts a nested transaction or accepts an approval/status override.
+ */
+export async function persistPendingPurchaseRequest(
+    tx: Prisma.TransactionClient, input: CreatePurchaseRequestInput,
+    userId: string, requestNumber: string, items: PendingPurchaseItem[]
+): Promise<PurchaseRequestRecord> {
+    const totalAmount = items.reduce((sum, item) =>
+        sum.add(item.unitPrice.mul(item.quantity)), new Prisma.Decimal(0));
+    return tx.purchaseRequest.create({
+        data: {
+            requestNumber,
+            supplierId: input.supplierId,
+            demandSourceKey: input.demandSourceKey ?? null,
+            demandHash: input.demandSourceKey ? purchaseDemandHash(input) : null,
+            notes: input.notes,
+            aiGenerated: input.aiGenerated,
+            totalAmount: roundMoney2(totalAmount),
+            requestedBy: userId,
+            status: PurchaseRequestStatus.PENDING,
+            items: { create: items }
+        },
+        include: purchaseInclude
+    });
+}
+
 export const purchaseRepository = {
     async findMany(filters: PurchaseRequestFiltersInput = {}): Promise<PurchaseRequestRecord[]> {
         return prisma.purchaseRequest.findMany({
@@ -105,11 +146,7 @@ export const purchaseRepository = {
                 await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${input.demandSourceKey}))::text`;
                 const previous = await tx.purchaseRequest.findUnique({ where: { demandSourceKey: input.demandSourceKey } });
                 if (previous) {
-                    const hash = createHash('sha256').update(JSON.stringify({ supplierId: input.supplierId,
-                        notes: input.notes ?? null,
-                        items: input.items.map(i => ({ ingredientId: i.ingredientId, inventoryId: i.inventoryId,
-                            quantity: i.quantity, unitPrice: i.unitPrice ?? null, notes: i.notes ?? null })) })).digest('hex');
-                    if (previous.requestedBy === userId && previous.demandHash === hash)
+                    if (previous.requestedBy === userId && previous.demandHash === purchaseDemandHash(input))
                         return tx.purchaseRequest.findUniqueOrThrow({ where: { id: previous.id }, include: purchaseInclude });
                     throw new HttpError(409, 'Nguồn nhu cầu đã được dùng cho nội dung khác.');
                 }
@@ -197,8 +234,7 @@ export const purchaseRepository = {
 
             return createRequest(tx);
             async function createRequest(tx: Prisma.TransactionClient): Promise<PurchaseRequestRecord> {
-            let totalAmount = new Prisma.Decimal(0);
-            const createItemsData: Prisma.PurchaseRequestItemCreateWithoutRequestInput[] = [];
+            const createItemsData: PendingPurchaseItem[] = [];
 
             for (const item of input.items) {
                 if (item.ingredientId) {
@@ -215,7 +251,6 @@ export const purchaseRepository = {
                         resolvedUnitPrice = roundMoney2(toDecimal(ing.costPerBaseUnit));
                     }
 
-                    totalAmount = totalAmount.add(resolvedUnitPrice.mul(item.quantity));
                     createItemsData.push({
                         ingredient: { connect: { id: ing.id } },
                         quantity: item.quantity,
@@ -226,7 +261,6 @@ export const purchaseRepository = {
                     const inventory = inventoryById.get(item.inventoryId);
                     if (!inventory) throw new Error(`Inventory not found: ${item.inventoryId}`);
                     const unitPrice = roundMoney2(toDecimal(item.unitPrice ?? 0));
-                    totalAmount = totalAmount.add(unitPrice.mul(item.quantity));
                     createItemsData.push({
                         inventory: { connect: { id: inventory.id } },
                         product: { connect: { id: inventory.productId } },
@@ -237,27 +271,7 @@ export const purchaseRepository = {
                 }
             }
 
-            return tx.purchaseRequest.create({
-                data: {
-                    requestNumber,
-                    supplierId: input.supplierId,
-                    demandSourceKey: input.demandSourceKey ?? null,
-                    demandHash: input.demandSourceKey ? createHash('sha256')
-                        .update(JSON.stringify({ supplierId: input.supplierId, notes: input.notes ?? null,
-                            items: input.items.map(i => ({ ingredientId: i.ingredientId, inventoryId: i.inventoryId,
-                                quantity: i.quantity, unitPrice: i.unitPrice ?? null, notes: i.notes ?? null })) }))
-                        .digest('hex') : null,
-                    notes: input.notes,
-                    aiGenerated: input.aiGenerated,
-                    totalAmount: roundMoney2(totalAmount),
-                    requestedBy: userId,
-                    status: PurchaseRequestStatus.PENDING,
-                    items: {
-                        create: createItemsData
-                    }
-                },
-                include: purchaseInclude
-            });
+            return persistPendingPurchaseRequest(tx, input, userId, requestNumber, createItemsData);
             }
         }, { timeout: 20000 });
     },
@@ -327,6 +341,9 @@ export const purchaseRepository = {
                         if (!po || po.purchaseRequestId !== request.id ||
                             !['CONFIRMED', 'PARTIALLY_RECEIVED'].includes(po.status)) {
                             throw new HttpError(409, 'PO chưa được xác nhận hoặc không thể tiếp tục nhận hàng.');
+                        }
+                        if (await tx.purchaseOrderItem.count({ where: { purchaseOrderId: po.id, ingredientId: null } }) > 0) {
+                            throw new HttpError(409, 'Chưa hỗ trợ nhập kho theo đơn mua sản phẩm đóng gói. Không ghi nhận tồn kho khi chưa xác minh quy đổi đơn vị nhận.', 'PO_PRODUCT_FULFILLMENT_UNSUPPORTED');
                         }
                     }
 

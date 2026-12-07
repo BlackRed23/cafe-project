@@ -8,7 +8,7 @@ import { getEmailPreview, sendEmail, retryEmail } from '../email/email.controlle
 import { purchaseOrderService } from './purchase-order.service';
 import { purchaseReceiptContextService, staffReceiptResult, staffDiscrepancyResult } from './purchase-receipt-context.service';
 import {
-    poCreateSchema, poDispatchSchema, poEmailSendSchema, poDecisionSchema, poCancelSchema,
+    poCreateSchema, poDispatchSchema, poEmailSendSchema, poEmailRecipientSchema, poDecisionSchema, poCancelSchema,
     poSelectSupplierSchema, poReceiptSchema, poDiscrepancySchema, poReturnSchema,
     poInvoiceSchema, purchasingHoldSchema, purchasingAssignSchema,
     poOverdeliveryAmendmentSchema, poShelfLifeRuleSchema, poCancelResolutionSchema,
@@ -27,6 +27,9 @@ const adminOnly = [authenticate, requireRole(['ADMIN'])];
 // SANDBOX/UNKNOWN dispatch remains audit-only. Separate SMTP endpoint is
 // disabled by default and requires an explicitly reviewed PO.
 export const purchaseOrderRoutes = Router();
+purchaseOrderRoutes.get('/', ...canView, asyncHandler(async (req: AuthenticatedRequest, res) =>
+    sendSuccess(res, 200, 'Danh sách đơn mua theo quyền thao tác.',
+        await purchaseOrderService.list(req.user!))));
 purchaseOrderRoutes.post('/', ...adminOnly, validateBody(poCreateSchema),
     asyncHandler(async (req: AuthenticatedRequest, res) =>
         sendSuccess(res, 201, 'Đã lập PO từ yêu cầu được duyệt.',
@@ -37,6 +40,10 @@ purchaseOrderRoutes.get('/:id', ...adminOnly, asyncHandler(async (req: Authentic
 purchaseOrderRoutes.get('/:id/email-preview', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) =>
     sendSuccess(res, 200, 'Nội dung email được lập từ PO đã lưu.',
         await purchaseOrderService.emailPreview(req.params.id!, req.user!))));
+purchaseOrderRoutes.patch('/:id/email-recipient', ...adminOnly, validateBody(poEmailRecipientSchema),
+    asyncHandler(async (req: AuthenticatedRequest, res) =>
+        sendSuccess(res, 200, 'Đã lưu bản email đặt hàng chưa gửi.',
+            await purchaseOrderService.updateEmailRecipient(req.params.id!, req.body, req.user!))));
 purchaseOrderRoutes.post('/:id/send-email', ...adminOnly, validateBody(poEmailSendSchema),
     asyncHandler(async (req: AuthenticatedRequest, res) =>
         sendSuccess(res, 200, 'Đã ghi nhận kết quả lần gửi email PO; xem trạng thái chứng từ.',
@@ -139,6 +146,9 @@ router.post('/:id/select-supplier', ...adminOnly, validateBody(poSelectSupplierS
     asyncHandler(async (req: AuthenticatedRequest, res) =>
         sendSuccess(res, 200, 'Đã chọn nhà cung cấp thay thế với audit.',
             await purchaseOrderService.selectSupplier(req.params.id!, req.body, req.user!))));
+router.get('/:id/po-readiness', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) =>
+    sendSuccess(res, 200, 'Đã kiểm tra điều kiện lập đơn mua.',
+        await purchaseOrderService.checkCreate(req.params.id!, req.user!))));
 router.get('/:id', ...canView, asyncHandler(findPurchaseRequest));
 router.post('/', ...adminOnly, validateBody(createPurchaseRequestSchema), asyncHandler(storePurchaseRequest));
 router.patch('/:id/approve', ...adminOnly, asyncHandler(approvePurchaseRequest));

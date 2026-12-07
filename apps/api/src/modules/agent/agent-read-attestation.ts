@@ -49,8 +49,19 @@ export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: s
         if (!Number.isFinite(slot) || Math.abs(Date.now() - slot) > 180000) throw denied();
         const ingredient = await prisma.ingredient.findFirst({ where: {
             id: ingredientId, isActive: true, deletedAt: null
-        }, select: { quantity: true, reserved: true, minThreshold: true } });
-        if (!ingredient || ingredient.quantity.minus(ingredient.reserved).gt(ingredient.minThreshold)) throw denied();
+        }, select: { quantity: true, reserved: true, minThreshold: true,
+            batches: { select: { quantityRemaining: true, qualityStatus: true, expirationDate: true } } } });
+        if (!ingredient) throw denied();
+        const now = new Date();
+        const eligible = ingredient.batches.reduce((sum, lot) =>
+            lot.qualityStatus === 'AVAILABLE' && (!lot.expirationDate || lot.expirationDate > now)
+                ? sum.plus(lot.quantityRemaining) : sum, ingredient.quantity.mul(0));
+        const total = ingredient.batches.reduce((sum, lot) => sum.plus(lot.quantityRemaining), ingredient.quantity.mul(0));
+        if (eligible.minus(ingredient.reserved).gt(ingredient.minThreshold) &&
+            total.eq(ingredient.quantity) && ingredient.reserved.gte(0) &&
+            !ingredient.batches.some(lot => lot.quantityRemaining.lt(0) ||
+                lot.quantityRemaining.gt(0) && (lot.qualityStatus !== 'AVAILABLE' ||
+                    lot.expirationDate !== null && lot.expirationDate <= now))) throw denied();
         return claim;
     }
     const actor = await prisma.user.findUnique({ where: { id: claim.businessActorId! },
@@ -112,9 +123,9 @@ export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: s
 
 const productClaimSchema = z.strictObject({
     principal: z.literal('SYSTEM_READ_ONLY'),
-    trigger: z.enum(['ORDER_STOCK_CONSUMED', 'INVENTORY_IMPORTED',
+    trigger: z.enum(['ORDER_STOCK_CONSUMED', 'INVENTORY_IMPORTED', 'SCHEDULED',
         'INVENTORY_ADJUSTED', 'PURCHASE_RECEIVED']),
-    sourceId: id, businessActorId: id,
+    sourceId: z.string().min(1).max(120), businessActorId: id.optional(),
     productIds: z.array(id).min(1).max(4),
     scanSessionId: z.string().regex(/^event_[a-f0-9]{48}$/),
     expiresAt: z.number().int()
@@ -130,7 +141,27 @@ export const authorizeRestrictedAgentProductRead = async (req: Request, productI
         .digest('hex').slice(0, 48);
     if (ids.length !== claim.productIds.length || !ids.includes(productId) ||
         claim.scanSessionId !== session || claim.expiresAt < Date.now() ||
-        claim.expiresAt > Date.now() + 300000) throw denied();
+        claim.expiresAt > Date.now() + 300000 ||
+        (claim.trigger === 'SCHEDULED') !== !claim.businessActorId) throw denied();
+    if (claim.trigger === 'SCHEDULED') {
+        const slot = Date.parse(claim.sourceId);
+        if (!Number.isFinite(slot) || Math.abs(Date.now() - slot) > 180000) throw denied();
+        const inventory = await prisma.inventory.findFirst({ where: { productId,
+            product: { isActive: true, requiresRecipe: false, deletedAt: null, pendingDeleteUntil: null } },
+            select: { quantity: true, reservedStock: true, minThreshold: true,
+                batches: { select: { quantity: true, expirationDate: true } } } });
+        if (!inventory) throw denied();
+        const now = new Date();
+        const eligible = inventory.batches.filter(lot => lot.expirationDate > now)
+            .reduce((sum, lot) => sum + lot.quantity, 0);
+        if (eligible - inventory.reservedStock > inventory.minThreshold &&
+            inventory.reservedStock >= 0 &&
+            inventory.batches.reduce((sum, lot) => sum + lot.quantity, 0) === inventory.quantity &&
+            !inventory.batches.some(lot => lot.quantity < 0 || lot.quantity > 0 && lot.expirationDate <= now))
+            throw denied();
+        return claim;
+    }
+    if (!id.safeParse(claim.sourceId).success || !claim.businessActorId) throw denied();
     const [actor, product] = await Promise.all([
         prisma.user.findUnique({ where: { id: claim.businessActorId },
             select: { role: true, isActive: true } }),

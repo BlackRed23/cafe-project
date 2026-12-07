@@ -36,7 +36,6 @@ import { AdminOrderDetailPage } from "../pages/admin/AdminOrderDetailPage";
 import { AdminSimulateSalePage } from "../pages/admin/AdminSimulateSalePage";
 import { AdminPurchaseRequestsPage } from "../pages/admin/AdminPurchaseRequestsPage";
 import { AdminPurchaseRequestDetailPage } from "../pages/admin/AdminPurchaseRequestDetailPage";
-import { AdminPurchasingWorkspace } from "../pages/admin/AdminPurchasingWorkspace";
 import { AdminAgentLogsPage } from "../pages/admin/AdminAgentLogsPage";
 import { AdminAgentWorkspacePage } from "../pages/admin/AdminAgentWorkspacePage";
 import { AdminUsersPage } from "../pages/admin/AdminUsersPage";
@@ -45,7 +44,12 @@ import { AdminCategoriesPage } from "../pages/admin/AdminCategoriesPage";
 import { AdminSystemSettingsPage } from "../pages/admin/AdminSystemSettingsPage";
 
 import { AdminIngredientBatchesPage } from "../pages/admin/AdminIngredientBatchesPage";
-import { AdminStocktakesPage } from "../pages/admin/AdminStocktakesPage";
+const LegacyStocktakeRedirect = () => {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  params.set("tab", "stocktake-history");
+  return <Navigate to={{ pathname: "/admin/inventory", search: params.toString() }} replace />;
+};
 
 
 const ScrollToTop: React.FC = () => {
@@ -56,6 +60,13 @@ const ScrollToTop: React.FC = () => {
   }, [pathname]);
 
   return null;
+};
+
+const PurchasingRedirect: React.FC = () => {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  params.set('tab', 'orders');
+  return <Navigate to={'/admin/purchase-requests?' + params.toString()} replace />;
 };
 
 export const AppRoutes: React.FC = () => {
@@ -135,7 +146,7 @@ export const AppRoutes: React.FC = () => {
           <Route path="products/:id/edit" element={<AdminOnlyRoute><AdminProductFormPage /></AdminOnlyRoute>} />
           <Route path="ingredients" element={<AdminIngredientsPage />} />
           <Route path="ingredients/:id" element={<AdminIngredientDetailPage />} />
-          <Route path="stocktakes" element={<AdminStocktakesPage />} />
+          <Route path="stocktakes" element={<LegacyStocktakeRedirect />} />
 
           <Route
             path="ingredient-batches"
@@ -152,7 +163,7 @@ export const AppRoutes: React.FC = () => {
           <Route path="simulate-sale" element={<AdminOnlyRoute><AdminSimulateSalePage /></AdminOnlyRoute>} />
           <Route path="purchase-requests" element={<AdminPurchaseRequestsPage />} />
           <Route path="purchase-requests/:id" element={<AdminPurchaseRequestDetailPage />} />
-          <Route path="purchasing" element={<AdminPurchasingWorkspace />} />
+          <Route path="purchasing" element={<PurchasingRedirect />} />
           <Route path="agent-logs" element={<AdminAgentLogsPage />} />
           <Route path="agent" element={<AdminAgentWorkspacePage />} />
           <Route path="users" element={<AdminOnlyRoute><AdminUsersPage /></AdminOnlyRoute>} />
