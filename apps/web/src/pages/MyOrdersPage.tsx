@@ -74,7 +74,7 @@ export const MyOrdersPage: React.FC = () => {
   ) => {
     e.stopPropagation();
     if (retryingOrderId) return;
-    const method = order.paymentMethod === "VNPAY" ? "VNPAY" : "MOMO";
+    const method = "VNPAY" as const;
     setRetryingOrderId(order.id);
     try {
       toast.info(`Đang chuyển hướng sang cổng thanh toán ${method}...`);
@@ -159,7 +159,7 @@ export const MyOrdersPage: React.FC = () => {
     const dateVal = order.createdAt || order.created_at || "";
     const method = order.paymentMethod || order.payment_method;
               const canRetryOnline =
-                (method === "MOMO" || method === "VNPAY") &&
+                method === "VNPAY" &&
                 order.paymentStatus === "PENDING" &&
                 order.status !== "CANCELLED";
 

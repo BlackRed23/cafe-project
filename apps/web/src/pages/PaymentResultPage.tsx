@@ -110,7 +110,7 @@ export const PaymentResultPage: React.FC = () => {
     if (!orderId || actionLoading) return;
     setActionLoading(true);
     try {
-      const method = payment?.method === "VNPAY" ? "VNPAY" : "MOMO";
+      const method = "VNPAY" as const;
       toast.info(`Đang tạo phiên thanh toán ${method} mới...`);
       const res = await paymentsApi.createPaymentUrl(orderId, method);
       window.location.assign(res.payUrl);
@@ -243,7 +243,7 @@ export const PaymentResultPage: React.FC = () => {
             </Button>
           )}
 
-          {(isFailed || (isPending && pollTimedOut)) && orderId && (
+          {(isFailed || (isPending && pollTimedOut)) && orderId && payment?.method === "VNPAY" && (
             <Button
               disabled={actionLoading}
               isLoading={actionLoading}

@@ -3,10 +3,6 @@ import React, { useState, useEffect, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { productsApi } from "../../api/products.api";
 import { categoriesApi } from "../../api/categories.api";
-import { ingredientsApi } from "../../api/ingredients.api";
-import { recipesApi } from "../../api/recipes.api";
-import type { Ingredient } from "../../types/ingredient.types";
-import type { Recipe } from "../../types/recipe.types";
 import { RecipeManager } from "../../features/recipes/RecipeManager";
 import { Modal } from "../../components/common/Modal";
 import { useToast } from "../../contexts/ToastContext";
@@ -26,32 +22,6 @@ import { Plus, Edit2, Trash2, Coffee, RefreshCw, Pause } from "lucide-react";
 
 type AdminProductView = "products" | "recipes";
 
-type PreparedStock = { servings: number; shortages: string[] };
-
-// A theoretical per-product estimate, not a separate inventory balance.
-// Aggregate repeated required ingredients before comparing usable stock.
-function reviewPreparedStock(recipe: Recipe, ingredients: Map<string, Ingredient>): PreparedStock | null {
-  if (!Number.isFinite(recipe.yieldQuantity) || recipe.yieldQuantity <= 0) return null;
-  const required = recipe.ingredients.filter(row => !row.isOptional);
-  if (!required.length) return null;
-  const needed = new Map<string, number>();
-  for (const row of required) {
-    const quantity = Number(row.quantityBase);
-    if (!Number.isFinite(quantity) || quantity <= 0) return null;
-    needed.set(row.ingredientId, (needed.get(row.ingredientId) ?? 0) + quantity / recipe.yieldQuantity);
-  }
-  let servings = Infinity;
-  const shortages: string[] = [];
-  for (const [id, quantity] of needed) {
-    const ingredient = ingredients.get(id);
-    if (!ingredient?.isActive || !Number.isFinite(ingredient.availableQuantity)) return null;
-    const available = Math.max(0, ingredient.availableQuantity);
-    servings = Math.min(servings, Math.floor(available / quantity));
-    if (available < quantity || available < ingredient.minThreshold) shortages.push(ingredient.name);
-  }
-  return Number.isFinite(servings) ? { servings, shortages } : null;
-}
-
 export const AdminProductsPage: React.FC<{ view?: AdminProductView }> = ({ view = "products" }) => (
   <LegacyAdminProductsPage view={view} />
 );
@@ -67,11 +37,8 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "INACTIVE" | "PENDING_DELETE">("ALL");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
-  const [productGroup, setProductGroup] = useState<"PACKAGED" | "PREPARED">(isRecipeView ? "PREPARED" : "PACKAGED");
-  const [preparedStock, setPreparedStock] = useState<Record<string, PreparedStock | null>>({});
-  const [preparedLoading, setPreparedLoading] = useState(false);
-  const [preparedRefreshKey, setPreparedRefreshKey] = useState(0);
-  const showPreparedStock = isRecipeView || productGroup === "PREPARED";
+  const [productGroup, setProductGroup] = useState<"PACKAGED" | "PREPARED">(() =>
+    isRecipeView || new URLSearchParams(window.location.search).get("group") === "PREPARED" ? "PREPARED" : "PACKAGED");
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   
@@ -112,40 +79,6 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
   useEffect(() => {
     return schedulePageLoad(fetchData);
   }, []);
-
-  useEffect(() => {
-    if (!showPreparedStock) return;
-    let cancelled = false;
-    const loadPrepared = async () => {
-      setPreparedLoading(true);
-      setPreparedStock({});
-      const rows = products.filter(product => product.requiresRecipe === true);
-      try {
-        if (!rows.length) return;
-        const ingredients = new Map((await ingredientsApi.getIngredients()).map(row => [row.id, row]));
-        const evidence: Record<string, PreparedStock | null> = {};
-        let cursor = 0;
-        await Promise.all(Array.from({ length: Math.min(4, rows.length) }, async () => {
-          while (!cancelled && cursor < rows.length) {
-            const product = rows[cursor++];
-            try {
-              const versions = await recipesApi.getRecipesByProduct(product.id);
-              const active = versions.find(recipe => recipe.isActive);
-              evidence[product.id] = active ? reviewPreparedStock(active, ingredients) : null;
-            } catch { evidence[product.id] = null; }
-          }
-        }));
-        if (!cancelled) setPreparedStock(evidence);
-      } catch {
-        // Do not infer zero stock or an unavailable recipe from a read failure.
-        if (!cancelled) setPreparedStock({});
-      } finally {
-        if (!cancelled) setPreparedLoading(false);
-      }
-    };
-    const cancelScheduled = schedulePageLoad(loadPrepared);
-    return () => { cancelled = true; cancelScheduled(); };
-  }, [showPreparedStock, products, preparedRefreshKey]);
 
   const checkDeletion = async (product: Product) => {
     if (mutationLock.current || stale) return;
@@ -240,9 +173,6 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
   const inactiveProducts = visibleProducts.filter(p => p.isActive === false && !p.pendingDeleteUntil);
   const pendingDeleteProducts = visibleProducts.filter(p => !!p.pendingDeleteUntil);
 
-  const statusPriority = (product: Product): number =>
-    product.pendingDeleteUntil ? 2 : product.isActive === false ? 1 : 0;
-
   const filteredProducts = visibleProducts.filter((p) => {
     if (statusFilter === "ACTIVE" && (p.isActive === false || !!p.pendingDeleteUntil)) return false;
     if (statusFilter === "INACTIVE" && (p.isActive !== false || !!p.pendingDeleteUntil)) return false;
@@ -250,7 +180,7 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
     if (categoryFilter !== "ALL" && p.categoryId !== categoryFilter && p.category_id !== categoryFilter) return false;
     if (search.trim() && !`${p.name} ${p.sku ?? ""}`.toLocaleLowerCase("vi").includes(search.trim().toLocaleLowerCase("vi"))) return false;
     return true;
-  }).sort((a, b) => statusPriority(a) - statusPriority(b));
+  });
 
   if (isLoading) {
     return (
@@ -315,18 +245,6 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
       header: "Công thức",
       render: (product: Product) => <span className="product-classification" data-review={product.requiresRecipe === null || product.requiresRecipe === undefined ? 'pending' : 'reviewed'}>{product.requiresRecipe === true ? 'Cần công thức' : product.requiresRecipe === false ? 'Không cần công thức' : 'Chưa đánh giá'}</span>,
     },
-    ...(showPreparedStock ? [{
-      header: "Ước tính pha được",
-      render: (product: Product) => {
-        const evidence = preparedStock[product.id];
-        if (preparedLoading) return <span className="text-xs text-[var(--admin-muted)]">Đang kiểm tra...</span>;
-        if (!evidence) return <span className="text-xs text-[var(--admin-muted)]">Chưa đủ dữ liệu công thức hoặc tồn nguyên liệu</span>;
-        return <div className="flex flex-col gap-1 min-w-[110px] max-w-[200px]">
-          <strong className={evidence.servings === 0 ? "text-rose-600" : "text-[var(--admin-ink)]"}>{evidence.servings.toLocaleString("vi-VN")} {product.unit || "phần"}</strong>
-          {evidence.shortages.length > 0 && <span className="text-xs text-[var(--admin-muted)]">Cần bổ sung: {evidence.shortages.join(", ")}</span>}
-        </div>;
-      },
-    }] : []),
     {
       header: "Trạng thái",
       render: (product: Product) => {
@@ -430,6 +348,7 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
               aria-selected={productGroup === group.key}
               onClick={() => {
                 setProductGroup(group.key);
+                navigate(`/admin/products?group=${group.key}`, { replace: true });
                 setStatusFilter("ALL");
                 setCategoryFilter("ALL");
                 setSearch("");
@@ -465,9 +384,6 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
       </div>
 
       {error && <Alert tone="danger" title="Không thể hoàn tất yêu cầu">{error}</Alert>}
-      {showPreparedStock && <p className="border-l-2 border-[var(--admin-primary)] px-3 py-2 text-xs leading-relaxed text-[var(--admin-muted)]">
-        Số phần pha được là ước tính theo công thức đang áp dụng và tồn nguyên liệu khả dụng của từng món. Các món có thể dùng chung nguyên liệu nên không cộng các số này thành tổng tồn kho. <Link to="/admin/inventory" className="font-semibold underline">Xem kho hàng.</Link>
-      </p>}
       {stale && <Alert tone="warning">Cần tải lại danh sách trước khi tiếp tục thay đổi sản phẩm.</Alert>}
 
       {!isRecipeView && productGroup === "PACKAGED" && unclassifiedProducts.length > 0 && (
@@ -537,7 +453,7 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
       )}
 
       <Modal isOpen={!!recipeProduct} onClose={() => { if (!recipeBusy) setRecipeProduct(null); }} title={`Công thức · ${recipeProduct?.name ?? ''}`} size="xl">
-        {recipeProduct && <RecipeManager key={recipeProduct.id} productId={recipeProduct.id} productName={recipeProduct.name} onBusyChange={setRecipeBusy} onChanged={() => { setStale(true); setPreparedRefreshKey(value => value + 1); }} />}
+        {recipeProduct && <RecipeManager key={recipeProduct.id} productId={recipeProduct.id} productName={recipeProduct.name} onBusyChange={setRecipeBusy} onChanged={() => setStale(true)} />}
       </Modal>
       <ConfirmDialog isOpen={!!restoreId} onClose={() => { if (!mutationLock.current) setRestoreId(null); }} onConfirm={handleRestore} title="Khôi phục sản phẩm?" message="Sản phẩm sẽ được bật bán nếu phân loại và công thức đáp ứng kiểm tra của máy chủ." confirmText="Khôi phục" isLoading={!!busyId} />
       <Modal isOpen={!!deleteTarget} onClose={() => { if (!mutationLock.current) setDeleteTarget(null); }} title="Kiểm tra xóa vĩnh viễn" size="md">

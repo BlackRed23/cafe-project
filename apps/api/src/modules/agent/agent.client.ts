@@ -10,6 +10,7 @@ type ScanInventoryInput = {
     productIds?: string[];
     ingredientIds?: string[];
     scope?: 'ALL' | 'PRODUCT' | 'INGREDIENT';
+    scanBatch?: boolean;
     triggerType?: string;
     sourceType?: string;
     sourceId?: string;

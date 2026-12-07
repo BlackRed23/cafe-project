@@ -78,6 +78,7 @@ export interface ScanInventoryRequest {
   productIds?: string[];
   ingredientIds?: string[];
   scope?: "ALL" | "PRODUCT" | "INGREDIENT";
+  scanBatch?: boolean;
   triggerType: string;
 }
 
@@ -114,6 +115,7 @@ export interface ScanInventoryResponse {
     auditDurable: boolean;
     evaluated: boolean;
     llmSelected: boolean;
+    failures?: Array<{ productId: string; reason: string }>;
   } | null;
   graph?: {
     id: string;

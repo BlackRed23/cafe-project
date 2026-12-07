@@ -18,6 +18,7 @@ export type ScanInventoryInput = {
     productIds?: string[];
     ingredientIds?: string[];
     scope?: ScanInventoryScope;
+    scanBatch?: boolean;
     triggerType?: string;
     sourceType?: string;
     sourceId?: string;
@@ -532,7 +533,7 @@ export const agentService = {
             throw new AgentHttpError(403, 'Chỉ quản lý được yêu cầu quét và lập yêu cầu nhập chờ duyệt.');
         const settings = await getAgentSettings();
 
-        if (triggerType === 'MANUAL_ADMIN_SCAN') {
+        if (triggerType === 'MANUAL_ADMIN_SCAN' && input.scanBatch !== true) {
             const now = Date.now();
             if (lastManualScanAt > 0 && now - lastManualScanAt < MANUAL_SCAN_COOLDOWN_MS) {
                 const remaining = Math.ceil((MANUAL_SCAN_COOLDOWN_MS - (now - lastManualScanAt)) / 1000);
@@ -592,8 +593,8 @@ export const agentService = {
                 });
 
                 await agentRepository.updateLog(sessionLog.id, {
-                    result: 'SUCCESS',
-                    reasoning: 'AI Agent đã quét xong tồn kho (nhưng đang bị tắt).',
+                    result: input.scope === 'PRODUCT' ? 'SKIPPED' : 'SUCCESS',
+                    reasoning: input.scope === 'PRODUCT' ? 'AI đang tắt; lượt đối chiếu sản phẩm đóng gói chưa chạy.' : 'AI Agent đã quét xong tồn kho (nhưng đang bị tắt).',
                     output: JSON.stringify({
                         scanSessionId,
                         finishedAt: new Date().toISOString(),
@@ -611,7 +612,15 @@ export const agentService = {
                 activeTriggerType = null;
                 activeScanStartedAt = null;
 
-                return { results: [toLogDto(log)], createdPurchaseRequests: [], scanSessionId, sessionStatus: 'SUCCESS', summary: { totalChecked: 0, createdPurchaseRequestCount: 0, skippedDuplicateCount: 0, noSupplierCount: 0, failedCount: 0, stockOkCount: 0 } };
+                const productFailures = input.scope === 'PRODUCT' ? (input.productIds ?? []).map(productId => ({
+                    productId, reason: 'AI_DISABLED'
+                })) : [];
+                return { results: [toLogDto(log)], createdPurchaseRequests: [], scanSessionId,
+                    sessionStatus: input.scope === 'PRODUCT' ? 'AI_DISABLED' : 'SUCCESS',
+                    ...(input.scope === 'PRODUCT' ? { productGraph: { id: scanSessionId, products: [],
+                        classifications: [], registeredBackendReads: 0, checkpointDurable: false,
+                        auditDurable: true, evaluated: false, llmSelected: false, failures: productFailures } } : {}),
+                    summary: { totalChecked: 0, createdPurchaseRequestCount: 0, skippedDuplicateCount: 0, noSupplierCount: 0, failedCount: productFailures.length, stockOkCount: 0 } };
             }
 
             if (input.inventoryObservationOnly === true || createPending) {
@@ -775,39 +784,50 @@ export const agentService = {
             // real LangGraph reads current Prisma stock, persists node/edge audit and
             // RETURNS before any legacy proposal write. Until the PostgreSQL graph
             // checkpoint+approval adapter is verified there is no automatic procurement.
-            if (process.env.AGENT_GRAPH_READONLY === 'YES' && input.scope === 'PRODUCT') {
+            if (input.scope === 'PRODUCT') {
                 const { runLiveProductReadOnlyGraph, logLiveGraphHold } = await import('../workflows/orchestration/read-only-graph');
-                let productGraph;
-                let graphLog;
-                try {
-                    if (input.ingredientIds?.length || !input.productIds?.length ||
-                        input.productIds.length > 4 || new Set(input.productIds).size !== input.productIds.length)
-                        throw new Error('INVALID_INVENTORY_SCOPE');
-                    productGraph = await runLiveProductReadOnlyGraph({ scope: 'PRODUCT',
-                        productIds: input.productIds, triggerType }, userId, scanSessionId, false);
-                    graphLog = productGraph.log;
-                } catch (error) {
-                    graphLog = await logLiveGraphHold(userId, scanSessionId, error);
+                const productIds = input.productIds ?? [];
+                if (input.ingredientIds?.length || !productIds.length || productIds.length > 4 ||
+                    new Set(productIds).size !== productIds.length) throw new AgentHttpError(400, 'INVALID_INVENTORY_SCOPE');
+                const graphs: Awaited<ReturnType<typeof runLiveProductReadOnlyGraph>>[] = [];
+                const graphLogs = [];
+                const productFailures: Array<{ productId: string; reason: string }> = [];
+                for (const [index, productId] of productIds.entries()) {
+                    const itemSessionId = `${scanSessionId}_${index + 1}`;
+                    try {
+                        const graph = await runLiveProductReadOnlyGraph({ scope: 'PRODUCT',
+                            productIds: [productId], triggerType }, userId, itemSessionId, false);
+                        graphs.push(graph);
+                        graphLogs.push(toLogDto(graph.log));
+                    } catch (error) {
+                        graphLogs.push(toLogDto(await logLiveGraphHold(userId, itemSessionId, error)));
+                        productFailures.push({ productId, reason: error instanceof Error && error.message.trim()
+                            ? error.message : 'Không lấy được bằng chứng tồn kho sản phẩm.' });
+                    }
                 }
-                const evidenceComplete = Boolean(productGraph?.productEvidence.length === input.productIds?.length &&
-                    productGraph && productGraph.registeredBackendReads >= productGraph.productIds.length);
+                const products = graphs.flatMap(graph => graph.productEvidence);
+                const registeredBackendReads = graphs.reduce((total, graph) => total + graph.registeredBackendReads, 0);
+                const evidenceComplete = productFailures.length === 0 && products.length === productIds.length &&
+                    registeredBackendReads === productIds.length;
+                const graphStatus = evidenceComplete ? 'PRODUCT_READONLY_REVIEW' : products.length ? 'PARTIAL' : 'GRAPH_READONLY_HELD';
                 await agentRepository.updateLog(sessionLog.id, {
                     result: evidenceComplete ? 'SUCCESS' : 'SKIPPED',
                     reasoning: 'Packaged-product read-only inventory analysis; no purchase writes.',
-                    output: JSON.stringify({ scanSessionId, graphId: productGraph?.graphId ?? null,
-                        status: evidenceComplete ? 'PRODUCT_READONLY_REVIEW' : 'GRAPH_READONLY_HELD',
-                        graphCheckpointDurable: productGraph?.checkpointDurable === true,
-                        createdPurchaseRequestCount: 0 })
+                    output: JSON.stringify({ scanSessionId, status: graphStatus, total: productIds.length,
+                        scanned: products.length, failed: productFailures.length,
+                        graphIds: graphs.map(graph => graph.graphId), createdPurchaseRequestCount: 0 })
                 });
-                return { results: [toLogDto(graphLog)], createdPurchaseRequests: [], scanSessionId,
-                    sessionStatus: evidenceComplete ? 'PRODUCT_READONLY_REVIEW' : 'GRAPH_READONLY_HELD',
-                    productGraph: productGraph ? { id: productGraph.graphId,
-                        products: productGraph.productEvidence, classifications: productGraph.classifications,
-                        registeredBackendReads: productGraph.registeredBackendReads,
-                        checkpointDurable: productGraph.checkpointDurable, auditDurable: productGraph.auditDurable,
-                        evaluated: productGraph.trace.some(event => event.node === 'product_analysis'),
-                        llmSelected: productGraph.trace.some(event => event.node === 'product_llm_selection' &&
-                            event.status === 'NATIVE_TOOL_CALL_VERIFIED') } : null };
+                activeScanSessionId = null;
+                activeTriggerType = null;
+                activeScanStartedAt = null;
+                return { results: graphLogs, createdPurchaseRequests: [], scanSessionId, sessionStatus: graphStatus,
+                    productGraph: { id: graphs.map(graph => graph.graphId).join(','), products,
+                        classifications: [...new Set(graphs.flatMap(graph => graph.classifications))],
+                        registeredBackendReads, checkpointDurable: graphs.length === productIds.length && graphs.every(graph => graph.checkpointDurable),
+                        auditDurable: graphs.length + productFailures.length === productIds.length,
+                        evaluated: graphs.length > 0 && graphs.every(graph => graph.trace.some(event => event.node === 'product_analysis')),
+                        llmSelected: graphs.length > 0 && graphs.every(graph => graph.trace.some(event => event.node === 'product_llm_selection' && event.status === 'NATIVE_TOOL_CALL_VERIFIED')),
+                        failures: productFailures } };
             }
             if (process.env.AGENT_GRAPH_READONLY === 'YES') {
                 // Keep the optional graph bridge out of the default legacy import path.

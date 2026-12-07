@@ -91,16 +91,7 @@ export const inventoryRepository = {
             where: {
                 product: {
                     isActive: true,
-                    recipes: {
-                        none: {
-                            isActive: true
-                        }
-                    },
-                    category: {
-                        name: {
-                            not: 'Thức uống pha chế'
-                        }
-                    }
+                    requiresRecipe: false
                 }
             },
             include: inventoryInclude,

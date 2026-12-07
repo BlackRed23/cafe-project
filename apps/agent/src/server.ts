@@ -248,14 +248,29 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
     }
 };
 
-if (require.main === module) {
+/** Start the internal Agent HTTP server on the configured host and port. */
+export const startServer = () => {
     const server = http.createServer((req, res) => {
         handleRequest(req, res).catch(() => {
             sendJson(res, 500, { message: 'Agent service error.' });
         });
     });
 
+    server.on('error', (error: NodeJS.ErrnoException) => {
+        if (error.code === 'EADDRINUSE') {
+            console.error(`[agent-service] Port ${AGENT_PORT} is already in use on ${AGENT_HOST}.`);
+            return;
+        }
+        console.error('[agent-service] Server failed to start:', error);
+    });
+
     server.listen(AGENT_PORT, AGENT_HOST, () => {
         console.log('[agent-service] listening on configured interface');
     });
+
+    return server;
+};
+
+if (require.main === module) {
+    startServer();
 }

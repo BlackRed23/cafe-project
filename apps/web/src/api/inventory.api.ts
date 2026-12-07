@@ -53,7 +53,9 @@ const normalizeInventory = (inventory: InventoryWire): Inventory => {
   const quantity = Number(inventory?.quantity ?? inventory?.stock ?? 0);
   const reservedStock = Number(inventory?.reservedStock ?? inventory?.reserved_stock ?? 0);
   const availableStock = Number(inventory?.availableStock ?? inventory?.available_stock ?? quantity - reservedStock);
-  const minThreshold = Number(inventory?.minThreshold ?? inventory?.min_threshold ?? inventory?.minStock ?? inventory?.min_stock ?? 0);
+  const rawThreshold = inventory?.minThreshold ?? inventory?.min_threshold ?? inventory?.minStock ?? inventory?.min_stock;
+  const minThreshold = rawThreshold === undefined || rawThreshold === null || !Number.isFinite(Number(rawThreshold))
+    ? null : Number(rawThreshold);
   const productId = inventory?.productId ?? inventory?.product_id;
   const productName = inventory?.productName ?? inventory?.product_name ?? inventory?.product?.name ?? "Sản phẩm";
   const unit = inventory?.unit ?? inventory?.product?.unit;
@@ -90,6 +92,8 @@ const normalizeInventory = (inventory: InventoryWire): Inventory => {
       name: productName,
       sku: inventory?.productSku ?? inventory?.sku,
       unit,
+      requiresRecipe: inventory?.product?.requiresRecipe,
+      isActive: inventory?.product?.isActive,
       imageUrl: inventory?.productImageUrl,
     },
   };
@@ -150,7 +154,10 @@ export const inventoryApi = {
 
   getLowStockInventories: async (): Promise<Inventory[]> => {
     const inventories = await inventoryApi.getInventories();
-    return inventories.filter((i) => (i.availableStock ?? i.quantity) < (i.minThreshold ?? i.min_threshold ?? 5));
+    return inventories.filter((i) => {
+      const threshold = i.minThreshold ?? i.min_threshold;
+      return threshold !== null && threshold !== undefined && (i.availableStock ?? i.quantity) < threshold;
+    });
   },
 
   getInventoryById: async (id: string): Promise<Inventory> => {

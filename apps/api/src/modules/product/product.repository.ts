@@ -69,18 +69,21 @@ export const productDeleteReasons = (blockers: ProductDeleteBlockers): string[] 
 export const assertProductCanSell = async (
     tx: Prisma.TransactionClient, productId: string, requiresRecipe: boolean | null
 ): Promise<void> => {
-    if (requiresRecipe === null) throw new HttpError(409, 'Review requiresRecipe before enabling sales.');
+    if (requiresRecipe === null) throw new HttpError(409, 'Review requiresRecipe before enabling sales.', 'PRODUCT_CLASSIFICATION_REQUIRED');
     const recipes = await tx.recipe.findMany({
         where: { productId, isActive: true },
         include: { ingredients: { include: { ingredient: true } } }
     });
     const now = new Date();
-    if ((requiresRecipe && recipes.length !== 1) || recipes.length > 1 || recipes.some(recipe =>
+    if (requiresRecipe && recipes.length === 0) {
+        throw new HttpError(409, 'Sản phẩm pha chế cần có một công thức đang hoạt động trước khi bật bán.', 'PRODUCT_RECIPE_REQUIRED');
+    }
+    if (recipes.length > 1 || recipes.some(recipe =>
         !recipe.ingredients.length || !recipe.yieldQuantity.gt(0) || recipe.effectiveFrom > now ||
         (recipe.effectiveTo !== null && recipe.effectiveTo <= now) ||
         recipe.ingredients.some(item => !item.quantityBase.gt(0) ||
             !item.ingredient.isActive || item.ingredient.deletedAt !== null))) {
-        throw new HttpError(409, 'Product recipe is invalid or unavailable.');
+        throw new HttpError(409, 'Công thức đang hoạt động không hợp lệ hoặc có nguyên liệu không khả dụng.', 'PRODUCT_RECIPE_INVALID');
     }
 };
 

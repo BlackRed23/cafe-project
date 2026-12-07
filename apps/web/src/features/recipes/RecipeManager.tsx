@@ -21,10 +21,11 @@ interface Props {
   disabled?: boolean;
   onBusyChange?: (busy: boolean) => void;
   onChanged?: () => void;
+  onRecipeSaved?: (active: boolean) => void;
 }
 const emptyDraft = (): RecipeDraft => ({ yieldQuantity: 1, laborCost: 0, overheadCost: 0, note: '', ingredients: [{ ingredientId: '', quantity: NaN, unit: '' }] });
 
-export function RecipeManager({ productId, productName, disabled = false, onBusyChange, onChanged }: Props) {
+export function RecipeManager({ productId, productName, disabled = false, onBusyChange, onChanged, onRecipeSaved }: Props) {
   const { isAdmin } = useAuth();
   const toast = useToast();
   const [versions, setVersions] = useState<Recipe[]>([]);
@@ -105,6 +106,7 @@ export function RecipeManager({ productId, productName, disabled = false, onBusy
         setPreview(null);
         toast.success(action === 'create' ? `Đã tạo công thức phiên bản ${result.version}.` : `Đã kích hoạt công thức phiên bản ${result.version}.`);
         onChanged?.();
+        onRecipeSaved?.(result.isActive);
         setReload(value => value + 1);
       }
       setConfirmation(null);

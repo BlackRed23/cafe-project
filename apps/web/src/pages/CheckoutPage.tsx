@@ -31,12 +31,6 @@ const PAYMENT_OPTIONS: Array<{
     badge: "24/7",
   },
   {
-    method: "MOMO",
-    title: "Ví điện tử MoMo",
-    desc: "Chuyển hướng sang cổng thanh toán MoMo để quét mã QR hoặc mở ứng dụng MoMo.",
-    badge: "Online",
-  },
-  {
     method: "VNPAY",
     title: "Cổng thanh toán VNPay",
     desc: "Thanh toán qua thẻ ATM nội địa, tài khoản ngân hàng hoặc VNPay QR.",
@@ -184,7 +178,7 @@ export const CheckoutPage: React.FC = () => {
       const createdOrder = await ordersApi.createOrder(payload);
       clearCart();
 
-      if (paymentMethod === "MOMO" || paymentMethod === "VNPAY") {
+      if (paymentMethod === "VNPAY") {
         try {
           toast.info(`Đang chuyển hướng sang cổng thanh toán ${paymentMethod}...`);
           const paymentRes = await paymentsApi.createPaymentUrl(createdOrder.id, paymentMethod);
@@ -441,7 +435,7 @@ export const CheckoutPage: React.FC = () => {
                 isLoading={isLoading}
                 className="px-8 py-3.5 bg-amber-800 hover:bg-amber-900 border-none text-white font-bold shadow-lg shadow-amber-900/15"
               >
-                {paymentMethod === "MOMO" || paymentMethod === "VNPAY"
+                {paymentMethod === "VNPAY"
                   ? `Đặt hàng & Thanh toán ${paymentMethod}`
                   : "Đặt hàng ngay"}
               </Button>
