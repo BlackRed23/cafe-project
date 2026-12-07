@@ -2,12 +2,15 @@ import { schedulePageLoad } from "../../utils/schedulePageLoad";
 import { AdjustmentBatchSelect } from "../../features/inventory/AdjustmentBatchSelect";
 import { eligibleAdjustmentBatches } from "../../features/inventory/eligibleAdjustmentBatches";
 import React, { useState, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { inventoryApi } from "../../api/inventory.api";
-import { productsApi } from "../../api/products.api";
-import type { Product } from "../../types/product.types";
+import { ingredientsApi } from "../../api/ingredients.api";
+import type { Ingredient } from "../../types/ingredient.types";
+import { AgentPurchaseScanPanel } from "../../features/agent/AgentPurchaseScanPanel";
+import { StockReconciliation } from "../../features/inventory/StockReconciliation";
+import { AdminStocktakesPage } from "./AdminStocktakesPage";
+import "../../features/agent/agent-workspace.css";
 import { suppliersApi } from "../../api/suppliers.api";
-import { agentLogsApi } from "../../api/agentLogs.api";
 import type { Inventory } from "../../types/inventory.types";
 import type { SupplierProduct } from "../../types/supplier.types";
 import { purchaseRequestsApi } from "../../api/purchaseRequests.api";
@@ -23,16 +26,6 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 
 type InventoryTab = "ALL" | "LOW_STOCK" | "WARNING" | "EXPIRING_SOON";
-type PackagedScanRow = {
-  productId: string; name: string; physical?: number; reserved?: number; available?: number;
-  minThreshold?: number | null; status: "WARNING" | "NORMAL" | "ERROR"; reason?: string;
-};
-type PackagedScanReport = {
-  status: "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED";
-  total: number; scanned: number; attempted: number; rows: PackagedScanRow[];
-  failures: PackagedScanRow[]; classifications: string[]; scanSessionId?: string;
-};
-const PRODUCT_SCAN_BATCH_SIZE = 4;
 
 export const AdminInventoryPage: React.FC = () => <LegacyAdminInventoryPage />;
 
@@ -40,9 +33,11 @@ const LegacyAdminInventoryPage: React.FC = () => {
   const navigate = useNavigate();
   const { isAdmin, isStaff } = useAuth();
   const [inventories, setInventories] = useState<Inventory[]>([]);
-  const [inventoryGroup, setInventoryGroup] = useState<"PACKAGED" | "PREPARED">("PACKAGED");
-  const [preparedProducts, setPreparedProducts] = useState<Product[]>([]);
-  const [preparedLoading, setPreparedLoading] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab");
+  const inventoryGroup = tab === "prepared" || tab === "ingredients" ? "PREPARED" : tab === "reconcile" ? "RECONCILE" : tab === "stocktake-history" ? "HISTORY" : "PACKAGED";
+  const [ingredients, setIngredients] = useState<Ingredient[]>([]);
+  const [preparedLoading, setPreparedLoading] = useState(true);
   const [preparedError, setPreparedError] = useState<string | null>(null);
   const [preparedRefreshKey, setPreparedRefreshKey] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
@@ -65,171 +60,10 @@ const LegacyAdminInventoryPage: React.FC = () => {
   const [modalLoading, setModalLoading] = useState(false);
   const [thresholdSuggestion, setThresholdSuggestion] = useState<Awaited<ReturnType<typeof inventoryApi.getThresholdSuggestion>> | null>(null);
   const [isSuggesting, setIsSuggesting] = useState(false);
-  const [isScanningInventory, setIsScanningInventory] = useState(false);
 
   const globalToast = useToast();
 
-  const [scanResultModalOpen, setScanResultModalOpen] = useState(false);
-  const [productScan, setProductScan] = useState<import("../../types/agentLog.types").ScanInventoryResponse["productGraph"]>(null);
-  const [productScanSessionId, setProductScanSessionId] = useState<string | null>(null);
-  const [fullProductScan, setFullProductScan] = useState<PackagedScanReport | null>(null);
-  const [isFullProductScanRunning, setIsFullProductScanRunning] = useState(false);
 
-
-
-  const handleScanInventory = async (productId: string) => {
-    if (!isAdmin || !inventories.some(inv => inv.productId === productId)) return;
-    setIsScanningInventory(true);
-    setScanResultModalOpen(false);
-    setProductScan(null);
-    globalToast.info("AI Agent đang quét tồn kho...");
-    try {
-      const res = await agentLogsApi.scanInventory({
-        scope: "PRODUCT", productIds: [productId], triggerType: "MANUAL_ADMIN_SCAN"
-      });
-
-      if (res.cooldownRemainingSeconds) {
-        globalToast.warning(`Vui lòng chờ ${res.cooldownRemainingSeconds}s trước khi quét lại.`);
-        return;
-      }
-
-      if (res.activeScanSessionId) {
-        globalToast.warning(`AI Agent đang quét tồn kho, vui lòng chờ hoàn tất.`);
-        return;
-      }
-
-      setProductScan(res.productGraph ?? null);
-      setProductScanSessionId(res.scanSessionId ?? null);
-      if (res.productGraph?.checkpointDurable && res.productGraph.auditDurable &&
-          res.productGraph.products.some(row => row.productId === productId)) {
-        globalToast.info("AI Agent đã phân tích kho sản phẩm; cần xem quyết định và bằng chứng.");
-      } else {
-        globalToast.warning("Chưa xác minh được phân tích kho sản phẩm. Xem nhật ký Agent.");
-      }
-      setScanResultModalOpen(true);
-      await fetchInventories();
-    } catch {
-      globalToast.error("AI Agent quét tồn kho thất bại. Vui lòng kiểm tra Nhật ký Agent.");
-    } finally {
-      setIsScanningInventory(false);
-      window.dispatchEvent(new CustomEvent("refresh-notifications"));
-      window.dispatchEvent(new CustomEvent("agent-logs-updated"));
-    }
-  };
-
-  const scanAllPackagedProducts = async (retryFailures = false) => {
-    if (!isAdmin || isFullProductScanRunning) return;
-    setIsFullProductScanRunning(true);
-    setIsScanningInventory(true);
-    globalToast.info(retryFailures ? "AI Agent đang quét lại sản phẩm lỗi..." : "AI Agent đang quét toàn bộ kho đóng gói...");
-    try {
-      let total: number;
-      let rows: PackagedScanRow[];
-      let failures: PackagedScanRow[];
-      let targets: Array<{ productId: string; name: string }>;
-      let attempted: number;
-      let classifications: string[];
-
-      if (retryFailures && fullProductScan) {
-        total = fullProductScan.total;
-        rows = [...fullProductScan.rows];
-        failures = [...fullProductScan.failures];
-        targets = failures.map(({ productId, name }) => ({ productId, name }));
-        const retryIds = new Set(targets.map(row => row.productId));
-        failures = failures.filter(row => !retryIds.has(row.productId));
-        attempted = fullProductScan.attempted;
-        classifications = [...fullProductScan.classifications];
-      } else {
-        const [products, stock] = await Promise.all([
-          productsApi.getProducts({ includeInactive: true }), inventoryApi.getInventories()
-        ]);
-        const packaged = products.filter(product => product.isActive === true && product.requiresRecipe === false);
-        const stockByProduct = new Map(stock.map(item => [item.productId, item]));
-        total = packaged.length;
-        rows = [];
-        failures = [];
-        targets = [];
-        attempted = 0;
-        classifications = [];
-        for (const product of packaged) {
-          if (!stockByProduct.has(product.id)) {
-            failures.push({ productId: product.id, name: product.name, status: "ERROR", reason: "Không có bản ghi tồn kho cho sản phẩm đóng gói đang bán." });
-          } else {
-            targets.push({ productId: product.id, name: product.name });
-          }
-        }
-      }
-
-      let report: PackagedScanReport = { status: "RUNNING", total, scanned: rows.length, attempted,
-        rows, failures, classifications, scanSessionId: fullProductScan?.scanSessionId };
-      setFullProductScan(report);
-      if (targets.length === 0) {
-        const status = failures.length ? "FAILED" : "COMPLETED";
-        setFullProductScan({ ...report, status });
-        if (status === "COMPLETED") globalToast.success("Không còn sản phẩm cần quét; danh sách đóng gói đã được đối chiếu.");
-        else globalToast.warning(`Quét chưa đầy đủ: ${failures.length} sản phẩm thiếu dữ liệu.`);
-        return;
-      }
-
-      for (let start = 0; start < targets.length; start += PRODUCT_SCAN_BATCH_SIZE) {
-        const batch = targets.slice(start, start + PRODUCT_SCAN_BATCH_SIZE);
-        const batchIds = batch.map(item => item.productId);
-        try {
-          const response = await agentLogsApi.scanInventory({ scope: "PRODUCT", productIds: batchIds,
-            scanBatch: true, triggerType: "MANUAL_ADMIN_SCAN" });
-          const graph = response.productGraph;
-          const evidence = graph?.products ?? [];
-          const evidenceById = new Map(evidence.map(row => [row.productId, row]));
-          const graphFailures = new Map((graph?.failures ?? []).map(item => [item.productId, item.reason]));
-          const audited = !!graph?.auditDurable && graph.registeredBackendReads >= evidence.length;
-
-          for (const target of batch) {
-            const row = evidenceById.get(target.productId);
-            if (!row || !audited) {
-              failures.push({ productId: target.productId, name: target.name, status: "ERROR",
-                reason: graphFailures.get(target.productId) ?? response.agentWarning ?? "Không xác minh đủ dữ liệu hoặc nhật ký Agent." });
-              continue;
-            }
-            if (row.available !== row.physical - row.reserved || !Number.isFinite(row.minThreshold)) {
-              failures.push({ productId: target.productId, name: target.name, status: "ERROR",
-                reason: "Dữ liệu tồn hoặc ngưỡng không đầy đủ/không nhất quán." });
-              continue;
-            }
-            rows = [...rows.filter(existing => existing.productId !== target.productId), {
-              productId: row.productId, name: target.name, physical: row.physical, reserved: row.reserved,
-              available: row.available, minThreshold: row.minThreshold,
-              status: row.available <= row.minThreshold ? "WARNING" : "NORMAL"
-            }];
-          }
-          classifications = [...new Set([...classifications, ...(graph?.classifications ?? [])])];
-          attempted += batch.length;
-          report = { ...report, scanned: rows.length, attempted, rows: [...rows], failures: [...failures],
-            classifications, scanSessionId: response.scanSessionId ?? report.scanSessionId };
-          setFullProductScan(report);
-        } catch (error) {
-          const reason = getErrorMessage(error);
-          failures.push(...batch.map(target => ({ productId: target.productId, name: target.name, status: "ERROR" as const, reason })));
-          attempted += batch.length;
-          report = { ...report, scanned: rows.length, attempted, rows: [...rows], failures: [...failures] };
-          setFullProductScan(report);
-        }
-      }
-
-      const complete = rows.length === total && failures.length === 0;
-      const finalStatus = complete ? "COMPLETED" : rows.length ? "PARTIAL" : "FAILED";
-      setFullProductScan({ ...report, status: finalStatus, scanned: rows.length, attempted,
-        rows: [...rows], failures: [...failures], classifications });
-      if (complete) globalToast.success(`Đã quét đủ ${rows.length}/${total} sản phẩm đóng gói.`);
-      else globalToast.warning(`Quét ${rows.length}/${total}; còn ${failures.length} sản phẩm lỗi hoặc thiếu dữ liệu.`);
-    } catch (error) {
-      globalToast.error(getErrorMessage(error));
-      setFullProductScan(previous => previous ? { ...previous, status: "FAILED" } : null);
-    } finally {
-      setIsFullProductScanRunning(false);
-      setIsScanningInventory(false);
-      window.dispatchEvent(new CustomEvent("agent-logs-updated"));
-    }
-  };
 
   const fetchInventories = async () => {
     try {
@@ -262,16 +96,13 @@ const LegacyAdminInventoryPage: React.FC = () => {
   useEffect(() => {
     if (inventoryGroup !== "PREPARED") return;
     let cancelled = false;
-    productsApi.getProducts({ includeInactive: true })
-      .then(all => {
-        if (!cancelled) setPreparedProducts(all.filter(product => product.requiresRecipe === true));
+    ingredientsApi.getIngredients()
+      .then(rows => {
+        if (!Array.isArray(rows)) throw new Error("Invalid inventory response");
+        if (!cancelled) setIngredients(rows.filter(row => row.isActive));
       })
-      .catch(() => {
-        if (!cancelled) setPreparedError("Không thể tải danh sách món pha chế. Vui lòng thử lại.");
-      })
-      .finally(() => {
-        if (!cancelled) setPreparedLoading(false);
-      });
+      .catch(() => { if (!cancelled) { setIngredients([]); setPreparedError("Không thể tải tồn kho nguyên liệu. Vui lòng thử lại."); } })
+      .finally(() => { if (!cancelled) setPreparedLoading(false); });
     return () => { cancelled = true; };
   }, [inventoryGroup, preparedRefreshKey]);
 
@@ -576,14 +407,6 @@ const LegacyAdminInventoryPage: React.FC = () => {
     }
   };
 
-  if (isLoading && inventoryGroup === "PACKAGED") {
-    return (
-      <div className="flex items-center justify-center py-24">
-        <Loading message="Đang tải danh sách tồn kho..." />
-      </div>
-    );
-  }
-
   const filteredInventories = inventories.filter((inv) => {
     const matchesSearch = (inv.product?.name || "").toLowerCase().includes(search.toLowerCase());
     const threshold = inv.minThreshold ?? inv.min_threshold;
@@ -752,17 +575,6 @@ const LegacyAdminInventoryPage: React.FC = () => {
             </button>
             {!isStaff && (
               <>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => void handleScanInventory(inv.productId)}
-                    disabled={isScanningInventory}
-                    aria-label={`Quét AI sản phẩm ${inv.product?.name ?? inv.productId}`}
-                    className={`${actionBtnClass} border-Brown-600 bg-Brown-600 text-white hover:bg-Brown-700 disabled:opacity-60`}
-                  >
-                    {isScanningInventory ? "Đang quét..." : "Quét AI"}
-                  </button>
-                )}
                 {shouldShowPRBtn && !inv.hasOpenPurchaseRequest && (
                   hasSupplier ? (
                     <button
@@ -811,51 +623,40 @@ const LegacyAdminInventoryPage: React.FC = () => {
     },
   ];
 
-  const filteredPreparedProducts = preparedProducts.filter(product =>
-    (product.name + " " + (product.sku ?? "")).toLocaleLowerCase("vi")
-      .includes(search.trim().toLocaleLowerCase("vi"))
+  const formatIngredientQuantity = (value: number | null | undefined, unit: string) =>
+    typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("vi-VN", { maximumFractionDigits: 3 }) + " " + unit : "Chưa có số liệu";
+  const ingredientStatus = (row: Ingredient) => {
+    if (typeof row.availableQuantity !== "number" || !Number.isFinite(row.availableQuantity)) return "UNKNOWN";
+    if (row.availableQuantity <= 0) return "OUT_OF_STOCK";
+    if (typeof row.minThreshold !== "number" || !Number.isFinite(row.minThreshold)) return "MISSING_THRESHOLD";
+    if (row.availableQuantity < row.minThreshold) return "LOW_STOCK";
+    if (row.availableQuantity === row.minThreshold) return "AT_THRESHOLD";
+    return "IN_STOCK";
+  };
+  const ingredientLow = (row: Ingredient) => ["OUT_OF_STOCK", "LOW_STOCK"].includes(ingredientStatus(row));
+  const ingredientWarning = (row: Ingredient) => ["AT_THRESHOLD", "MISSING_THRESHOLD", "UNKNOWN"].includes(ingredientStatus(row));
+  const ingredientExpiring = (row: Ingredient) => row.batches?.some(batch =>
+    Number(batch.quantityRemaining) > 0 && !!batch.expirationDate &&
+    Date.parse(batch.expirationDate) <= Date.now() + 7 * 86400000) ?? false;
+  const filteredIngredients = ingredients.filter(row =>
+    (row.name + " " + row.sku).toLocaleLowerCase("vi").includes(search.trim().toLocaleLowerCase("vi")) &&
+    (activeInventoryTab === "ALL" || (activeInventoryTab === "LOW_STOCK" && ingredientLow(row)) ||
+      (activeInventoryTab === "WARNING" && ingredientWarning(row)) ||
+      (activeInventoryTab === "EXPIRING_SOON" && ingredientExpiring(row)))
   );
-  const preparedColumns = [
-    {
-      header: "Sản phẩm pha chế",
-      render: (product: Product) => (
-        <div className="flex flex-col gap-1">
-          <span className="font-semibold text-[var(--admin-ink)]">{product.name}</span>
-          <span className="text-xs text-[var(--admin-muted)]">{product.sku || "Chưa có SKU"}</span>
-        </div>
-      ),
-    },
-    {
-      header: "Đơn vị bán",
-      render: (product: Product) => <span className="text-[var(--admin-ink)]">{product.unit}</span>,
-    },
-    {
-      header: "Nguồn tồn",
-      render: () => (
-        <span className="text-xs leading-relaxed text-[var(--admin-muted)]">
-          Nguyên liệu theo công thức · không ghi tồn thành phẩm riêng
-        </span>
-      ),
-    },
-    {
-      header: "Trạng thái",
-      render: (product: Product) => (
-        <span className="text-sm text-[var(--admin-ink)]">
-          {product.pendingDeleteUntil ? "Chờ xóa" : product.isActive === false ? "Ngừng bán" : "Đang bán"}
-        </span>
-      ),
-    },
-    {
-      header: "Thao tác",
-      render: (product: Product) => (
-        <Link
-          to={isStaff ? "/admin/recipes" : "/admin/products/" + product.id + "/edit"}
-          className="inline-flex min-h-9 items-center rounded-md border border-[var(--admin-line)] px-3 text-sm font-semibold text-[var(--admin-ink)] transition-colors hover:bg-[var(--admin-soft)]"
-        >
-          {isStaff ? "Xem công thức" : "Quản lý công thức"}
-        </Link>
-      ),
-    },
+  const ingredientColumns = [
+    { header: "Nguyên liệu", render: (row: Ingredient) => <div className="flex flex-col gap-1"><strong>{row.name}</strong><span className="text-xs text-[var(--admin-muted)]">{row.sku}</span></div> },
+    { header: "Tồn vật lý", render: (row: Ingredient) => formatIngredientQuantity(row.physicalQuantity ?? row.quantity, row.baseUnit) },
+    { header: "Giữ chỗ", render: (row: Ingredient) => formatIngredientQuantity(row.reserved, row.baseUnit) },
+    { header: "Khả dụng", render: (row: Ingredient) => <strong>{formatIngredientQuantity(row.availableQuantity, row.baseUnit)}</strong> },
+    { header: "Ngưỡng tối thiểu", render: (row: Ingredient) => formatIngredientQuantity(row.minThreshold, row.baseUnit) },
+    { header: "Số lô", render: (row: Ingredient) => row.batches?.filter(batch => Number(batch.quantityRemaining) > 0).length ?? "—" },
+    { header: "Trạng thái", render: (row: Ingredient) => {
+      const status = ingredientStatus(row);
+      const label = { OUT_OF_STOCK: "Hết tồn khả dụng", LOW_STOCK: "Cần nhập hàng", AT_THRESHOLD: "Chạm ngưỡng", IN_STOCK: "Đủ tồn", MISSING_THRESHOLD: "Thiếu ngưỡng", UNKNOWN: "Chưa có số tồn" }[status];
+      return <span className={"inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold " + (ingredientLow(row) ? "border-rose-200 bg-rose-50 text-rose-700" : ingredientWarning(row) ? "border-amber-200 bg-amber-50 text-amber-800" : "border-emerald-200 bg-emerald-50 text-emerald-700")}>{label}</span>;
+    } },
+    { header: "Thao tác", render: (row: Ingredient) => <Link className="inline-flex min-h-9 items-center rounded-md border border-[var(--admin-line)] px-3 text-sm font-semibold" to={"/admin/ingredients/" + row.id}>Chi tiết</Link> },
   ];
 
   return (
@@ -863,7 +664,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
       <div className="flex flex-col gap-6">
         <div role="tablist" aria-label="Loại kho sản phẩm" className="flex flex-wrap gap-2 border-b border-[var(--admin-line)] pb-3">
           {([
-            { key: "PACKAGED", label: "Sản phẩm đóng gói" },
+            { key: "PACKAGED", label: "Kho sản phẩm đóng gói" },
             { key: "PREPARED", label: "Sản phẩm pha chế" },
           ] as const).map(group => (
             <button
@@ -872,11 +673,13 @@ const LegacyAdminInventoryPage: React.FC = () => {
               role="tab"
               aria-selected={inventoryGroup === group.key}
               onClick={() => {
-                setInventoryGroup(group.key);
+                if (group.key === "PACKAGED") void fetchInventories();
                 if (group.key === "PREPARED") {
                   setPreparedLoading(true);
                   setPreparedError(null);
+                  setPreparedRefreshKey(value => value + 1);
                 }
+                setParams(group.key === "PACKAGED" ? {} : { tab: "prepared" });
                 setSearch("");
                 setActiveInventoryTab("ALL");
               }}
@@ -884,9 +687,12 @@ const LegacyAdminInventoryPage: React.FC = () => {
                 ? "rounded-md bg-[var(--admin-primary)] px-4 py-2.5 text-sm font-semibold text-[var(--admin-on-primary)]"
                 : "rounded-md px-4 py-2.5 text-sm font-semibold text-[var(--admin-muted)] transition-colors hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)]"}
             >
-              {group.label}{group.key === "PACKAGED" ? " (" + inventories.length + ")" : preparedLoading ? "" : " (" + preparedProducts.length + ")"}
+              {group.label}{group.key === "PACKAGED" ? " (" + inventories.length + ")" : !preparedLoading && !preparedError ? " (" + ingredients.length + " nguyên liệu)" : ""}
             </button>
           ))}
+          <div className="ml-auto flex items-center">
+            <Link to="/admin/inventory?tab=reconcile" className="rounded-md border border-[var(--admin-line)] px-3 py-2 text-sm font-semibold">Đối chiếu tồn kho</Link>
+          </div>
         </div>
         {inventoryGroup === "PACKAGED" && (
           <>
@@ -937,6 +743,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
           </button>
 
           <div className="flex flex-wrap items-center gap-3 ml-auto py-2 sm:py-0 pr-2">
+            {isAdmin && <AgentPurchaseScanPanel compact fixedScope="PRODUCT" onComplete={() => { void fetchInventories(); }} />}
             {!isStaff && (
               <>
                 <Link
@@ -950,56 +757,10 @@ const LegacyAdminInventoryPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-amber-50/70 border border-amber-200/80 rounded-xl text-xs text-amber-900">
-          <div className="flex items-center gap-2">
-            <Info size={16} className="text-amber-700 flex-shrink-0" />
-            <span>
-              <strong>Kho Thành Phẩm Đóng Gói:</strong> Quản lý tồn kho theo lô cho cà phê hạt, cà phê bột, cà phê hòa tan và cà phê lon. Các món thuộc nhóm <strong>Thức uống pha chế</strong> tự động kiểm tra và trừ kho theo công thức (BOM) từ nguyên liệu gốc.
-            </span>
-          </div>
-          <Link
-            to="/admin/ingredients"
-            className="font-semibold text-amber-800 hover:text-amber-950 underline whitespace-nowrap"
-          >
-            Quản lý Kho Nguyên liệu &amp; Công thức (FEFO) &rarr;
-          </Link>
-          {missingThresholdCount > 0 && <span role="status" className="font-semibold text-rose-800">
+        {missingThresholdCount > 0 && (
+          <p role="status" className="text-sm font-semibold text-rose-600">
             {missingThresholdCount} sản phẩm thiếu cấu hình ngưỡng tồn.
-          </span>}
-        </div>
-
-        {isAdmin && (
-          <section className="space-y-3 rounded-xl border border-[var(--admin-line)] p-4" aria-label="Quét toàn bộ kho đóng gói">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-semibold text-[var(--admin-ink)]">AI đối chiếu toàn bộ kho đóng gói</h2>
-                <p className="text-sm text-[var(--admin-muted)]">Nút này gọi POST <code>/agent/scan-inventory</code> theo batch tối đa {PRODUCT_SCAN_BATCH_SIZE}: <code>scope=PRODUCT</code>, <code>scanBatch=true</code>, <code>triggerType=MANUAL_ADMIN_SCAN</code>. Kết quả hiện tại ở đây và trong <Link className="font-semibold underline" to="/admin/agent-logs">Nhật ký Agent</Link>. Chỉ đọc dữ liệu tồn/ngưỡng; không nhập kho hoặc tạo yêu cầu nhập.</p>
-              </div>
-              <button type="button" onClick={() => void scanAllPackagedProducts()} disabled={isFullProductScanRunning}
-                className="min-h-10 rounded-md bg-Brown-600 px-4 text-sm font-semibold text-white disabled:opacity-60">
-                {isFullProductScanRunning ? "Đang quét..." : "Quét toàn bộ"}
-              </button>
-            </div>
-            {fullProductScan && (
-              <div role="status" aria-live="polite" className="space-y-3 text-sm">
-                <p>Trạng thái: <strong>{fullProductScan.status}</strong> · Đã xử lý {fullProductScan.attempted}/{fullProductScan.total} · Đối chiếu được {fullProductScan.scanned}/{fullProductScan.total} · Cảnh báo {fullProductScan.rows.filter(row => row.status === "WARNING").length} · Bình thường {fullProductScan.rows.filter(row => row.status === "NORMAL").length} · Lỗi/thiếu dữ liệu {fullProductScan.failures.length}</p>
-                {fullProductScan.rows.length > 0 && <ul className="grid gap-1 sm:grid-cols-2">
-                  {fullProductScan.rows.map(row => <li key={row.productId}>
-                    {row.name}: {row.status === "WARNING" ? "Cảnh báo" : "Bình thường"} · khả dụng {row.available} · ngưỡng {row.minThreshold}
-                  </li>)}
-                </ul>}
-                {fullProductScan.failures.length > 0 && <div className="space-y-2">
-                  <ul className="list-inside list-disc text-rose-700">
-                    {fullProductScan.failures.map(row => <li key={row.productId}>{row.name}: {row.reason}</li>)}
-                  </ul>
-                  <button type="button" onClick={() => void scanAllPackagedProducts(true)} disabled={isFullProductScanRunning}
-                    className="min-h-9 rounded-md border border-rose-300 px-3 font-semibold text-rose-800 disabled:opacity-60">
-                    Chạy lại sản phẩm lỗi
-                  </button>
-                </div>}
-              </div>
-            )}
-          </section>
+          </p>
         )}
 
         {error && (
@@ -1008,7 +769,9 @@ const LegacyAdminInventoryPage: React.FC = () => {
           </div>
         )}
 
-        {inventories.length === 0 ? (
+        {isLoading ? (
+          <Loading message="Đang tải danh sách tồn kho..." />
+        ) : inventories.length === 0 ? (
           <EmptyState title="Kho trống" description="Không tìm thấy bản ghi sản phẩm tồn kho nào." />
         ) : (
           <DataTable
@@ -1024,49 +787,25 @@ const LegacyAdminInventoryPage: React.FC = () => {
         )}
 
         {inventoryGroup === "PREPARED" && (
-          <section className="space-y-4" aria-label="Kho sản phẩm pha chế">
-            <div className="flex flex-wrap items-start justify-between gap-3 border-l-2 border-[var(--admin-primary)] px-4 py-3">
-              <div className="max-w-3xl space-y-2">
-                <h2 className="text-lg font-semibold text-[var(--admin-ink)]">Sản phẩm pha chế · theo dõi nguyên liệu</h2>
-                <p className="text-sm leading-relaxed text-[var(--admin-muted)]">
-                  Sản phẩm pha chế không có tồn thành phẩm độc lập trong kho này.
-                  Việc kiểm tra khả năng pha chế và tiêu hao sử dụng công thức cùng các lô nguyên liệu (FEFO).
-                  Để nhập hàng hoặc xem hạn sử dụng, hãy đến kho nguyên liệu.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Link to="/admin/ingredients" className="inline-flex min-h-10 items-center rounded-md border border-[var(--admin-line)] px-3 text-sm font-semibold text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]">
-                  Kho nguyên liệu
-                </Link>
-                <button type="button" onClick={() => {
-                  setPreparedLoading(true);
-                  setPreparedError(null);
-                  setPreparedRefreshKey(value => value + 1);
-                }}
-                  disabled={preparedLoading}
-                  className="min-h-10 rounded-md border border-[var(--admin-line)] px-3 text-sm font-semibold text-[var(--admin-ink)] hover:bg-[var(--admin-soft)] disabled:opacity-60">
-                  Tải lại
-                </button>
+          <section className="space-y-4" aria-label="Kho nguyên liệu pha chế">
+            <div className="flex flex-wrap gap-2 border-b border-[var(--admin-line)]">
+              {([{ key: "ALL", label: "Tất cả nguyên liệu", count: ingredients.length }, { key: "LOW_STOCK", label: "Cần nhập hàng", count: ingredients.filter(ingredientLow).length }, { key: "WARNING", label: "Cảnh báo ngưỡng", count: ingredients.filter(ingredientWarning).length }, { key: "EXPIRING_SOON", label: "Cận / hết hạn", count: ingredients.filter(ingredientExpiring).length }] as const).map(item => (
+                <button type="button" key={item.key} onClick={() => setActiveInventoryTab(item.key)}
+                  className={"px-4 py-3 text-sm font-medium border-b-2 " + (activeInventoryTab === item.key ? "border-[var(--admin-primary)] font-semibold" : "border-transparent")}>{item.label} ({item.count})</button>
+              ))}
+              <div className="ml-auto flex flex-wrap items-center gap-3 py-2 pr-2">
+                {isAdmin && <AgentPurchaseScanPanel compact fixedScope="INGREDIENT" onComplete={() => { setPreparedLoading(true); setPreparedError(null); setPreparedRefreshKey(value => value + 1); }} />}
+                {isAdmin && <Link to="/admin/agent-logs" className="text-sm font-semibold text-Brown-600 hover:text-Brown-800 hover:underline whitespace-nowrap">Xem Nhật ký Agent</Link>}
               </div>
             </div>
-            {preparedError && <p role="alert" className="border-l-2 border-red-500 px-3 py-2 text-sm text-[var(--admin-ink)]">{preparedError}</p>}
-            {preparedLoading ? (
-              <Loading message="Đang tải danh sách món pha chế..." />
-            ) : !preparedError && preparedProducts.length === 0 ? (
-              <EmptyState title="Chưa có sản phẩm pha chế" description="Chưa có sản phẩm nào được phân loại cần công thức pha chế." />
-            ) : !preparedError && (
-              <DataTable
-                key="prepared-products"
-                columns={preparedColumns}
-                data={filteredPreparedProducts}
-                caption="Danh sách món pha chế · tồn nguyên liệu theo công thức"
-                searchPlaceholder="Tìm tên hoặc SKU món pha chế..."
-                searchValue={search}
-                onSearchChange={setSearch}
-              />
-            )}
+            {preparedError && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+              <span>{preparedError}</span><Button type="button" size="sm" variant="outline" onClick={() => { setPreparedLoading(true); setPreparedError(null); setPreparedRefreshKey(value => value + 1); }}>Tải lại</Button>
+            </div>}
+            {preparedLoading ? <Loading message="Đang tải tồn kho nguyên liệu..." /> : !preparedError && <DataTable key="prepared-ingredients" columns={ingredientColumns} data={filteredIngredients} searchPlaceholder="Tìm tên hoặc SKU nguyên liệu..." searchValue={search} onSearchChange={setSearch} />}
           </section>
         )}
+        {inventoryGroup === "RECONCILE" && <StockReconciliation />}
+        {inventoryGroup === "HISTORY" && <AdminStocktakesPage />}
 
         {/* Dynamic Inventory Form Modal */}
         {modalType && selectedInventory && (
@@ -1361,41 +1100,6 @@ const LegacyAdminInventoryPage: React.FC = () => {
           </Modal>
         )}
 
-        {scanResultModalOpen && (
-          <Modal
-            isOpen={true}
-            onClose={() => setScanResultModalOpen(false)}
-            title="Kết quả quét tồn kho bằng AI Agent"
-            size="xl"
-          >
-            <div className="space-y-4">
-              {productScan ? (
-                <div className="space-y-2 rounded-xl border border-slate-200 p-4 text-sm">
-                  <p>Phiên quét: {productScanSessionId ?? "Chưa xác minh"}</p>
-                  <p>Product Graph: {productScan.id}</p>
-                  {productScan.products.map(row => (
-                    <p key={row.productId}>Sản phẩm {row.productId}: tồn {row.physical}, giữ {row.reserved}, khả dụng {row.available}, ngưỡng {row.minThreshold}.</p>
-                  ))}
-                  <p>Phân loại: {productScan.classifications.join(", ") || "Chưa có cảnh báo"}</p>
-                  <p>Backend reads: {productScan.registeredBackendReads}; phân tích: {productScan.evaluated ? "có" : "chưa xác minh"}; LLM tool: {productScan.llmSelected ? "có" : "chưa chạy theo chính sách"}.</p>
-                  <p>Checkpoint: {productScan.checkpointDurable ? "bền vững" : "chưa xác minh"}; audit: {productScan.auditDurable ? "đã ghi" : "chưa xác minh"}.</p>
-                  <p>Kết quả chỉ đọc; không tự tạo yêu cầu mua hàng.</p>
-                </div>
-              ) : (
-                <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Chưa có bằng chứng Product Graph được xác minh cho phiên quét này. Xem Nhật ký Agent.</p>
-              )}
-
-              <div className="pt-3 flex justify-between items-center border-t border-slate-100">
-                <Link to="/admin/agent-logs" className="text-sm font-medium text-indigo-600 hover:text-indigo-800 hover:underline">
-                  Xem Nhật ký Agent chi tiết
-                </Link>
-                <Button type="button" onClick={() => setScanResultModalOpen(false)}>
-                  Đóng
-                </Button>
-              </div>
-            </div>
-          </Modal>
-        )}
       </div>
 
     </>

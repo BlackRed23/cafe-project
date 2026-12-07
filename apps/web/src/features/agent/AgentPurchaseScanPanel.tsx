@@ -4,6 +4,8 @@ import { RefreshCw, Sparkles } from 'lucide-react';
 import { agentLogsApi } from '../../api/agentLogs.api';
 import type { ScanInventoryResponse } from '../../types/agentLog.types';
 import { knownAgentReasonText } from './agentWorkspace.presentation';
+import { Button } from '../../components/common/Button';
+import { Modal } from '../../components/common/Modal';
 
 type Summary = NonNullable<ScanInventoryResponse['scanSummary']>;
 type Item = Summary['items'][number];
@@ -44,20 +46,23 @@ function itemResult(item: Item) {
 }
 
 /** Same authenticated scan operation as the inventory page. No local PR creation. */
-export function AgentPurchaseScanPanel({ onComplete }: { onComplete: () => void }) {
-  const [scope, setScope] = useState<Scope>('INGREDIENT');
+export function AgentPurchaseScanPanel({ onComplete, fixedScope, compact = false, disabled = false }: { onComplete: () => void; fixedScope?: Scope; compact?: boolean; disabled?: boolean }) {
+  const [selectedScope, setScope] = useState<Scope>('INGREDIENT');
+  const scope = fixedScope ?? selectedScope;
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ScanInventoryResponse | null>(null);
   const [notice, setNotice] = useState('');
   const [showAll, setShowAll] = useState(false);
+  const [resultOpen, setResultOpen] = useState(false);
   const lock = useRef(false);
   const summary = result?.scanSummary;
   const items = summary?.items ?? [];
   const shortages = items.filter(item => item.verified && item.stock && Number(item.stock.shortage) > 0);
   const needsAttention = items.filter(item => !item.verified || !item.stock || item.purchase?.state !== 'NOT_NEEDED');
   const scan = async () => {
-    if (lock.current) return;
+    if (lock.current || disabled) return;
     lock.current = true;
+    if (compact) setResultOpen(true);
     setBusy(true); setNotice(''); setResult(null); setShowAll(false);
     try {
       const response = await agentLogsApi.scanInventory({
@@ -80,20 +85,7 @@ export function AgentPurchaseScanPanel({ onComplete }: { onComplete: () => void 
       window.dispatchEvent(new CustomEvent('agent-logs-updated'));
     }
   };
-  return <section className="agent-panel" aria-label="Quét kho và đề xuất nhập hàng">
-    <div className="agent-section-head"><h2>Quét kho và đề xuất nhập hàng</h2></div>
-    <p className="agent-intro">Chọn loại kho cần kiểm tra. Agent đối chiếu tồn khả dụng, ngưỡng tối thiểu và điều kiện nhập hàng. Nếu đủ điều kiện, hệ thống lập yêu cầu nhập chờ duyệt; không tự đặt hàng hay cộng tồn kho.</p>
-    <div className="flex flex-wrap items-center gap-3">
-      <label className="agent-inline-filter">Loại kho
-        <select value={scope} disabled={busy} onChange={event => setScope(event.target.value === 'PRODUCT' ? 'PRODUCT' : 'INGREDIENT')}>
-          <option value="INGREDIENT">Kho nguyên liệu</option>
-          <option value="PRODUCT">Kho sản phẩm đóng gói</option>
-        </select>
-      </label>
-      <button type="button" className="agent-outline" disabled={busy} onClick={() => void scan()}>
-        {busy ? <RefreshCw size={15}/> : <Sparkles size={15}/>} {busy ? 'Đang quét kho…' : 'Quét kho và lập yêu cầu nhập'}
-      </button>
-    </div>
+  const scanResults = <>
     {busy && <p className="agent-loading" role="status">Đang kiểm tra từng mặt hàng và điều kiện lập yêu cầu nhập. Không bắt đầu lần quét khác.</p>}
     {notice && <p className="agent-warning" role="status">{notice}</p>}
     {summary && <div className="space-y-3 mt-4">
@@ -128,5 +120,30 @@ export function AgentPurchaseScanPanel({ onComplete }: { onComplete: () => void 
         </table></div>}
     </div>}
     <Link className="agent-text-link" to={result?.scanSessionId ? '/admin/agent-logs?scanSessionId=' + encodeURIComponent(result.scanSessionId) : '/admin/agent-logs'}>Xem nhật ký quét kho</Link>
+  </>;
+  if (compact) return <>
+    <Button type="button" size="sm" className="gap-1.5 whitespace-nowrap" isLoading={busy}
+      disabled={disabled} onClick={() => void scan()}>
+      {!busy && <Sparkles size={15} aria-hidden="true" />} {busy ? 'Đang quét…' : 'Quét kho'}
+    </Button>
+    <Modal isOpen={resultOpen} onClose={() => setResultOpen(false)} title="Kết quả quét kho" size="xl">
+      <div className="space-y-3">{scanResults}</div>
+    </Modal>
+  </>;
+  return <section className="agent-panel" aria-label="Quét kho và đề xuất nhập hàng">
+    <div className="agent-section-head"><h2>Quét kho và đề xuất nhập hàng</h2></div>
+    <p className="agent-intro">Chọn loại kho cần kiểm tra. Agent đối chiếu tồn khả dụng, ngưỡng tối thiểu và điều kiện nhập hàng. Nếu đủ điều kiện, hệ thống lập yêu cầu nhập chờ duyệt; không tự đặt hàng hay cộng tồn kho.</p>
+    <div className="flex flex-wrap items-center gap-3">
+      {!fixedScope && <label className="agent-inline-filter">Loại kho
+        <select value={scope} disabled={busy} onChange={event => setScope(event.target.value === 'PRODUCT' ? 'PRODUCT' : 'INGREDIENT')}>
+          <option value="INGREDIENT">Kho nguyên liệu</option>
+          <option value="PRODUCT">Kho sản phẩm đóng gói</option>
+        </select>
+      </label>}
+      <button type="button" className="agent-outline" disabled={busy || disabled} onClick={() => void scan()}>
+        {busy ? <RefreshCw size={15}/> : <Sparkles size={15}/>} {busy ? 'Đang quét kho…' : 'Quét kho và lập yêu cầu nhập'}
+      </button>
+    </div>
+    {scanResults}
   </section>;
 }
