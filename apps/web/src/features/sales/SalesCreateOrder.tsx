@@ -298,8 +298,6 @@ function SalesCreateForm({
             >
               <option value="CASH">Tiền mặt</option>
               <option value="BANK_TRANSFER">Chuyển khoản</option>
-              <option value="VIET_QR">VietQR</option>
-              <option value="MOMO">MoMo</option>
               <option value="VNPAY">VNPAY</option>
             </select>
           </label>
