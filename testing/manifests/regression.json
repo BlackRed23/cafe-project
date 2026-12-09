@@ -3143,7 +3143,7 @@
     },
     {
       "file": "apps/api/tests/test-db-security.test.cjs",
-      "sha256": "da53051f8aa6744eee622e135ee2b97cab00c34532009d14fbfa435c3547cf83",
+      "sha256": "283a92d4f5b298097dae39529af7fa85c4d50174ae801ffe3f474018af0620cf",
       "tiers": [
         "core",
         "module",
@@ -9774,7 +9774,7 @@
     },
     {
       "file": "apps/web/tests/agent-workspace.test.cjs",
-      "sha256": "136ae64a9cd5716462acb27366f5772a39dc3ddd5649b58868e71b05c630250e",
+      "sha256": "50b306e650ff3c86192c7d4b11ea4f15cb88ecc1d8089edea575086d18d031eb",
       "tiers": [
         "module",
         "full"

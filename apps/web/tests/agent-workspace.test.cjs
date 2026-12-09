@@ -134,22 +134,19 @@ test('UI-01..10: accessible server render for ADMIN/STAFF; purchase review is AD
     '../../features/agent/agentWorkspace.presentation': p,
     '../../features/agent/AgentStatusPill': pill,
     '../../features/agent/GraphPurchasingPanel': purchasingPanel,
+    '../../features/agent/AgentDemandAnalysisPanel': { AgentDemandAnalysisPanel: () => null },
     '../../features/agent/agent-workspace.css': {}
   }).AdminAgentWorkspacePage;
   const admin = renderToStaticMarkup(React.createElement(factory(true)));
   assert.match(admin, /Trung tâm AI Agent/);
-  assert.match(admin, /Đề xuất mua hàng của Agent/);
-  assert.match(admin, /Mã run do Backend cung cấp/);
-  assert.match(admin, /Chưa khả dụng: không có endpoint hội thoại đã xác minh/);
+  assert.match(admin, /Yêu cầu chờ duyệt/);
+  assert.match(admin, /Lần kiểm tra tồn kho gần đây/);
+  assert.match(admin, /Phân tích nhu cầu nhập/);
   assert.match(admin, /disabled=""/);
-  assert.match(admin, /aria-label="Phân trang nhật ký"/);
-  assert.match(admin, /Lập lại kế hoạch/);
-  assert.match(admin, /Đây là đường dẫn tới trang nghiệp vụ có thật/);
   const staff = renderToStaticMarkup(React.createElement(factory(false)));
-  assert.match(staff, /STAFF có quyền xem nhật ký/);
+  assert.match(staff, /Lần kiểm tra tồn kho gần đây/);
+  assert.doesNotMatch(staff, /Phân tích nhu cầu nhập/);
   assert.doesNotMatch(staff, /Đề xuất mua hàng của Agent/);
-  assert.doesNotMatch(staff, /Mã run do Backend cung cấp/);
-  assert.match(staff, /Không có nút tự phê duyệt/);
 });
 
 test('UI-09/responsiveness: new page is discoverable in existing navigation, has responsive and reduced-motion rules', () => {

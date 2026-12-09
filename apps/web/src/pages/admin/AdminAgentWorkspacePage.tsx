@@ -320,7 +320,7 @@ export const AdminAgentWorkspacePage: React.FC = () => {
   return <div className="agent-workspace agent-operational">
     <header className="agent-overview-header">
       <div>
-        <h1>Giám sát AI Agent</h1>
+        <h1>Trung tâm AI Agent</h1>
         <p>Theo dõi kết quả quét tồn kho, phân tích nhu cầu nhập hàng và những việc cần xử lý.</p></div>
       <div className="agent-overview-actions">
         <Link className="agent-primary-link" to="/admin/inventory"><Database size={16}/> Mở kho hàng</Link>
