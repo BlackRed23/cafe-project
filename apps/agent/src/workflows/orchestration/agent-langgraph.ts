@@ -490,8 +490,8 @@ export function compileAgentLangGraph(ops: Operations) {
                 if (!state.request.purchasePlanning || !state.request.inventoryObservationOnly ||
                     !input || !Number.isFinite(available) || !Number.isFinite(threshold) || !ops.selectD4LlmRead)
                     throw new Error('PURCHASE_PLAN_UNVERIFIED');
-                if (available >= threshold)
-                    return { ...await emit(state, 'purchase_planning', 'audit', 'PURCHASE_NOT_NEEDED', 'NO_SHORTAGE') };
+                // Backend must inspect existing commitments even after stock recovers.
+                // The draft endpoint independently rejects new purchases without shortage.
                 const step: D4PlanStep = { id: 'draft-plan', tool: 'getPurchaseDraftPlan',
                     version: '1.0.0', input, dependsOn: [] };
                 const selected = await ops.selectD4LlmRead(state.request.actorId, [step],

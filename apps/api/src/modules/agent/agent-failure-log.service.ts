@@ -141,6 +141,8 @@ export const agentFailureLogService = {
         const action = asString(query.action);
         const productId = asString(query.productId);
         const and: Prisma.AgentLogWhereInput[] = [];
+        const logId = asString(query.logId);
+        if (logId) and.push({ id: logId });
         if (action) and.push({ action });
         if (status === 'FAILED') and.push({ OR: [{ result: 'FAILED' }, { error_message: { not: null } }] });
         if (productId) {

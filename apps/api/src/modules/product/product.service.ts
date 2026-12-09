@@ -1,9 +1,13 @@
-import { Prisma } from '@cafe-project/database';
+import { Prisma, packagedStockBalance } from '@cafe-project/database';
 import { extractCloudinaryPublicId } from '../../common/cloudinary';
 import { HttpError } from '../../common/http-error';
 import { productDeleteReasons, productRepository, type ProductRecord } from './product.repository';
 import { createProductSchema, updateProductFieldsSchema, updateProductSchema, type CreateProductInput, type UpdateProductInput } from './product.validator';
 import { cleanupProductImage, discardStagedProductImage, productImageId, stageProductImage } from './product-image.service';
+import { isIngredientBatchUsable } from '../../common/ingredient-batch-availability';
+import { roundQty3 } from '../../common/ingredient-cost.utils';
+
+type SaleUnavailableReason = 'INSUFFICIENT_INGREDIENTS' | 'RECIPE_INVALID' | 'STOCK_UNVERIFIED' | 'OUT_OF_STOCK' | 'CLASSIFICATION_REQUIRED';
 
 export type ProductDto = {
     id: string;
@@ -15,6 +19,10 @@ export type ProductDto = {
     unit: string;
     imageUrl: string | null;
     isActive: boolean;
+    canSell: boolean;
+    saleStatus: 'AVAILABLE' | 'TEMPORARILY_UNAVAILABLE' | 'INACTIVE' | 'PENDING_DELETE';
+    saleUnavailableReason: SaleUnavailableReason | null;
+    missingIngredients: string[];
     requiresRecipe: boolean | null;
     categoryId: string;
     category: {
@@ -45,45 +53,65 @@ const toProductDto = (product: ProductRecord): ProductDto => {
         return {} as ProductDto; // Fallback an toàn nếu undefined
     }
 
-    const activeRecipe = product.recipes?.[0];
     let computedInventory: ProductDto['inventory'] = null;
-
-    if (product.inventory) {
-        const availableQty = Math.max(
-            0,
-            Number(product.inventory.quantity) - Number(product.inventory.reservedStock ?? 0)
-        );
+    let saleUnavailableReason: SaleUnavailableReason | null = null;
+    const missingIngredients: string[] = [];
+    if (product.requiresRecipe === true) {
+        // Prepared drinks have no independent finished-stock inventory.
+        const now = new Date();
+        const recipes = product.recipes ?? [];
+        const recipe = recipes[0];
+        let servings = 0;
+        if (recipes.length !== 1 || !recipe.isActive || recipe.effectiveFrom > now ||
+            (recipe.effectiveTo !== null && recipe.effectiveTo <= now) || !recipe.yieldQuantity.gt(0) ||
+            !recipe.ingredients.some(item => !item.isOptional) ||
+            recipe.ingredients.some(item => !item.ingredient.isActive || item.ingredient.deletedAt !== null ||
+                !item.quantityBase.gt(0) || (!item.isOptional && !roundQty3(item.quantityBase.div(recipe.yieldQuantity)).gt(0)))) {
+            saleUnavailableReason = 'RECIPE_INVALID';
+        } else {
+            servings = Number.MAX_SAFE_INTEGER;
+            for (const item of recipe.ingredients.filter(row => !row.isOptional)) {
+                const ingredient = item.ingredient;
+                const batches = ingredient.batches;
+                const total = batches.reduce((sum, batch) => sum.add(batch.quantityRemaining), new Prisma.Decimal(0));
+                const usable = batches.filter(batch => isIngredientBatchUsable(batch, now))
+                    .reduce((sum, batch) => sum.add(batch.quantityRemaining), new Prisma.Decimal(0));
+                if (!total.eq(ingredient.quantity) || ingredient.reserved.lt(0) || batches.some(batch => batch.quantityRemaining.lt(0))) {
+                    saleUnavailableReason = 'STOCK_UNVERIFIED';
+                    servings = 0;
+                    continue;
+                }
+                const available = Prisma.Decimal.max(0, usable.sub(ingredient.reserved));
+                // Order reservation rounds the total recipe demand to 0.001 base units.
+                // Half-up rounding has an exclusive upper boundary at available + 0.0005.
+                const capacity = available.add('0.0005').mul(recipe.yieldQuantity).div(item.quantityBase).ceil().sub(1);
+                servings = Math.min(servings, Math.max(0, capacity.toNumber()));
+                if (available.lt(roundQty3(item.quantityBase.div(recipe.yieldQuantity)))) missingIngredients.push(ingredient.name);
+            }
+            if (servings === 0 && saleUnavailableReason === null) saleUnavailableReason = 'INSUFFICIENT_INGREDIENTS';
+        }
+        computedInventory = { quantity: servings, minThreshold: 10, unit: product.servingUnit || 'Ly' };
+    } else if (product.requiresRecipe === false && product.inventory) {
+        const balance = packagedStockBalance(product.inventory);
+        const availableQty = balance.valid ? balance.available : 0;
         computedInventory = {
             quantity: availableQty,
             minThreshold: product.inventory.minThreshold,
             unit: product.inventory.unit
         };
-    } else if (activeRecipe && Array.isArray(activeRecipe.ingredients) && activeRecipe.ingredients.length > 0) {
-        const requiredItems = activeRecipe.ingredients.filter((ri) => !ri.isOptional && ri.ingredient);
-        let maxServings = requiredItems.length > 0 ? Infinity : 0;
-        for (const ri of requiredItems) {
-            const ingAvail = Math.max(
-                0,
-                Number(ri.ingredient.quantity || 0) - Number(ri.ingredient.reserved || 0)
-            );
-            const reqBase = Number(ri.quantityBase || ri.quantity || 0);
-            if (reqBase > 0) {
-                maxServings = Math.min(maxServings, Math.floor(ingAvail / reqBase));
-            }
-        }
-        const finalServings = Number.isFinite(maxServings) ? maxServings : 0;
-        computedInventory = {
-            quantity: finalServings,
-            minThreshold: 10,
-            unit: product.servingUnit || 'Ly'
-        };
+        if (!balance.valid) saleUnavailableReason = 'STOCK_UNVERIFIED';
+        else if (availableQty <= 0) saleUnavailableReason = 'OUT_OF_STOCK';
     } else {
+        saleUnavailableReason = product.requiresRecipe === null ? 'CLASSIFICATION_REQUIRED' : 'OUT_OF_STOCK';
         computedInventory = {
             quantity: 0,
             minThreshold: 10,
             unit: product.servingUnit || 'Ly'
         };
     }
+    const saleStatus: ProductDto['saleStatus'] = product.pendingDeleteUntil ? 'PENDING_DELETE' :
+        !product.isActive || product.deletedAt ? 'INACTIVE' :
+            saleUnavailableReason === null && computedInventory.quantity > 0 ? 'AVAILABLE' : 'TEMPORARILY_UNAVAILABLE';
 
     return {
         id: product.id,
@@ -95,6 +123,10 @@ const toProductDto = (product: ProductRecord): ProductDto => {
         unit: product.servingUnit || 'Ly',
         imageUrl: product.imageUrl ?? null,
         isActive: product.isActive ?? true,
+        canSell: saleStatus === 'AVAILABLE',
+        saleStatus,
+        saleUnavailableReason,
+        missingIngredients,
         requiresRecipe: product.requiresRecipe,
         categoryId: product.categoryId,
         category: product.category ? {

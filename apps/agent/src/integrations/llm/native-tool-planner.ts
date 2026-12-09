@@ -4,6 +4,7 @@ import { TOOL_CONTRACTS } from '../../tools/contracts/tool-contracts';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { restrictedReadIdentity } from '../backend/restricted-read-identity';
 import { PENDING_DRAFT_ACTION_CONTRACT, pendingDraftActionInput,
     type PendingDraftActionInput } from '../../tools/contracts/tool-contracts';
 
@@ -29,7 +30,12 @@ type NativePlannerOptions = {
     onDiagnostic?: (event: NativePlannerDiagnostic) => void;
 };
 
-/** Native proposals only. No tool execution, JSON-plan fallback or paid retry. */
+export const isTransientInventoryProviderFailure = (code: string) =>
+    code === 'PROVIDER_TIMEOUT' || code === 'PROVIDER_UNAVAILABLE';
+
+/** Native proposals only. No tool execution or JSON-plan fallback.
+ * Restricted event/scheduled reads may retry a transient provider failure once.
+ * Manual scans already own their per-item retry budget. */
 export async function generateNativeToolPlan(prompt: string, tools: PlannerTool[], config: Config = process.env,
     options: NativePlannerOptions = {}): Promise<DynamicToolPlan> {
     const started = Date.now();
@@ -61,9 +67,11 @@ export async function generateNativeToolPlan(prompt: string, tools: PlannerTool[
     });
     const timeout = Number(config.LLM_TIMEOUT_MS || 30000);
     if (!Number.isFinite(timeout) || timeout <= 0 || timeout > 120000) throw new Error('INVALID_LLM_TIMEOUT');
-    const signal = AbortSignal.timeout(timeout);
-    let data: ProviderResponse;
-    try {
+    let data!: ProviderResponse;
+    for (let attempt = 1; ; attempt++) {
+      const signal = AbortSignal.timeout(timeout);
+      diagnostic.httpStatus = null;
+      try {
         diagnostic.requestSent = true;
         const response = await fetch(endpoint.toString(), { method: 'POST', signal,
             headers: { Authorization: `Bearer ${key.trim()}`, 'Content-Type': 'application/json' },
@@ -73,9 +81,17 @@ export async function generateNativeToolPlan(prompt: string, tools: PlannerTool[
         diagnostic.httpStatus = response.status ?? null;
         if (!response.ok) throw Error();
         data = await response.json();
-    } catch {
-        throw new Error(signal.aborted ? 'PROVIDER_TIMEOUT' :
-            diagnostic.httpStatus === 503 ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_REQUEST_FAILED');
+        break;
+      } catch {
+        const code = signal.aborted ? 'PROVIDER_TIMEOUT' :
+            [502, 503, 504].includes(diagnostic.httpStatus ?? 0) ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_REQUEST_FAILED';
+        const identity = restrictedReadIdentity();
+        if (attempt >= 2 || !isTransientInventoryProviderFailure(code) || !identity ||
+            Date.now() + timeout + 11000 >= identity.expiresAt) throw new Error(code);
+        console.warn('[AgentLLM] RETRY', JSON.stringify({ requestId: diagnostic.requestId,
+            attempt: 2, reason: code, httpStatus: diagnostic.httpStatus }));
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
     }
     if (data?.error) throw new Error('PROVIDER_REQUEST_FAILED');
     const choice = data?.choices?.[0];
@@ -143,8 +159,22 @@ export async function generateNativeToolPlan(prompt: string, tools: PlannerTool[
  * Generic READ planning never exposes this WRITE contract. No dispatch here. */
 export async function selectNativePendingDraft(expected: PendingDraftActionInput,
     config: Config, businessFacts: { quantity: number; unitPrice: string; quantityBasis: string }) {
-    const contract = PENDING_DRAFT_ACTION_CONTRACT;
-    const input = pendingDraftActionInput.parse(expected);
+    return selectNativeBoundAction(pendingDraftActionInput.parse(expected), config, businessFacts, PENDING_DRAFT_ACTION_CONTRACT);
+}
+export const optimizedDraftInput = z.strictObject({
+    actionGraphId: z.string().regex(/^[a-f0-9]{64}$/),
+    snapshotDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    solutionDigest: z.string().regex(/^[a-f0-9]{64}$/)
+});
+export async function selectNativeOptimizedDraft(expected: z.infer<typeof optimizedDraftInput>,
+    config: Config, facts: unknown) {
+    return selectNativeBoundAction(optimizedDraftInput.parse(expected), config, facts, {
+        name: 'createOptimizedPendingRequests', input: optimizedDraftInput,
+        purpose: 'Create only pending purchase requests grouped by supplier for the verified MILP plan. Requires ADMIN approval.'
+    });
+}
+async function selectNativeBoundAction<T extends Record<string, string>>(input: T,
+    config: Config, businessFacts: unknown, contract: { name: string; purpose: string; input: z.ZodType<T> }) {
     const key = config.LLM_API_KEY?.trim(), model = config.LLM_MODEL?.trim();
     const base = config.LLM_BASE_URL;
     if (!key || !model || !base || (config.LLM_API_TYPE || 'chat_completions') !== 'chat_completions')

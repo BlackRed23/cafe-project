@@ -21,166 +21,9 @@ import type { Inventory } from "../../types/inventory.types";
 import type { Order } from "../../types/order.types";
 import type { PurchaseRequest } from "../../types/purchaseRequest.types";
 
-interface Notification {
-  id: string;
-  type: "low_stock" | "purchase_request" | "agent_error" | "agent_success" | "new_order" | "success" | "error" | "warning" | "info";
-  title: string;
-  description: string;
-  link?: string;
-  time?: string;
-  actionUrl?: string;
-  actionLabel?: string;
-}
+import { asRecord, buildAgentNotification, timeOf, type Notification } from './agentNotification';
 
 const STORAGE_KEY = "admin_read_notifications";
-
-const timeOf = (value?: string) =>
-  value
-    ? new Date(value).toLocaleTimeString("vi-VN", {
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : "";
-
-const asRecord = (value: unknown): Record<string, unknown> | null =>
-  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-
-function buildAgentNotification(log: AgentLog): Notification | null {
-  const status = (log.status || "").toUpperCase();
-  const result = (log.result || "").toUpperCase();
-  const reason = (log.reason || "").toUpperCase();
-  const action = (log.action || "").toUpperCase();
-  const time = timeOf(log.createdAt || log.created_at);
-
-  const output = asRecord(log.output) || {};
-  const input = asRecord(log.input) || {};
-
-  if (reason === "STOCK_OK" || reason === "ABOVE_THRESHOLD" || result === "STOCK_OK") {
-    return null;
-  }
-  if (action === "SCAN_INVENTORY_SESSION") {
-    const sessionTriggerType = output.triggerType || input.triggerType;
-    if (sessionTriggerType === "SCHEDULED_CRON_SCAN" && status === "SUCCESS") {
-      const needsActionCount = (Number(output.warningCount) || 0) + (Number(output.lowStockCount) || 0) + (Number(output.outOfStockCount) || 0) + (Number(output.errorCount) || 0);
-      const scanSessionId = output.scanSessionId || input.scanSessionId || '';
-      return {
-        id: `agent-notification-${log.id}`,
-        type: "info",
-        title: "AI Agent đã quét tồn kho",
-        description: `AI Agent đã tự động quét tồn kho lúc ${time}. Có ${needsActionCount} sản phẩm cần xử lý.`,
-        actionUrl: `/admin/agent-logs?triggerType=SCHEDULED_CRON_SCAN&scanSessionId=${scanSessionId}`,
-        actionLabel: "Xem nhật ký",
-        time,
-      };
-    }
-    return null;
-  }
-  if (action === "INVENTORY_ADJUSTED" || result === "INVENTORY_IMPORTED" || result === "INVENTORY_ADJUSTED") {
-    return null;
-  }
-
-  const pName = log.productName || "sản phẩm";
-
-  if (action === "INVENTORY_IMPORTED") {
-    const available = Number(input.availableStock);
-    const min = Number(input.minThreshold);
-    if (!isNaN(available) && !isNaN(min) && available < min) {
-      return {
-        id: `agent-notification-${log.id}`,
-        type: "warning",
-        title: "Tồn kho vẫn thấp sau khi nhập hàng",
-        description: `Sản phẩm "${pName}" vẫn dưới ngưỡng tồn kho sau khi nhập hàng.`,
-        actionUrl: log.productId ? `/admin/inventory?productId=${log.productId}` : undefined,
-        actionLabel: log.productId ? "Xem kho" : undefined,
-        time: `Nhập kho · ${time}`,
-      };
-    }
-    return null;
-  }
-  
-  const descFallback = typeof output?.notification === 'object' && output?.notification && 'description' in output.notification && typeof output.notification.description === 'string'
-    ? output.notification.description
-    : typeof output?.description === 'string' ? output.description
-    : typeof output?.message === 'string' ? output.message
-    : log.description || log.message || log.reasoning || log.errorMessage || log.error_message || log.error || "AI Agent đã ghi nhận một sự kiện xử lý.";
-
-  let type: Notification["type"] = "info";
-  let title = "Thông báo AI Agent";
-  
-  const mappedTitle = typeof output?.notification === 'object' && output?.notification && 'title' in output.notification && typeof output.notification.title === 'string'
-    ? output.notification.title : undefined;
-
-  if (mappedTitle) {
-    title = mappedTitle;
-  } else if (action === "SCAN_INVENTORY_EXPIRED") {
-    title = `Lô hàng đã hết hạn`;
-    type = "error";
-  } else if (action === "SCAN_INVENTORY_CRITICAL_EXPIRY" || action === "SCAN_INVENTORY_NEAR_EXPIRY") {
-    title = `Lô hàng sắp hết hạn`;
-    type = "warning";
-  } else if (status === "RUNNING") {
-    title = "AI Agent đang quét tồn kho...";
-    type = "info";
-  } else if (status === "SUCCESS" && action === "SCAN_INVENTORY") {
-    title = "AI Agent đã quét xong tồn kho.";
-    type = "agent_success";
-  } else if (status === "FAILED" || result === "FAILED" || result === "ERROR" || result === "AGENT_SCAN_FAILED") {
-    title = "AI Agent service không khả dụng";
-    type = "agent_error";
-  } else if (reason === "LOW_STOCK" || reason === "OUT_OF_STOCK" || result === "LOW_STOCK" || result === "OUT_OF_STOCK") {
-    title = `Sản phẩm "${pName}" cần nhập hàng.`;
-    type = "warning";
-  } else if (action === "SCAN_INGREDIENT_RECONCILE_PURCHASE_REQUEST" || (reason === "ACTIVE_PR_EXISTS" && (result === "ADMIN_REVIEW" || result === "RECONCILED"))) {
-    title = "Đối chiếu yêu cầu nhập nguyên liệu";
-    type = result === "ADMIN_REVIEW" ? "warning" : "info";
-  } else if (reason === "ACTIVE_PR_EXISTS" || result === "SKIPPED_DUPLICATE") {
-    title = `Đã có yêu cầu nhập hàng chờ bạn xác nhận`;
-    type = "info";
-  } else if (reason === "NO_SUPPLIER" || reason === "NO_SUPPLIERS_MAPPED" || result === "NO_SUPPLIER" || reason === "SUPPLIERS_INACTIVE" || reason === "SUPPLIER_INACTIVE" || result === "SUPPLIERS_INACTIVE") {
-    title = "Thiếu nhà cung cấp";
-    type = "warning";
-  } else if (result === "CREATED_PURCHASE_REQUEST" || reason === "PURCHASE_REQUEST_CREATED") {
-    const pCode = log.purchaseRequestCode || "";
-    title = `AI Agent đã tạo yêu cầu nhập hàng ${pCode}`.trim() + ".";
-    type = "agent_success";
-  } else if (status === "SUCCESS") {
-    title = "AI Agent đã xử lý thành công";
-    type = "agent_success";
-  }
-
-  let actionUrl: string | undefined;
-  let actionLabel: string | undefined;
-  if (log.purchaseRequestId) {
-    actionUrl = `/admin/purchase-requests/${log.purchaseRequestId}`;
-    actionLabel = "Xem yêu cầu";
-  } else if (log.productId) {
-    actionUrl = `/admin/inventory?productId=${log.productId}`;
-    actionLabel = "Xem sản phẩm";
-  }
-
-  let finalDescription = descFallback;
-  if (!finalDescription || finalDescription === "AI Agent đã ghi nhận một sự kiện xử lý." || finalDescription.includes("SKIPPED_DUPLICATE") || finalDescription.includes("NO_SUPPLIER")) {
-    if (reason === "ACTIVE_PR_EXISTS" || result === "SKIPPED_DUPLICATE") {
-      finalDescription = `Sản phẩm "${pName}" đã có yêu cầu nhập hàng đang chờ xử lý, AI Agent không tạo trùng.`;
-    } else if (reason === "NO_SUPPLIER" || reason === "NO_SUPPLIERS_MAPPED" || result === "NO_SUPPLIER" || reason === "SUPPLIERS_INACTIVE" || reason === "SUPPLIER_INACTIVE" || result === "SUPPLIERS_INACTIVE") {
-      finalDescription = `Sản phẩm "${pName}" chưa có nhà cung cấp hoạt động, vui lòng gán nhà cung cấp trước khi tạo yêu cầu nhập hàng.`;
-    } else if (status === "FAILED" || result === "FAILED" || result === "ERROR") {
-      finalDescription = `Không kết nối được AI Agent service. Vui lòng kiểm tra tiến trình apps/agent.`;
-    } else if (result === "CREATED_PURCHASE_REQUEST") {
-      finalDescription = `Sản phẩm "${pName}" dưới ngưỡng tồn kho, AI Agent đã tự động tạo yêu cầu nhập hàng.`;
-    }
-  }
-
-  return {
-    id: `agent-notification-${log.id}`,
-    type,
-    title,
-    description: finalDescription,
-    actionUrl,
-    actionLabel,
-    time,
-  };
-}
 
 function buildNotifications(
   lowStock: Inventory[],
@@ -193,16 +36,16 @@ function buildNotifications(
   const seenAgentLogs = new Set<string>();
   const filteredAgentLogs = [];
   for (const log of agentLogs) {
-    const key = `${log.productId || 'none'}:${log.action || 'none'}:${log.reason || 'none'}:${log.purchaseRequestId || ''}`;
+    const key = log.action === 'BACKEND_LOW_STOCK_ALERT' || log.action === 'AGENT_INVENTORY_EVENT_ACCEPTED' || (log.action === 'AGENT_PENDING_PR_HELD' && asRecord(log.output)?.state === 'EXISTS') ? log.id : `${log.productId || log.ingredientId || 'none'}:${log.action || 'none'}:${log.reason || 'none'}:${log.purchaseRequestId || ''}`;
     if (!seenAgentLogs.has(key)) {
       seenAgentLogs.add(key);
       filteredAgentLogs.push(log);
     }
   }
 
-  filteredAgentLogs.slice(0, 10).forEach((log) => {
+  filteredAgentLogs.forEach((log) => {
     const notification = buildAgentNotification(log);
-    if (notification) items.push(notification);
+    if (notification && items.length < 10) items.push(notification);
   });
 
   if (items.length < 15) {
@@ -321,6 +164,8 @@ export const NotificationPanel: React.FC = () => {
   const globalToast = useToast();
   const isInitialMount = useRef(true);
   const lastLogId = useRef<string | null>(null);
+  const lastAgentLogs = useRef<AgentLog[]>([]);
+  const lastConnectionToastAt = useRef(0);
   const [readIds, setReadIds] = useState<Set<string>>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -341,7 +186,10 @@ export const NotificationPanel: React.FC = () => {
   }, [open]);
 
   useEffect(() => {
-    const fetchNotifications = async (isPolling = false, skipToast = false) => {
+    let fetching = false;
+    const fetchNotifications = async (isPolling = false) => {
+      if (fetching) return;
+      fetching = true;
       if (!isPolling) setLoading(true);
       try {
         const [inventoryResult, purchaseResult, logResult, orderResult] = await Promise.allSettled([
@@ -351,9 +199,10 @@ export const NotificationPanel: React.FC = () => {
           ordersApi.getOrders(),
         ]);
 
-        const agentLogs = logResult.status === "fulfilled" ? logResult.value : [];
+        if (logResult.status === "fulfilled") lastAgentLogs.current = logResult.value;
+        const agentLogs = lastAgentLogs.current;
         
-        if (!isInitialMount.current && !skipToast) {
+        if (!isInitialMount.current && logResult.status === "fulfilled") {
             const newLogs = [];
             for (const log of agentLogs) {
                 if (log.id === lastLogId.current) break;
@@ -366,12 +215,35 @@ export const NotificationPanel: React.FC = () => {
                 const output = (log.output as { notification?: { title?: string; description?: string; productName?: string; batchCode?: string; daysLeft?: number } } | undefined) || {};
                 const notification = output.notification || {};
                 const pName = notification.productName || log.productName || "sản phẩm";
+                if (action === 'AGENT_INVENTORY_EVENT_ACCEPTED' || (action === 'AGENT_PENDING_PR_HELD' && asRecord(log.output)?.state === 'EXISTS')) {
+                    const notice = buildAgentNotification(log);
+                    if (notice) {
+                        if (action === 'AGENT_INVENTORY_EVENT_ACCEPTED') globalToast.info(notice.title, notice.description, notice.actionUrl);
+                        else {
+                            const review = asRecord(asRecord(log.output)?.review);
+                            const reconciliation = asRecord(review?.reconciliation);
+                            const adjustment = asRecord(reconciliation?.suggestedAdjustment);
+                            const unit = typeof review?.baseUnit === 'string' ? review.baseUnit : '';
+                            const planned = reconciliation?.plannedBase;
+                            const target = reconciliation?.suggestedTotalBase;
+                            const delta = adjustment?.deltaBase;
+                            const name = log.productName || log.ingredientName || asRecord(log.output)?.itemName;
+                            const summary = typeof planned === 'string' && typeof target === 'string' && typeof delta === 'string' && Number.isFinite(Number(delta))
+                                ? `${typeof name === 'string' ? name + ': ' : ''}Đang yêu cầu ${planned} ${unit}; đề xuất ${target} ${unit} (${Number(delta) > 0 ? '+' : ''}${delta} ${unit}). Chờ ADMIN xem xét.`
+                                : notice.description.split('. ').slice(0, 3).join('. ');
+                            globalToast.warning(notice.title, summary, notice.actionUrl);
+                        }
+                    }
+                    return;
+                }
                 
                 if (reason === "STOCK_OK" || result === "STOCK_OK" || result === "SKIPPED_DUPLICATE" || reason === "ACTIVE_PR_EXISTS") {
                     return;
                 }
 
-                if (action === "SCAN_INVENTORY_EXPIRED") {
+                if (action === "BACKEND_LOW_STOCK_ALERT") {
+                    globalToast.warning(notification.title || (result === "EXPIRY_RISK" ? "Cảnh báo hạn sử dụng" : result === "NEAR_LOW_STOCK" ? "Cảnh báo tồn kho sắp hết" : "Cảnh báo tồn kho thấp"), notification.description || "Tồn khả dụng cần được kiểm tra.");
+                } else if (action === "SCAN_INVENTORY_EXPIRED") {
                     globalToast.error(`Lô hàng ${notification.batchCode || ''} của "${pName}" đã HẾT HẠN.`);
                 } else if (action === "SCAN_INVENTORY_CRITICAL_EXPIRY") {
                     globalToast.warning(`Lô hàng ${notification.batchCode || ''} của "${pName}" sắp hết hạn nghiêm trọng (${notification.daysLeft} ngày).`);
@@ -379,8 +251,14 @@ export const NotificationPanel: React.FC = () => {
                     globalToast.warning(`Lô hàng ${notification.batchCode || ''} của "${pName}" sắp đến hạn (${notification.daysLeft} ngày).`);
                 } else if (result === "CREATED_PURCHASE_REQUEST" || reason === "PURCHASE_REQUEST_CREATED") {
                     globalToast.success("AI Agent", `Vừa tạo yêu cầu nhập hàng cho ${pName}`, log.purchaseRequestId ? `/admin/purchase-requests/${log.purchaseRequestId}` : undefined);
-                } else if (log.status === "FAILED" || result === "FAILED" || result === "ERROR" || result === "AGENT_SCAN_FAILED") {
-                    globalToast.error("Lỗi AI Agent", "Không kết nối được AI Agent service.");
+                } else if (log.status === "FAILED" || result === "FAILED" || result === "ERROR" || result === "AGENT_SCAN_FAILED" || action === 'AGENT_SERVICE_UNAVAILABLE') {
+                    const notice = buildAgentNotification(log);
+                    if (!notice) return;
+                    if (action === 'AGENT_SERVICE_UNAVAILABLE') {
+                        if (Date.now() - lastConnectionToastAt.current < 60000) return;
+                        lastConnectionToastAt.current = Date.now();
+                    }
+                    globalToast.error(notice.title, notice.description, notice.actionUrl);
                 } else if (reason === "NO_SUPPLIER" || reason === "NO_SUPPLIERS_MAPPED" || result === "NO_SUPPLIER" || reason === "SUPPLIERS_INACTIVE") {
                     globalToast.warning("AI Agent Cảnh báo", `Thiếu nhà cung cấp cho sản phẩm ${pName}`);
                 }
@@ -390,7 +268,7 @@ export const NotificationPanel: React.FC = () => {
         if (agentLogs.length > 0) {
             lastLogId.current = agentLogs[0].id;
         }
-        isInitialMount.current = false;
+        if (logResult.status === "fulfilled") isInitialMount.current = false;
 
         setApiNotifications(
           buildNotifications(
@@ -407,6 +285,7 @@ export const NotificationPanel: React.FC = () => {
           console.error(error);
         }
       } finally {
+        fetching = false;
         if (!isPolling) setLoading(false);
       }
     };
@@ -414,11 +293,11 @@ export const NotificationPanel: React.FC = () => {
     fetchNotifications();
     
     const interval = setInterval(() => {
-      fetchNotifications(true, false);
-    }, 45000);
+      fetchNotifications(true);
+    }, 5000);
 
     const handleRefresh = () => {
-      fetchNotifications(false, true);
+      fetchNotifications(false);
     };
     window.addEventListener("refresh-notifications", handleRefresh);
     window.addEventListener("agent-logs-updated", handleRefresh);
@@ -468,7 +347,7 @@ export const NotificationPanel: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--admin-line)] bg-[var(--admin-soft)] px-4 py-3">
               <div className="flex items-center gap-2">
                 <Bell size={15} className="text-[var(--admin-muted)]" />
-                <span className="text-sm font-bold text-[var(--admin-ink)]">Thông báo AI Agent</span>
+                <span className="text-sm font-bold text-[var(--admin-ink)]">Thông báo hệ thống</span>
                 {unreadCount > 0 && (
                   <span className="rounded-full border border-[var(--admin-line)] bg-[var(--admin-panel)] px-2 py-0.5 text-xs font-bold text-[var(--admin-ink)]">
                     {unreadCount} mới
@@ -531,7 +410,7 @@ export const NotificationPanel: React.FC = () => {
                           </p>
                           {!isRead && <span className={`flex-shrink-0 w-2 h-2 mt-1 rounded-full ${style.dot}`} />}
                         </div>
-                        <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[var(--admin-muted)]">
+                        <p className="mt-1 text-xs leading-relaxed text-[var(--admin-muted)]">
                           {notification.description}
                         </p>
                         {notification.actionUrl && notification.actionLabel && (

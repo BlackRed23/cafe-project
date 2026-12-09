@@ -9,8 +9,8 @@ mkdir -p "$root/bin"
 cat > "$root/bin/git" <<'MOCK'
 #!/usr/bin/env bash
 case "$1 $2" in
-  'rev-parse HEAD'|'rev-parse origin/main') printf '%s\n' "$DEPLOY_SHA" ;;
-  'fetch origin') exit 0 ;;
+  'rev-parse HEAD'|'rev-parse origin/production') printf '%s\n' "$DEPLOY_SHA" ;;
+  'fetch origin') [[ "$3" == production ]] ;;
   *) exit 2 ;;
 esac
 MOCK

@@ -1,14 +1,17 @@
-import type { Category, Inventory, Prisma, Product } from '@cafe-project/database';
+import type { Category, Inventory, InventoryBatch, Prisma, Product } from '@cafe-project/database';
 import { prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
 import { productImageId, queueProductImageCleanup } from './product-image.service';
 
 export type ProductRecord = Product & {
     category: Category;
-    inventory: Inventory | null;
+    inventory: (Inventory & { batches: InventoryBatch[] }) | null;
     recipes?: Array<{
         id: string;
         isActive: boolean;
+        effectiveFrom: Date;
+        effectiveTo: Date | null;
+        yieldQuantity: Prisma.Decimal;
         ingredients: Array<{
             id: string;
             quantity: Prisma.Decimal;
@@ -22,6 +25,9 @@ export type ProductRecord = Product & {
                 quantity: Prisma.Decimal;
                 reserved: Prisma.Decimal;
                 baseUnit: string;
+                isActive: boolean;
+                deletedAt: Date | null;
+                batches: Array<{ quantityRemaining: Prisma.Decimal; qualityStatus: string; expirationDate: Date | null }>;
             };
         }>;
     }>;
@@ -79,7 +85,7 @@ export const assertProductCanSell = async (
         throw new HttpError(409, 'Sản phẩm pha chế cần có một công thức đang hoạt động trước khi bật bán.', 'PRODUCT_RECIPE_REQUIRED');
     }
     if (recipes.length > 1 || recipes.some(recipe =>
-        !recipe.ingredients.length || !recipe.yieldQuantity.gt(0) || recipe.effectiveFrom > now ||
+        !recipe.ingredients.length || (requiresRecipe && !recipe.ingredients.some(item => !item.isOptional)) || !recipe.yieldQuantity.gt(0) || recipe.effectiveFrom > now ||
         (recipe.effectiveTo !== null && recipe.effectiveTo <= now) ||
         recipe.ingredients.some(item => !item.quantityBase.gt(0) ||
             !item.ingredient.isActive || item.ingredient.deletedAt !== null))) {
@@ -89,13 +95,13 @@ export const assertProductCanSell = async (
 
 const productInclude = {
     category: true,
-    inventory: true,
+    inventory: { include: { batches: true } },
     recipes: {
         where: { isActive: true },
         include: {
             ingredients: {
                 include: {
-                    ingredient: true
+                    ingredient: { include: { batches: { select: { quantityRemaining: true, qualityStatus: true, expirationDate: true } } } }
                 }
             }
         }

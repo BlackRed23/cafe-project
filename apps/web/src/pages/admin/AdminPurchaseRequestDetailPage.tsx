@@ -128,15 +128,13 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
   const [poUnknown, setPoUnknown] = useState(false);
   const [poError, setPoError] = useState("");
   const [createdPo, setCreatedPo] = useState<Pick<PurchasingOrderSummary, "id" | "code" | "status" | "items"> | null>(null);
-  const [poEmailAccepted, setPoEmailAccepted] = useState(false);
   const [latestOrder, setLatestOrder] = useState<PurchasingOrderSummary | null>(null);
   const [ordersChecked, setOrdersChecked] = useState(false);
   const poIntent = useRef<Parameters<typeof purchasingApi.createOrder>[0] | null>(null);
   const poWriteLock = useRef(false);
+
   const updatePoEmailStatus = useCallback((preview: PurchasingOrderEmailPreview) => {
-    setCreatedPo(current => current?.id === preview.orderId && current.status !== preview.status
-      ? { ...current, status: preview.status } : current);
-    setPoEmailAccepted(preview.emailState === "SMTP_ACCEPTED");
+    setCreatedPo(current => current?.id === preview.orderId && current.status !== preview.status ? { ...current, status: preview.status } : current);
   }, []);
 
   const fetchPR = useCallback(async () => {
@@ -154,7 +152,6 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
           setLatestOrder(related[0] ?? null);
           const activeOrder = related.find(order => !['CANCELLED','REJECTED'].includes(order.status));
           setCreatedPo(activeOrder ?? null);
-          setPoEmailAccepted(false);
           setOrdersChecked(true);
         } catch {
           setLatestOrder(null);
@@ -275,7 +272,6 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
       }
       const response = await purchasingApi.createOrder(body);
       setCreatedPo(response.order);
-      setPoEmailAccepted(false);
       setPoUnknown(false);
       poIntent.current = null;
       setPoConfirmOpen(false);
@@ -455,8 +451,6 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
   const canMarkPaid = !isStaff && isReceivedForPayment && paymentStatus === "UNPAID";
 
   const isPendingDelete = pr.items?.some(item => !!item.productPendingDelete);
-  const poDeliveryConfirmed = !!createdPo && ["CONFIRMED", "PARTIALLY_RECEIVED", "RECEIVED", "COMPLETED"].includes(createdPo.status);
-  const poFullyReceived = !!createdPo && ["RECEIVED", "COMPLETED"].includes(createdPo.status);
 
   const isReceiveFormValid = pr?.items?.every(item => {
     const remaining = (item.quantity || 0) - (item.quantityReceived || 0);
@@ -494,6 +488,12 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
             <span className="mt-1 block text-xs text-slate-400">
               Ngày đề xuất: {createdDate ? formatDate(createdDate) : ""}
             </span>
+            {isAdmin && <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+              <dt className="text-slate-500">Người lập phiếu</dt>
+              <dd>{pr.aiGenerated ? "AI Agent" : pr.requester?.name || "—"}</dd>
+              <dt className="text-slate-500">Người duyệt</dt>
+              <dd>{pr.approver?.name || "—"}</dd>
+            </dl>}
           </div>
           <div className="flex items-center gap-3">
             {isPendingDelete && (
@@ -547,30 +547,10 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
       {isAdmin && (isPending || isApproved || createdPo) && (
         <section aria-label="Quy trình duyệt và đặt mua" className="space-y-4 border-y border-[var(--admin-line)] py-5">
           <div>
-            <h3 className="text-lg font-semibold text-[var(--admin-ink)]">Tiến độ đặt hàng và nhập kho</h3>
+            <h3 className="text-lg font-semibold text-[var(--admin-ink)]">Duyệt yêu cầu và lập đơn mua</h3>
             <p className="mt-1 text-sm text-[var(--admin-muted)]">
               Duyệt và lập đơn mua chưa phải đặt hàng. Phải xem và gửi email, sau đó xác nhận nhà cung cấp phản hồi trước khi nhập kho.
             </p>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-3">
-            {([
-              { step: "01", title: "ADMIN duyệt yêu cầu", done: !isPending, active: isPending },
-              { step: "02", title: "Xác nhận nhà cung cấp", done: !!createdPo || supplierCheck === "valid" && supplierConfirm, active: isApproved && !createdPo },
-              { step: "03", title: "Tạo đơn mua", done: !!createdPo, active: isApproved && !createdPo && supplierCheck === "valid" && supplierConfirm },
-              { step: "04", title: "Gửi email đặt hàng", done: poEmailAccepted, active: !!createdPo && createdPo.status === "CREATED" },
-              { step: "05", title: "Xác nhận giao hàng", done: poDeliveryConfirmed, active: !!createdPo && createdPo.status === "SMTP_SUBMITTED" },
-              { step: "06", title: "Nhận hàng và nhập kho", done: poFullyReceived, active: poDeliveryConfirmed && !poFullyReceived },
-            ] as const).map(step => (
-              <div key={step.step} className="flex items-start gap-3 border-t border-[var(--admin-line)] pt-3">
-                <span className="text-sm font-semibold text-[var(--admin-accent)]">{step.step}</span>
-                <div className="space-y-1">
-                  <div className="text-sm font-semibold text-[var(--admin-ink)]">{step.title}</div>
-                  <div className="text-xs text-[var(--admin-muted)]">
-                    {step.done ? "Đã hoàn thành" : step.step === "06" && createdPo?.status === "PARTIALLY_RECEIVED" ? "Đã nhận một phần" : step.step === "02" && supplierCheck === "invalid" ? "Chưa đủ điều kiện" : step.active ? "Đang thực hiện" : "Chưa đến bước"}
-                  </div>
-                </div>
-              </div>
-            ))}
           </div>
           {isPending && (
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -651,8 +631,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                 Xem đơn mua
               </Link>
               </div>
-              <PurchaseOrderFulfillmentPanel key={createdPo.id} order={createdPo} requestId={pr.id}
-                disabled={!!isPendingDelete} onSaved={fetchPR} />
+              <PurchaseOrderFulfillmentPanel key={createdPo.id} order={createdPo} requestId={pr.id} disabled={!!isPendingDelete} onSaved={fetchPR} />
             </div>
           )}
         </section>
@@ -775,13 +754,13 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
 
         <div className="space-y-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)] p-5 transition-colors duration-200 hover:border-[var(--admin-accent)] hover:bg-[var(--admin-panel)] motion-reduce:transition-none">
           <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--admin-accent)]">
-            <Sparkles size={14} className="text-[var(--admin-accent)]" /> Giải thích lý do từ AI Agent
+            Căn cứ đề xuất nhập hàng
           </h4>
           <p className="whitespace-pre-line break-words [overflow-wrap:anywhere] text-sm leading-relaxed text-[var(--admin-ink)]">{aiReasonText}</p>
-          {isAdmin && pr.items?.some(item => !!item.ingredientId) && <div className="space-y-2">
+          {isAdmin && pr.aiGenerated && <div className="space-y-2">
             <p className="text-xs">Nội dung trên là giải thích tại thời điểm lập yêu cầu. Kiểm tra phân tích mới nhất có liên kết với yêu cầu này trước khi điều chỉnh.</p>
             <Button variant="outline" onClick={() => { setAiEvidence(null); setShowAiEvidence(true); }}>
-              <Sparkles size={14} className="mr-1.5" /> Xem đề xuất AI Agent
+              Xem dữ liệu và quá trình phân tích
             </Button>
           </div>}
           <Modal isOpen={showAiEvidence && isAdmin} onClose={() => setShowAiEvidence(false)} title="Đề xuất và bằng chứng đối chiếu của AI Agent" size="lg">

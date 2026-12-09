@@ -5,7 +5,19 @@ type NotificationItem = {
   description: string;
   link?: string;
   time?: string;
+  category?: NotificationCategory;
 };
+
+type NotificationCategory = 'inventory' | 'purchase' | 'sales' | 'agent' | 'system';
+const categories: { id: 'all' | NotificationCategory; label: string }[] = [
+  { id: 'all', label: 'Tất cả' },
+  { id: 'inventory', label: 'Cảnh báo kho' },
+  { id: 'purchase', label: 'Mua hàng' },
+  { id: 'sales', label: 'Bán hàng' },
+  { id: 'agent', label: 'Phân tích AI' },
+  { id: 'system', label: 'Hệ thống' },
+];
+const categoryOf = (item: NotificationItem): NotificationCategory => item.category || (item.type === 'low_stock' ? 'inventory' : item.type === 'purchase_request' ? 'purchase' : item.type === 'new_order' ? 'sales' : item.type.startsWith('agent_') ? 'agent' : 'system');
 
 import React, { useEffect, useState } from "react";
 import {
@@ -24,11 +36,11 @@ import { inventoryApi } from "../../api/inventory.api";
 import { purchaseRequestsApi } from "../../api/purchaseRequests.api";
 import { agentLogsApi } from "../../api/agentLogs.api";
 import { ordersApi } from "../../api/orders.api";
-import { useToastState } from "../../contexts/ToastContext";
 import { Loading } from "../../components/common/Loading";
+import { buildAgentNotification } from '../../components/admin/agentNotification';
 
 export const AdminNotificationsPage: React.FC = () => {
-  const { toasts } = useToastState();
+  const [category, setCategory] = useState<'all' | NotificationCategory>('all');
   const [apiNotifications, setApiNotifications] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -38,7 +50,7 @@ export const AdminNotificationsPage: React.FC = () => {
       try {
         const [inv, prs, logs, ords] = await Promise.allSettled([
           inventoryApi.getLowStock(),
-          purchaseRequestsApi.getPurchaseRequests(),
+          purchaseRequestsApi.getPurchaseRequests({ status: 'PENDING' }),
           agentLogsApi.getAgentLogs(),
           ordersApi.getOrders(),
         ]);
@@ -56,7 +68,6 @@ export const AdminNotificationsPage: React.FC = () => {
               title: "Tồn kho sắp hết",
               description: `"${name}" chỉ còn ${i.quantity} (ngưỡng: ${min})`,
               link: "/admin/inventory",
-              time: new Date().toISOString(),
             });
           });
         }
@@ -79,15 +90,8 @@ export const AdminNotificationsPage: React.FC = () => {
         // Logs
         if (logs.status === "fulfilled") {
           logs.value.forEach((log) => {
-            const isError = (log.status || "").toUpperCase() === "ERROR" || (log.status || "").toUpperCase() === "FAILED" || !!log.error || !!log.error_message;
-            items.push({
-              id: `log-${log.id}`,
-              type: isError ? "agent_error" : "agent_success",
-              title: isError ? "Lỗi AI Agent" : "AI Agent",
-              description: log.errorMessage || log.error || log.error_message || `Xử lý thành công "${log.product?.name || "không rõ"}"`,
-              link: "/admin/agent-logs",
-              time: log.createdAt || log.created_at,
-            });
+            const notification = buildAgentNotification(log);
+            if (notification) items.push({ ...notification, category: notification.type === 'low_stock' || /EXPIRY|EXPIRED/.test(log.action) ? 'inventory' : log.purchaseRequestId || /PURCHASE_REQUEST_CREATED|CREATED_PURCHASE_REQUEST|ACTIVE_PR_EXISTS|SKIPPED_DUPLICATE/.test(`${log.reason} ${log.result}`) ? 'purchase' : 'agent', link: notification.actionUrl || notification.link, time: log.createdAt || log.created_at });
           });
         }
 
@@ -113,17 +117,8 @@ export const AdminNotificationsPage: React.FC = () => {
     fetchAll();
   }, []);
 
-  const localNotifications: NotificationItem[] = toasts.map((t) => ({
-    id: t.id,
-    type: t.type,
-    title: t.title,
-    description: t.message || "",
-    time: new Date().toISOString(),
-  }));
-
-  const all = [...localNotifications.reverse(), ...apiNotifications].sort((a, b) => {
-    return Date.parse(b.time ?? "") - Date.parse(a.time ?? "");
-  });
+  const all = [...apiNotifications].sort((a, b) => (Date.parse(b.time || '') || 0) - (Date.parse(a.time || '') || 0));
+  const visible = all.filter(item => category === 'all' || categoryOf(item) === category);
 
   const ICON_MAP: Record<string, { icon: React.ReactNode; bg: string }> = {
     low_stock: { icon: <AlertTriangle size={20} />, bg: "bg-amber-50 text-amber-700" },
@@ -138,42 +133,45 @@ export const AdminNotificationsPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-6xl mx-auto space-y-5">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-black text-slate-800">Tất cả thông báo</h1>
+        <div><h1 className="text-2xl font-bold text-[var(--admin-ink)]">Tất cả thông báo</h1><p className="mt-1 text-sm text-[var(--admin-muted)]">Theo dõi cảnh báo và kết quả xử lý theo từng nghiệp vụ.</p></div>
       </div>
-
-      <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Loại thông báo">
+        {categories.map(tab => <button key={tab.id} type="button" aria-pressed={category === tab.id} onClick={() => setCategory(tab.id)} className={`rounded-lg border border-[var(--admin-line)] px-4 py-2 text-sm font-semibold ${category === tab.id ? 'bg-[var(--admin-primary)] text-[var(--admin-panel)]' : 'bg-[var(--admin-panel)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]'}`}>{tab.label} <span className="ml-1 opacity-75">({tab.id === 'all' ? all.length : all.filter(item => categoryOf(item) === tab.id).length})</span></button>)}
+      </div>
+      <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] overflow-hidden">
         {loading ? (
           <div className="py-24">
             <Loading message="Đang tải thông báo..." />
           </div>
-        ) : all.length === 0 ? (
+        ) : visible.length === 0 ? (
           <div className="py-24 flex flex-col items-center gap-4 text-slate-400">
             <div className="w-16 h-16 bg-slate-50 rounded-2xl flex items-center justify-center">
               <Inbox size={32} className="text-slate-300" />
             </div>
-            <p className="font-semibold text-slate-500">Không có thông báo nào</p>
+            <p className="font-semibold text-[var(--admin-muted)]">Không có thông báo thuộc loại này</p>
           </div>
         ) : (
-          <div className="divide-y divide-slate-50">
-            {all.map((notif) => {
+          <div className="divide-y divide-[var(--admin-line)]">
+            {visible.map((notif) => {
               const style = ICON_MAP[notif.type] || ICON_MAP.info;
               const inner = (
-                <div key={notif.id} className="flex items-start gap-4 p-5 hover:bg-slate-50 transition-colors cursor-pointer group">
+                <div key={notif.id} className="flex items-start gap-4 p-5 hover:bg-[var(--admin-soft)] transition-colors group">
                   <div className={`w-12 h-12 rounded-2xl flex items-center justify-center flex-shrink-0 ${style.bg}`}>
                     {style.icon}
                   </div>
                   <div className="flex-1 min-w-0 pt-1">
                     <div className="flex justify-between items-start">
-                      <p className="font-bold text-slate-800">{notif.title}</p>
+                      <p className="font-bold text-[var(--admin-ink)]">{notif.title}</p>
                       {notif.time && (
                         <span className="text-xs font-medium text-slate-400">
                           {new Date(notif.time).toLocaleString("vi-VN")}
                         </span>
                       )}
                     </div>
-                    <p className="text-sm text-slate-500 mt-1">{notif.description}</p>
+                    <p className="text-sm text-[var(--admin-muted)] mt-1">{notif.description}</p>
+                    <p className="mt-2 text-xs text-[var(--admin-muted)]">{categories.find(tab => tab.id === categoryOf(notif))?.label}{notif.link ? ' · Xem chi tiết' : ''}</p>
                   </div>
                   {notif.link && (
                     <div className="pt-2">

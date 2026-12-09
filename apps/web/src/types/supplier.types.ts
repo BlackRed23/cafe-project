@@ -5,6 +5,11 @@ export interface Supplier {
   phone?: string;
   address?: string;
   status?: string;
+  shippingFee?: number | null;
+  minimumOrderValue?: number | null;
+  freeShippingThreshold?: number | null;
+  neverFreeShipping?: boolean;
+  paymentTerms?: string | null;
 }
 
 export interface SupplierProduct {

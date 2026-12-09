@@ -106,13 +106,12 @@ const LegacyAdminInventoryPage: React.FC = () => {
     return () => { cancelled = true; };
   }, [inventoryGroup, preparedRefreshKey]);
 
-  const getInventoryStatus = (availableStock: number, threshold?: number | null, recommendedThreshold?: number): "OUT_OF_STOCK" | "LOW_STOCK" | "AT_THRESHOLD" | "WARNING" | "IN_STOCK" | "MISSING_THRESHOLD" => {
+  const getInventoryStatus = (availableStock: number, threshold?: number | null): "OUT_OF_STOCK" | "LOW_STOCK" | "WARNING" | "IN_STOCK" | "MISSING_THRESHOLD" => {
     if (threshold === undefined || threshold === null || !Number.isFinite(threshold)) return "MISSING_THRESHOLD";
 
     if (availableStock <= 0) return "OUT_OF_STOCK";
-    if (availableStock < threshold) return "LOW_STOCK";
-    if (availableStock === threshold) return "AT_THRESHOLD";
-    if (recommendedThreshold && availableStock <= recommendedThreshold) return "WARNING";
+    if (availableStock <= threshold) return "LOW_STOCK";
+    if (availableStock <= threshold * 1.5) return "WARNING";
     return "IN_STOCK";
   };
 
@@ -134,16 +133,16 @@ const LegacyAdminInventoryPage: React.FC = () => {
       };
     }
 
-    if (availableStock < minThreshold) {
+    if (availableStock <= minThreshold) {
       return {
         label: "Cần nhập hàng",
         className: "border-rose-200 bg-rose-50 text-rose-700",
       };
     }
 
-    if (availableStock === minThreshold) {
+    if (availableStock <= minThreshold * 1.5) {
       return {
-        label: "Chạm ngưỡng",
+        label: "Sắp hết",
         className: "border-amber-200 bg-amber-50 text-amber-700",
       };
     }
@@ -417,7 +416,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
       return matchesSearch && (status === "OUT_OF_STOCK" || status === "LOW_STOCK");
     }
     if (activeInventoryTab === "WARNING") {
-      return matchesSearch && (status === "AT_THRESHOLD" || status === "WARNING");
+      return matchesSearch && status === "WARNING";
     }
     if (activeInventoryTab === "EXPIRING_SOON") {
       const hasExpiringBatch = inv.batches?.some((b) => {
@@ -444,7 +443,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
     const threshold = inv.minThreshold ?? inv.min_threshold;
     const available = inv.availableStock ?? inv.quantity;
     const status = getInventoryStatus(available, threshold);
-    return status === "AT_THRESHOLD" || status === "WARNING";
+    return status === "WARNING";
   }).length;
 
   const missingThresholdCount = inventories.filter(inv => inv.minThreshold == null && inv.min_threshold == null).length;
@@ -629,12 +628,12 @@ const LegacyAdminInventoryPage: React.FC = () => {
     if (typeof row.availableQuantity !== "number" || !Number.isFinite(row.availableQuantity)) return "UNKNOWN";
     if (row.availableQuantity <= 0) return "OUT_OF_STOCK";
     if (typeof row.minThreshold !== "number" || !Number.isFinite(row.minThreshold)) return "MISSING_THRESHOLD";
-    if (row.availableQuantity < row.minThreshold) return "LOW_STOCK";
-    if (row.availableQuantity === row.minThreshold) return "AT_THRESHOLD";
+    if (row.availableQuantity <= row.minThreshold) return "LOW_STOCK";
+    if (row.availableQuantity <= row.minThreshold * 1.5) return "WARNING";
     return "IN_STOCK";
   };
   const ingredientLow = (row: Ingredient) => ["OUT_OF_STOCK", "LOW_STOCK"].includes(ingredientStatus(row));
-  const ingredientWarning = (row: Ingredient) => ["AT_THRESHOLD", "MISSING_THRESHOLD", "UNKNOWN"].includes(ingredientStatus(row));
+  const ingredientWarning = (row: Ingredient) => ["WARNING", "MISSING_THRESHOLD", "UNKNOWN"].includes(ingredientStatus(row));
   const ingredientExpiring = (row: Ingredient) => row.batches?.some(batch =>
     Number(batch.quantityRemaining) > 0 && !!batch.expirationDate &&
     Date.parse(batch.expirationDate) <= Date.now() + 7 * 86400000) ?? false;
@@ -653,16 +652,33 @@ const LegacyAdminInventoryPage: React.FC = () => {
     { header: "Số lô", render: (row: Ingredient) => row.batches?.filter(batch => Number(batch.quantityRemaining) > 0).length ?? "—" },
     { header: "Trạng thái", render: (row: Ingredient) => {
       const status = ingredientStatus(row);
-      const label = { OUT_OF_STOCK: "Hết tồn khả dụng", LOW_STOCK: "Cần nhập hàng", AT_THRESHOLD: "Chạm ngưỡng", IN_STOCK: "Đủ tồn", MISSING_THRESHOLD: "Thiếu ngưỡng", UNKNOWN: "Chưa có số tồn" }[status];
+      const label = { OUT_OF_STOCK: "Hết tồn khả dụng", LOW_STOCK: "Cần nhập hàng", WARNING: "Sắp hết", IN_STOCK: "Đủ tồn", MISSING_THRESHOLD: "Thiếu ngưỡng", UNKNOWN: "Chưa có số tồn" }[status];
       return <span className={"inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold " + (ingredientLow(row) ? "border-rose-200 bg-rose-50 text-rose-700" : ingredientWarning(row) ? "border-amber-200 bg-amber-50 text-amber-800" : "border-emerald-200 bg-emerald-50 text-emerald-700")}>{label}</span>;
     } },
     { header: "Thao tác", render: (row: Ingredient) => <Link className="inline-flex min-h-9 items-center rounded-md border border-[var(--admin-line)] px-3 text-sm font-semibold" to={"/admin/ingredients/" + row.id}>Chi tiết</Link> },
   ];
 
+  const renderStockFilters = (prepared: boolean) => ([
+    { key: "ALL", label: prepared ? "Tất cả nguyên liệu" : "Tất cả sản phẩm", count: prepared ? ingredients.length : inventories.length, Icon: Package, iconColor: "text-[var(--admin-accent)]" },
+    { key: "LOW_STOCK", label: "Cần nhập hàng", count: prepared ? ingredients.filter(ingredientLow).length : lowCount, Icon: AlertCircle, iconColor: "text-rose-500" },
+    { key: "WARNING", label: "Cảnh báo ngưỡng", count: prepared ? ingredients.filter(ingredientWarning).length : warnCount, Icon: AlertCircle, iconColor: "text-amber-500" },
+    { key: "EXPIRING_SOON", label: prepared ? "Cận / hết hạn" : "Sắp hết hạn", count: prepared ? ingredients.filter(ingredientExpiring).length : expiringCount, Icon: AlertCircle, iconColor: "text-orange-500" },
+  ] as const).map(({ key, label, count, Icon, iconColor }) => (
+    <button key={key} type="button" aria-pressed={activeInventoryTab === key} onClick={() => setActiveInventoryTab(key)}
+      className={"inline-flex min-h-11 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition-colors " +
+        (activeInventoryTab === key
+          ? "border-[var(--admin-primary)] bg-[var(--admin-soft)] text-[var(--admin-primary)]"
+          : "border-transparent text-[var(--admin-muted)] hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)]")}>
+      <Icon size={15} aria-hidden="true" className={iconColor + " shrink-0"} />
+      <span>{label} ({count})</span>
+    </button>
+  ));
+
   return (
     <>
       <div className="flex flex-col gap-6">
-        <div role="tablist" aria-label="Loại kho sản phẩm" className="flex flex-wrap gap-2 border-b border-[var(--admin-line)] pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--admin-line)] pb-3">
+          <div role="tablist" aria-label="Loại kho sản phẩm" className="flex flex-wrap items-center gap-2">
           {([
             { key: "PACKAGED", label: "Kho sản phẩm đóng gói" },
             { key: "PREPARED", label: "Sản phẩm pha chế" },
@@ -683,13 +699,14 @@ const LegacyAdminInventoryPage: React.FC = () => {
                 setSearch("");
                 setActiveInventoryTab("ALL");
               }}
-              className={inventoryGroup === group.key
-                ? "rounded-md bg-[var(--admin-primary)] px-4 py-2.5 text-sm font-semibold text-[var(--admin-on-primary)]"
-                : "rounded-md px-4 py-2.5 text-sm font-semibold text-[var(--admin-muted)] transition-colors hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)]"}
+              className={"inline-flex min-h-10 items-center justify-center whitespace-nowrap rounded-md px-4 py-2.5 text-sm font-semibold transition-colors " + (inventoryGroup === group.key
+                ? "bg-[var(--admin-primary)] text-[var(--admin-on-primary)]"
+                : "text-[var(--admin-muted)] hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)]")}
             >
-              {group.label}{group.key === "PACKAGED" ? " (" + inventories.length + ")" : !preparedLoading && !preparedError ? " (" + ingredients.length + " nguyên liệu)" : ""}
+              {group.label}
             </button>
           ))}
+          </div>
           <div className="ml-auto flex items-center">
             <Link to="/admin/inventory?tab=reconcile" className="rounded-md border border-[var(--admin-line)] px-3 py-2 text-sm font-semibold">Đối chiếu tồn kho</Link>
           </div>
@@ -697,50 +714,8 @@ const LegacyAdminInventoryPage: React.FC = () => {
         {inventoryGroup === "PACKAGED" && (
           <>
         {/* Summary Filter Tabs */}
-        <div className="flex flex-wrap gap-2 border-b border-slate-200">
-          <button
-            onClick={() => setActiveInventoryTab("ALL")}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors ${activeInventoryTab === "ALL"
-              ? "border-amber-600 text-amber-700 bg-amber-50/50"
-              : "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50"
-              }`}
-          >
-            <Package size={16} />
-            <span>Tất cả sản phẩm ({inventories.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveInventoryTab("LOW_STOCK")}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors ${activeInventoryTab === "LOW_STOCK"
-              ? "border-rose-600 text-rose-700 bg-rose-50/50"
-              : "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50"
-              }`}
-          >
-            <AlertCircle size={16} className={activeInventoryTab === "LOW_STOCK" ? "text-rose-600" : "text-rose-500"} />
-            <span>Cần nhập hàng {lowCount > 0 && `(${lowCount})`}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveInventoryTab("WARNING")}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors ${activeInventoryTab === "WARNING"
-              ? "border-amber-600 text-amber-700 bg-amber-50/50"
-              : "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50"
-              }`}
-          >
-            <AlertCircle size={16} className={activeInventoryTab === "WARNING" ? "text-amber-600" : "text-amber-500"} />
-            <span>Cảnh báo ngưỡng {warnCount > 0 && `(${warnCount})`}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveInventoryTab("EXPIRING_SOON")}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors ${activeInventoryTab === "EXPIRING_SOON"
-              ? "border-orange-600 text-orange-700 bg-orange-50/50"
-              : "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50"
-              }`}
-          >
-            <AlertCircle size={16} className={activeInventoryTab === "EXPIRING_SOON" ? "text-orange-600" : "text-orange-500"} />
-            <span>Sắp hết hạn {expiringCount > 0 && `(${expiringCount})`}</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--admin-line)]">
+          {renderStockFilters(false)}
 
           <div className="flex flex-wrap items-center gap-3 ml-auto py-2 sm:py-0 pr-2">
             {isAdmin && <AgentPurchaseScanPanel compact fixedScope="PRODUCT" onComplete={() => { void fetchInventories(); }} />}
@@ -788,12 +763,9 @@ const LegacyAdminInventoryPage: React.FC = () => {
 
         {inventoryGroup === "PREPARED" && (
           <section className="space-y-4" aria-label="Kho nguyên liệu pha chế">
-            <div className="flex flex-wrap gap-2 border-b border-[var(--admin-line)]">
-              {([{ key: "ALL", label: "Tất cả nguyên liệu", count: ingredients.length }, { key: "LOW_STOCK", label: "Cần nhập hàng", count: ingredients.filter(ingredientLow).length }, { key: "WARNING", label: "Cảnh báo ngưỡng", count: ingredients.filter(ingredientWarning).length }, { key: "EXPIRING_SOON", label: "Cận / hết hạn", count: ingredients.filter(ingredientExpiring).length }] as const).map(item => (
-                <button type="button" key={item.key} onClick={() => setActiveInventoryTab(item.key)}
-                  className={"px-4 py-3 text-sm font-medium border-b-2 " + (activeInventoryTab === item.key ? "border-[var(--admin-primary)] font-semibold" : "border-transparent")}>{item.label} ({item.count})</button>
-              ))}
-              <div className="ml-auto flex flex-wrap items-center gap-3 py-2 pr-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--admin-line)]">
+              {renderStockFilters(true)}
+              <div className="ml-auto flex flex-wrap items-center gap-3 py-2 sm:py-0 pr-2">
                 {isAdmin && <AgentPurchaseScanPanel compact fixedScope="INGREDIENT" onComplete={() => { setPreparedLoading(true); setPreparedError(null); setPreparedRefreshKey(value => value + 1); }} />}
                 {isAdmin && <Link to="/admin/agent-logs" className="text-sm font-semibold text-Brown-600 hover:text-Brown-800 hover:underline whitespace-nowrap">Xem Nhật ký Agent</Link>}
               </div>

@@ -37,6 +37,7 @@ export type AgentLogStatus = 'SUCCESS' | 'SKIPPED' | 'FAILED' | 'RUNNING';
 type ReorderPlanningPeriod = 'WEEKLY' | 'MONTHLY' | 'CUSTOM';
 
 export type AgentLogQuery = {
+    logId?: unknown;
     page?: unknown;
     limit?: unknown;
     status?: unknown;
@@ -187,6 +188,8 @@ const messageFromLog = (action?: string | null, result?: string | null, reason?:
     if (normalizedReason === 'AGENT_SERVICE_TIMEOUT') return 'AI Agent chưa phản hồi trong thời gian cho phép. Hãy kiểm tra nhật ký trước khi quét lại.';
     if (normalizedReason === 'AGENT_SERVICE_UNAVAILABLE') return 'Hiện chưa kết nối được với AI Agent. Chưa xác nhận được kết quả xử lý.';
     if (normalizedAction.startsWith('AGENT_LANGGRAPH_')) {
+        if (normalizedReason === 'PROVIDER_REQUEST_FAILED') return 'Yêu cầu đến dịch vụ AI thất bại. Chưa phân tích tồn kho hoặc lập yêu cầu nhập hàng.';
+        if (normalizedReason === 'PROVIDER_TIMEOUT') return 'Dịch vụ AI phản hồi quá chậm. Phân tích chưa hoàn thành.';
         if (normalizedReason === 'PROVIDER_UNAVAILABLE') return 'Dịch vụ mô hình AI tạm thời không khả dụng. Chưa thể xác nhận việc lựa chọn và sử dụng công cụ.';
         if (normalizedReason === 'D4_CONTEXT_UNVERIFIED') return 'Chưa đủ căn cứ nghiệp vụ để tiếp tục phân tích. Cần kiểm tra dữ liệu nguồn.';
         if (normalizedReason === 'INVALID_INVENTORY_SCOPE') return 'Phạm vi nguyên liệu cần phân tích chưa hợp lệ.';
@@ -349,7 +352,7 @@ const toLogDto = (log: AgentLogRecord) => {
         result,
         reason,
         message: fixVietnameseMojibakeText(observationMessage || messageFromLog(log.action, result, reason, log.error_message, output)),
-        triggerType: asString(input?.triggerType),
+        triggerType: asString(input?.triggerType) || asString(output?.triggerType),
         scanSessionId,
         itemType,
         ingredientId,
@@ -502,6 +505,20 @@ let activeScanStartedAt: number | null = null;
 
 let lastManualScanAt: number = 0;
 const MANUAL_SCAN_COOLDOWN_MS = 60 * 1000;
+const AI_PURCHASE_COOLDOWN_MS = 5 * 60 * 1000;
+const AI_PURCHASE_LOCK = 'agent:manual-ai-purchase-proposal';
+const AI_PURCHASE_COMPLETED = 'AI_PURCHASE_PROPOSAL_COMPLETED';
+
+async function aiPurchaseCooldown(tx: Prisma.TransactionClient) {
+    const last = await tx.agentLog.findFirst({ where: { action: AI_PURCHASE_COMPLETED },
+        orderBy: { triggered_at: 'desc' }, select: { triggered_at: true } });
+    return last ? Math.max(0, Math.ceil((last.triggered_at.getTime() + AI_PURCHASE_COOLDOWN_MS - Date.now()) / 1000)) : 0;
+}
+
+async function tryAiPurchaseLock(tx: Prisma.TransactionClient) {
+    const [row] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtextextended(${AI_PURCHASE_LOCK}, 0)) AS locked`;
+    return row?.locked === true;
+}
 
 const INVENTORY_PROVIDER_RETRY_CODES = new Set(['PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE']);
 const inventoryScanFailureText = (code: string): string => {
@@ -525,7 +542,37 @@ const inventoryScanFailureText = (code: string): string => {
 };
 
 export const agentService = {
-    async scanInventory(input: ScanInventoryInput = { triggerType: 'MANUAL_SCAN' }, userId?: string) {
+    async aiPurchaseProposalStatus(userId?: string) {
+        await requireAgentUser(userId, ['ADMIN']);
+        return prisma.$transaction(async tx => {
+            const locked = await tryAiPurchaseLock(tx);
+            return { running: !locked || Boolean(activeScanSessionId), cooldownRemainingSeconds: await aiPurchaseCooldown(tx) };
+        });
+    },
+    async proposePurchases(userId?: string) {
+        const actor = await requireAgentUser(userId, ['ADMIN']);
+        return prisma.$transaction(async tx => {
+            if (!await tryAiPurchaseLock(tx)) return { results: [], createdPurchaseRequests: [],
+                activeScanSessionId: 'ai-purchase-running', agentWarning: 'Đang có phiên đề xuất nhập hàng từ AI.' };
+            const remaining = await aiPurchaseCooldown(tx);
+            if (remaining > 0) return { results: [], createdPurchaseRequests: [], cooldownRemainingSeconds: remaining };
+            const result = await agentService.scanInventory({ scope: 'ALL', createPendingPurchaseRequests: true,
+                triggerType: 'MANUAL_ADMIN_SCAN', sourceType: 'AI_PURCHASE_PROPOSAL' }, actor, true).catch(async () => {
+                await tx.agentLog.create({ data: { action: AI_PURCHASE_COMPLETED, result: 'FAILED', createdBy: actor, triggered_at: new Date(),
+                    reference_type: 'AgentScan', output: JSON.stringify({ sessionStatus: 'SCAN_FAILED', cooldownSeconds: 300 }) } });
+                return { results: [], createdPurchaseRequests: [], cooldownRemainingSeconds: 300,
+                    agentWarning: 'Phiên đề xuất không hoàn tất. Kiểm tra nhật ký trước khi thử lại sau 5 phút.' };
+            });
+            // Partial scans (missing supplier, blocked purchase, etc.) still
+            // consume the manual AI proposal slot. Do not allow immediate retries.
+            if (!('scanSessionId' in result) || !result.scanSessionId) return result;
+            await tx.agentLog.create({ data: { action: AI_PURCHASE_COMPLETED, result: result.sessionStatus === 'PURCHASE_SCAN_COMPLETED' ? 'SUCCESS' : 'SKIPPED', createdBy: actor, triggered_at: new Date(),
+                reference_type: 'AgentScan', reference_id: result.scanSessionId,
+                output: JSON.stringify({ scanSessionId: result.scanSessionId, sessionStatus: result.sessionStatus, cooldownSeconds: 300 }) } });
+            return { ...result, cooldownRemainingSeconds: 300 };
+        }, { maxWait: 5000, timeout: 1800000 });
+    },
+    async scanInventory(input: ScanInventoryInput = { triggerType: 'MANUAL_SCAN' }, userId?: string, aiPurchaseProposal = false) {
         userId = await requireAgentUser(userId);
         const triggerType = input.triggerType || 'MANUAL_SCAN';
         const createPending = input.createPendingPurchaseRequests === true;
@@ -533,7 +580,7 @@ export const agentService = {
             throw new AgentHttpError(403, 'Chỉ quản lý được yêu cầu quét và lập yêu cầu nhập chờ duyệt.');
         const settings = await getAgentSettings();
 
-        if (triggerType === 'MANUAL_ADMIN_SCAN' && input.scanBatch !== true) {
+        if (!aiPurchaseProposal && triggerType === 'MANUAL_ADMIN_SCAN' && input.scanBatch !== true) {
             const now = Date.now();
             if (lastManualScanAt > 0 && now - lastManualScanAt < MANUAL_SCAN_COOLDOWN_MS) {
                 const remaining = Math.ceil((MANUAL_SCAN_COOLDOWN_MS - (now - lastManualScanAt)) / 1000);
@@ -561,7 +608,7 @@ export const agentService = {
         activeScanSessionId = scanSessionId;
         activeTriggerType = triggerType;
         activeScanStartedAt = Date.now();
-        if (triggerType === 'MANUAL_ADMIN_SCAN') {
+        if (!aiPurchaseProposal && triggerType === 'MANUAL_ADMIN_SCAN') {
             lastManualScanAt = Date.now();
         }
 
@@ -626,15 +673,20 @@ export const agentService = {
             if (input.inventoryObservationOnly === true || createPending) {
                 const { runLiveReadOnlyGraph, runLiveProductReadOnlyGraph, logLiveGraphHold } =
                     await import('../workflows/orchestration/read-only-graph');
-                const { runPendingPurchaseGraph, pendingPurchaseReason } =
+                const { pendingPurchaseReason } =
                     await import('../workflows/orchestration/pending-purchase-graph');
-                type PurchaseScanOutcome = import('../workflows/orchestration/pending-purchase-graph').PurchaseScanOutcome;
+                const { runOptimizedPendingBatch, procurementKey } = await import('../workflows/orchestration/optimized-purchase-batch');
+                type PurchaseScanOutcome = import('../workflows/orchestration/optimized-purchase-batch').ProcurementOutcome;
+                type ProcurementReadSource = import('../workflows/orchestration/optimized-purchase-batch').ProcurementReadSource;
                 try {
                     if (process.env.AGENT_GRAPH_READONLY !== 'YES' || process.env.AGENT_GRAPH_PG_READONLY !== 'YES' ||
                         process.env.AGENT_GRAPH_LLM_READ_PLANNER !== 'YES')
                         throw new AgentHttpError(409, 'Chưa bật đầy đủ cấu hình phân tích tồn kho bằng AI.');
                     const scope = input.scope ?? 'ALL';
-                    const [ingredients, products] = await Promise.all([
+                    const explicitItems = Boolean(input.ingredientIds?.length || input.productIds?.length);
+                    const { inventoryScanCandidates } = await import('./restricted-analysis');
+                    const candidates = explicitItems ? undefined : await inventoryScanCandidates(scope);
+                    const [ingredients, products] = candidates ? [[], []] : await Promise.all([
                         scope === 'PRODUCT' ? [] : prisma.ingredient.findMany({
                             where: { isActive: true, deletedAt: null, ...(input.ingredientIds?.length ?
                                 { id: { in: input.ingredientIds } } : {}) }, select: { id: true, name: true },
@@ -645,8 +697,9 @@ export const agentService = {
                                     { id: { in: input.productIds } } : {}) }, select: { id: true, name: true },
                             orderBy: { id: 'asc' } })
                     ]);
-                    const targets = [...ingredients.map(row => ({ ...row, kind: 'INGREDIENT' as const })),
+                    const targets = candidates?.targets ?? [...ingredients.map(row => ({ ...row, kind: 'INGREDIENT' as const })),
                         ...products.map(row => ({ ...row, kind: 'PRODUCT' as const }))];
+                    const skippedSafe = candidates?.skippedSafe ?? 0;
                     type ScanItem = { id: string; name: string; kind: 'INGREDIENT' | 'PRODUCT';
                         verified: boolean; graphId?: string; reason?: string; reasonCode?: string;
                         attempts: number; previousGraphId?: string;
@@ -656,6 +709,7 @@ export const agentService = {
                             qualityHold?: string; nearExpiry: boolean; supplierCount?: number;
                             openPurchaseRequestCount?: number } };
                     const items: ScanItem[] = [];
+                    const pendingReads: ProcurementReadSource[] = [];
                     const observe = async (target: typeof targets[number], childSession: string): Promise<ScanItem> => {
                         let readItem: ScanItem | undefined;
                         try {
@@ -704,7 +758,8 @@ export const agentService = {
                                 ...(stock ? { stock } : {}),
                                 ...(reasonCode ? { reasonCode, reason: inventoryScanFailureText(reasonCode) } : {}) };
                             if (!createPending || !verified || !stock) return readItem;
-                            if (Number(stock.shortage) <= 0) {
+                            if (Number(stock.available) > Number(stock.threshold) &&
+                                !stock.openPurchaseRequestCount && graph.purchasePlan?.decision !== 'EXISTING') {
                                 readItem.purchase = { state: 'NOT_NEEDED', reasonCode: 'NO_SHORTAGE',
                                     reason: pendingPurchaseReason('NO_SHORTAGE') };
                             } else if (graph.status !== 'SUCCEEDED' || !graph.purchasePlan ||
@@ -712,9 +767,8 @@ export const agentService = {
                                 const code = graph.reason || 'PURCHASE_PLAN_UNVERIFIED';
                                 readItem.purchase = { state: 'BLOCKED', reasonCode: code, reason: pendingPurchaseReason(code) };
                             } else {
-                                // Never retry an uncertain write. Allow the exact verified read plan
-                                // to cross the separate, bounded PENDING action boundary only once.
-                                readItem.purchase = await runPendingPurchaseGraph(userId, {
+                                // Collect all verified reads before optimizing supplier-level costs.
+                                pendingReads.push({
                                     graphId: graph.graphId, auditId: graph.log.id, scanSessionId: childSession,
                                     plan: graph.purchasePlan
                                 });
@@ -745,29 +799,39 @@ export const agentService = {
                     const timeout = Number(process.env.LLM_TIMEOUT_MS || 30000);
                     const retryBudget = 165000; // below API's 180s minimum scan timeout
                     for (const [index, previous] of items.entries()) {
-                        if (previous.verified || !previous.reasonCode ||
-                            !INVENTORY_PROVIDER_RETRY_CODES.has(previous.reasonCode)) continue;
+                        const transientReason = previous.verified && previous.purchase?.state === 'BLOCKED'
+                            ? previous.purchase.reasonCode : previous.reasonCode;
+                        if (!transientReason || !INVENTORY_PROVIDER_RETRY_CODES.has(transientReason)) continue;
                         if (!Number.isFinite(timeout) || timeout <= 0 ||
                             Date.now() - scanStartedAt.getTime() + timeout + 10000 > retryBudget) {
                             previous.reason += ' Chưa thử lại vì phiên quét đã gần giới hạn thời gian.';
                             continue;
                         }
                         logger.info('[AgentScan] RETRY | sessionId=' + scanSessionId +
-                            ' | itemId=' + previous.id + ' | reason=' + previous.reasonCode);
+                            ' | itemId=' + previous.id + ' | reason=' + transientReason);
+                        await new Promise(resolve => setTimeout(resolve, 1000));
                         const retried = await observe(targets[index]!, scanSessionId + '_' + index + '_retry1');
                         items[index] = { ...retried, attempts: 2, previousGraphId: previous.graphId };
                     }
+                    if (createPending && pendingReads.length) {
+                        const outcomes = await runOptimizedPendingBatch(userId, pendingReads);
+                        for (const item of items) {
+                            const read = pendingReads.find(r => r.plan.itemType === item.kind && r.plan.itemId === item.id);
+                            if (read) item.purchase = outcomes.get(procurementKey(read.plan));
+                        }
+                    }
                     const verifiedCount = items.filter(item => item.verified).length;
-                    const createdPurchaseRequests = items.flatMap(item => item.purchase?.state === 'CREATED' && item.purchase.request
-                        ? [{ id: item.purchase.request.purchaseRequestId, requestNumber: item.purchase.request.requestNumber,
-                            supplierName: item.purchase.request.supplierName, status: item.purchase.request.requestStatus }] : []);
+                    const createdPurchaseRequests = [...new Map(items.flatMap(item => item.purchase?.state === 'CREATED'
+                        ? (item.purchase.optimizedRequests ?? (item.purchase.request ? [item.purchase.request] : [])).map(request =>
+                            [request.purchaseRequestId, { id: request.purchaseRequestId, requestNumber: request.requestNumber,
+                                supplierName: request.supplierName, status: request.requestStatus }] as const) : [])).values()];
                     const purchaseBlocked = items.filter(item => item.purchase?.state === 'BLOCKED' || item.purchase?.state === 'UNCONFIRMED').length;
-                    const scanSummary = { scope, total: targets.length, verified: verifiedCount,
+                    const scanSummary = { scope, total: targets.length, skippedSafe, verified: verifiedCount,
                         failed: targets.length - verifiedCount,
                         purchaseRequestsCreated: createdPurchaseRequests.length, purchaseBlocked, items };
                     await agentRepository.updateLog(sessionLog.id, {
                         result: verifiedCount !== targets.length ? 'FAILED' : purchaseBlocked > 0 ? 'SKIPPED' : 'SUCCESS',
-                        reasoning: createPending ? 'Đã kiểm tra tồn kho và xử lý nhu cầu lập yêu cầu nhập chờ duyệt theo từng mặt hàng.' : 'Phân tích tồn kho chỉ đọc theo phạm vi.',
+                        reasoning: createPending ? 'Đã kiểm tra tồn kho và tối ưu MILP theo nhóm nhà cung cấp, chỉ lập PR chờ duyệt.' : 'Phân tích tồn kho chỉ đọc theo phạm vi.',
                         output: JSON.stringify({ scanSessionId, ...scanSummary, createdPurchaseRequestCount: createdPurchaseRequests.length })
                     });
                     return { results: [], createdPurchaseRequests, scanSessionId, scanSummary,
@@ -1932,6 +1996,7 @@ export const agentService = {
         const itemTypeFilter = asString(query.itemType)?.toUpperCase();
 
         const rawLogs = await agentRepository.findLogs({
+            ...(asString(query.logId) ? { id: asString(query.logId) } : {}),
             ...(action ? { action } : {}),
             ...(productId
                 ? {
@@ -1945,7 +2010,7 @@ export const agentService = {
         });
 
         const sessionId = asString(query.scanSessionId);
-        const grouped = query.groupByScan === 'true' && !productId && !action &&
+        const grouped = query.groupByScan === 'true' && !query.logId && !productId && !action &&
             (!sessionId || bulkSessionPattern.test(sessionId));
         const filtered = (grouped ? groupBulkScanLogs(rawLogs) : rawLogs)
             .map(toLogDto)

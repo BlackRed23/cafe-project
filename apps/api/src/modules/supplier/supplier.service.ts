@@ -1,4 +1,4 @@
-import { Prisma } from '@cafe-project/database';
+import { Prisma, prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
 import { getUnitConversionFactor, isKnownUnit, normalizeUnitString } from '../../common/unit-conversion';
 import { ALLOWED_PRODUCT_UNITS } from '../../common/units';
@@ -60,8 +60,8 @@ const resolvePurchaseTerms = (input: UpdateSupplierProductInput, factor: number,
         throw new HttpError(400, 'Giá hoặc số lượng sau quy đổi vượt độ chính xác của hệ thống. Vui lòng kiểm tra lại quy cách và giá.');
     return { unitPrice, minOrderQuantity: storedMoq.toNumber() };
 };
-const productStockUnit = async (productId: string) => {
-    const inventory = await supplierRepository.findActiveProductInventoryUnit(productId);
+const productStockUnit = async (productId: string, tx?: Prisma.TransactionClient) => {
+    const inventory = await supplierRepository.findActiveProductInventoryUnit(productId, tx);
     if (!inventory?.unit) throw new HttpError(400, 'Sản phẩm đóng gói chưa có đơn vị tồn kho hợp lệ.');
     return inventory.unit;
 };
@@ -142,6 +142,11 @@ const toSupplierDto = (supplier: SupplierRecord) => {
         phone: supplier.contact,
         contact: supplier.contact,
         address: supplier.address,
+        shippingFee: supplier.shippingFee == null ? null : Number(supplier.shippingFee),
+        minimumOrderValue: supplier.minimumOrderValue == null ? null : Number(supplier.minimumOrderValue),
+        freeShippingThreshold: supplier.freeShippingThreshold == null ? null : Number(supplier.freeShippingThreshold),
+        neverFreeShipping: supplier.neverFreeShipping,
+        paymentTerms: supplier.paymentTerms,
         status: supplier.status,
         products: [...mappedProducts, ...mappedIngredients],
         ingredients: mappedIngredients,
@@ -169,8 +174,8 @@ const toSupplierProductDto = (mapping: SupplierProductRecord) => ({
     updatedAt: mapping.updatedAt
 });
 
-const ensureSupplier = async (id: string): Promise<SupplierRecord> => {
-    const supplier = await supplierRepository.findSupplierById(id);
+const ensureSupplier = async (id: string, tx?: Prisma.TransactionClient): Promise<SupplierRecord> => {
+    const supplier = await supplierRepository.findSupplierById(id, tx);
     if (!supplier) throw new HttpError(404, 'Supplier not found.');
     return supplier;
 };
@@ -181,8 +186,8 @@ const ensureSupplierProduct = async (id: string): Promise<SupplierProductRecord>
     return mapping;
 };
 
-const ensureProduct = async (productId: string): Promise<void> => {
-    if (!(await supplierRepository.productExists(productId))) throw new HttpError(404, 'Product not found.');
+const ensureProduct = async (productId: string, tx?: Prisma.TransactionClient): Promise<void> => {
+    if (!(await supplierRepository.productExists(productId, tx))) throw new HttpError(404, 'Product not found.');
 };
 
 export const supplierService = {
@@ -266,17 +271,34 @@ export const supplierService = {
     async listSuppliers() { return (await supplierRepository.findSuppliers()).map(toSupplierDto); },
     async getSupplier(id: string) { return toSupplierDto(await ensureSupplier(id)); },
     async createSupplier(input: CreateSupplierInput) {
-        return toSupplierDto(await supplierRepository.createSupplier({ name: input.name, email: normalize(input.email), contact: contactFromInput(input), address: normalize(input.address) }));
+        if (input.neverFreeShipping && input.freeShippingThreshold != null)
+            throw new HttpError(400, 'Không thể vừa không miễn phí vận chuyển vừa thiết lập ngưỡng miễn phí.');
+        return toSupplierDto(await supplierRepository.createSupplier({
+            name: input.name, email: normalize(input.email), contact: contactFromInput(input), address: normalize(input.address),
+            shippingFee: input.shippingFee, minimumOrderValue: input.minimumOrderValue, freeShippingThreshold: input.freeShippingThreshold,
+            neverFreeShipping: input.neverFreeShipping,
+            paymentTerms: normalize(input.paymentTerms)
+        }));
     },
-    async updateSupplier(id: string, input: UpdateSupplierInput) {
-        await ensureSupplier(id);
+    async updateSupplier(id: string, input: UpdateSupplierInput, tx?: Prisma.TransactionClient): Promise<ReturnType<typeof toSupplierDto>> {
+        if (!tx) return prisma.$transaction(client => supplierService.updateSupplier(id, input, client),
+            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        const existing = await ensureSupplier(id, tx);
+        if ((input.neverFreeShipping ?? existing.neverFreeShipping) &&
+            (input.freeShippingThreshold === undefined ? existing.freeShippingThreshold : input.freeShippingThreshold) != null)
+            throw new HttpError(400, 'Không thể vừa không miễn phí vận chuyển vừa thiết lập ngưỡng miễn phí.');
         return toSupplierDto(await supplierRepository.updateSupplier(id, {
             ...(input.name !== undefined ? { name: input.name } : {}),
             ...(input.email !== undefined ? { email: normalize(input.email) } : {}),
             ...(input.phone !== undefined || input.contact !== undefined ? { contact: contactFromInput(input) } : {}),
             ...(input.address !== undefined ? { address: normalize(input.address) } : {}),
+            ...(input.shippingFee !== undefined ? { shippingFee: input.shippingFee } : {}),
+            ...(input.minimumOrderValue !== undefined ? { minimumOrderValue: input.minimumOrderValue } : {}),
+            ...(input.freeShippingThreshold !== undefined ? { freeShippingThreshold: input.freeShippingThreshold } : {}),
+            ...(input.neverFreeShipping !== undefined ? { neverFreeShipping: input.neverFreeShipping } : {}),
+            ...(input.paymentTerms !== undefined ? { paymentTerms: normalize(input.paymentTerms) } : {}),
             ...(input.status !== undefined ? { status: input.status } : {})
-        }));
+        }, tx));
     },
     async deleteSupplier(id: string) {
         const supplier = await ensureSupplier(id);
@@ -320,11 +342,11 @@ export const supplierService = {
         await ensureProduct(productId);
         return (await supplierRepository.findSupplierProductsByProduct(productId)).map(toSupplierProductDto);
     },
-    async createSupplierProduct(input: CreateSupplierProductInput) {
-        await ensureSupplier(input.supplierId);
-        const ingredient = await supplierRepository.findActiveIngredientById(input.productId);
+    async createSupplierProduct(input: CreateSupplierProductInput, tx?: Prisma.TransactionClient) {
+        await ensureSupplier(input.supplierId, tx);
+        const ingredient = await supplierRepository.findActiveIngredientById(input.productId, tx);
         if (ingredient) {
-            if (await supplierRepository.findSupplierIngredientByPair(input.supplierId, input.productId)) {
+            if (await supplierRepository.findSupplierIngredientByPair(input.supplierId, input.productId, tx)) {
                 throw new HttpError(409, 'Nhà cung cấp này đã được gán cho nguyên liệu này.');
             }
             const conversion = resolveConversion(input, ingredient.baseUnit, false);
@@ -343,7 +365,7 @@ export const supplierService = {
                     purchaseUnit: conversion?.purchaseUnit ?? ingredient.baseUnit,
                     conversionQuantity: new Prisma.Decimal(convQty),
                     conversionTargetUnit: ingredient.baseUnit
-                }));
+                }, tx));
             } catch (error) {
                 if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
                     throw new HttpError(409, 'Nhà cung cấp này đã được gán cho nguyên liệu này.');
@@ -352,9 +374,9 @@ export const supplierService = {
             }
         }
 
-        await ensureProduct(input.productId);
-        if (await supplierRepository.findSupplierProductByPair(input.supplierId, input.productId)) throw new HttpError(409, 'Supplier already provides this product.');
-        const conversion = resolveConversion(input, await productStockUnit(input.productId), true);
+        await ensureProduct(input.productId, tx);
+        if (await supplierRepository.findSupplierProductByPair(input.supplierId, input.productId, tx)) throw new HttpError(409, 'Supplier already provides this product.');
+        const conversion = resolveConversion(input, await productStockUnit(input.productId, tx), true);
         if (input.termsBasis === 'PURCHASE_UNIT' && !conversion)
             throw new HttpError(400, 'Vui lòng nhập quy cách đặt hàng.');
         const terms = input.termsBasis === 'PURCHASE_UNIT' ? resolvePurchaseTerms(input, conversion!.conversionQuantity, true) : undefined;
@@ -370,7 +392,7 @@ export const supplierService = {
                 purchaseUnit: conversion?.purchaseUnit ?? null,
                 conversionQuantity: conversion?.conversionQuantity ?? null,
                 conversionTargetUnit: conversion?.conversionTargetUnit ?? null
-            }));
+            }, tx));
         }
         catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new HttpError(409, 'Supplier already provides this product.'); throw error; }
     },

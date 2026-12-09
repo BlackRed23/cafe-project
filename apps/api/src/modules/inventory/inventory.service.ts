@@ -1,5 +1,5 @@
 import { HttpError } from '../../common/http-error';
-import { prisma, Prisma, demandWindow, readDemandLedger, readVerifiedDemandLedger, consumedLedgerQuantity, DemandHistoryError } from '@cafe-project/database';
+import { prisma, Prisma, demandWindow, readDemandLedger, readVerifiedDemandLedger, consumedLedgerQuantity, DemandHistoryError, packagedStockBalance } from '@cafe-project/database';
 import { inventoryRepository, type InventoryRecord, type InventoryTransactionRecord } from './inventory.repository';
 import type { AdjustInventoryInput, ImportInventoryInput, UpdateThresholdInput } from './inventory.validator';
 import { scanCommittedBusinessEvent, createAgentLogViaAgentService } from '../agent/agent.client';
@@ -87,16 +87,10 @@ const getStatus = (availableStock: number, minThreshold: number): InventoryStatu
 };
 
 const toInventoryDto = (inventory: InventoryRecord): InventoryDto => {
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-
     const batches = inventory.batches ?? [];
-    const sellableQuantity = batches.reduce((sum: number, batch) => {
-        if (batch.quantity > 0 && new Date(batch.expirationDate) >= startOfToday) {
-            return sum + batch.quantity;
-        }
-        return sum;
-    }, 0);
+    const balance = packagedStockBalance({ ...inventory, batches });
+    const sellableQuantity = balance.eligible;
+    const availableStock = balance.valid ? balance.available : 0;
 
     return {
         id: inventory.id,
@@ -109,12 +103,12 @@ const toInventoryDto = (inventory: InventoryRecord): InventoryDto => {
         quantity: inventory.quantity,
         stock: inventory.quantity,
         reservedStock: inventory.reservedStock,
-        availableStock: inventory.quantity - inventory.reservedStock,
+        availableStock,
         sellableQuantity,
         minThreshold: inventory.minThreshold,
         minStock: inventory.minThreshold,
         unit: inventory.unit,
-        status: getStatus(inventory.quantity - inventory.reservedStock, inventory.minThreshold),
+        status: getStatus(availableStock, inventory.minThreshold),
         createdAt: inventory.createdAt,
         updatedAt: inventory.updatedAt,
         batches
@@ -432,9 +426,9 @@ export const importInventory = async (input: ImportInventoryInput, userId: strin
 
     const updatedInventory = await inventoryRepository.importStock(inventory, importQuantity, appendConversionNote(normalizeNote(input.note), conversionNote), userId, input.batchCode, input.expirationDate, eventId);
     const dto = toInventoryDto(updatedInventory);
-    const availableStockAfter = dto.quantity - dto.reservedStock;
-    const isLow = availableStockAfter < dto.minThreshold;
-    const isWarning = availableStockAfter === dto.minThreshold;
+    const availableStockAfter = dto.availableStock;
+    const isLow = dto.minThreshold > 0 && availableStockAfter <= dto.minThreshold;
+    const isWarning = dto.minThreshold > 0 && availableStockAfter > dto.minThreshold && availableStockAfter <= dto.minThreshold * 1.5;
 
     createAgentLogViaAgentService({
         action: 'INVENTORY_IMPORTED',
@@ -461,13 +455,13 @@ export const importInventory = async (input: ImportInventoryInput, userId: strin
 
     let message = 'Nhập kho thành công. Đủ hàng.';
     if (isLow) message = 'Số lượng sau nhập vẫn chưa đủ an toàn.';
-    else if (isWarning) message = 'Nhập kho thành công nhưng đang chạm ngưỡng.';
+    else if (isWarning) message = 'Nhập kho thành công nhưng tồn khả dụng vẫn ở mức sắp hết.';
 
     const warningsArr: ThresholdWarning[] = [];
     if (isLow) {
         warningsArr.push({ level: 'warning', message: 'Số lượng sau nhập vẫn chưa đủ an toàn.' });
     } else if (isWarning) {
-        warningsArr.push({ level: 'warning', message: 'Nhập kho thành công nhưng đang chạm ngưỡng.' });
+        warningsArr.push({ level: 'warning', message: 'Nhập kho thành công nhưng tồn khả dụng vẫn ở mức sắp hết.' });
     }
 
     return {
@@ -496,9 +490,9 @@ export const adjustInventory = async (input: AdjustInventoryInput, userId: strin
     const { inventory: updatedInventory } = await inventoryRepository.adjustStock(inventory, input.quantity, normalizeNote(input.note), userId, input.batchId, eventId);
     const dto = toInventoryDto(updatedInventory);
 
-    const availableStockAfter = dto.quantity - dto.reservedStock;
-    const isLow = availableStockAfter < dto.minThreshold;
-    const isWarning = availableStockAfter === dto.minThreshold;
+    const availableStockAfter = dto.availableStock;
+    const isLow = dto.minThreshold > 0 && availableStockAfter <= dto.minThreshold;
+    const isWarning = dto.minThreshold > 0 && availableStockAfter > dto.minThreshold && availableStockAfter <= dto.minThreshold * 1.5;
 
     createAgentLogViaAgentService({
         action: 'INVENTORY_ADJUSTED',
@@ -519,15 +513,14 @@ export const adjustInventory = async (input: AdjustInventoryInput, userId: strin
         creator: userId ? { connect: { id: userId } } : undefined
     }).catch(console.error);
 
-    if (availableStockAfter <= dto.minThreshold || input.quantity < 0) {
-        scanCommittedBusinessEvent('INVENTORY_ADJUSTED', eventId, userId).catch((error) => {
-            console.error('[AI_AGENT] Failed to scan inventory after inventory adjustment', error);
-        });
-    }
+    // Positive adjustments also reset the red episode when stock recovers.
+    scanCommittedBusinessEvent('INVENTORY_ADJUSTED', eventId, userId).catch((error) => {
+        console.error('[AI_AGENT] Failed to scan inventory after inventory adjustment', error);
+    });
 
     let message = 'Điều chỉnh thành công. Đủ hàng.';
-    if (isLow) message = 'Số lượng sau điều chỉnh thấp hơn ngưỡng, cần nhập hàng.';
-    else if (isWarning) message = 'Số lượng sau điều chỉnh chạm ngưỡng.';
+    if (isLow) message = 'Tồn khả dụng sau điều chỉnh đã chạm hoặc thấp hơn ngưỡng, cần xem xét nhập hàng.';
+    else if (isWarning) message = 'Tồn khả dụng sau điều chỉnh ở mức sắp hết.';
 
     const warningsArr: ThresholdWarning[] = [];
     if (isLow) warningsArr.push({ level: 'warning', message: 'Số lượng sau điều chỉnh thấp hơn ngưỡng, cần nhập hàng.' });
@@ -627,7 +620,7 @@ export const getInventoryThresholdSuggestion = async (inventoryId: string, sales
         currentStock: inventory.quantity,
         stock: inventory.quantity,
         reservedStock: inventory.reservedStock,
-        availableStock: inventory.quantity - inventory.reservedStock,
+        availableStock: toInventoryDto(inventory).availableStock,
         currentThreshold: inventory.minThreshold,
         salesWindowDays,
         totalSalesInWindow,

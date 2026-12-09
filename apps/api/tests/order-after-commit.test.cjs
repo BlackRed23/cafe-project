@@ -9,17 +9,24 @@ const httpErrors = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../src/common/http-error.ts'), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
 }).outputText, { exports: httpErrors });
+const balanceExports = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../../../packages/database/src/inventory-alert.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports: balanceExports, require(name) { if (['node:crypto', '@prisma/client'].includes(name)) return require(name); throw Error(name); } });
 
 function fixture({ failCommit = false, failLedger = false, failAgent = false } = {}) {
     let committed = false;
     const scans = [], errors = [];
     const updated = { id: 'order-1', status: 'PREPARING' };
     const tx = {
+        $queryRaw: async (strings, productId) => {
+            assert.match(strings.join('?'), /SELECT id FROM "Inventory" WHERE "productId" = \? FOR UPDATE/);
+            assert.equal(productId, 'product-1');
+            return [{ id: 'inventory-1' }];
+        },
         order: { updateMany: async () => ({ count: 1 }), findUnique: async () => updated },
         orderOperation: { create: async () => ({}) },
         orderItem: { update: async () => ({}), updateMany: async () => ({ count: 0 }) },
         payment: { updateMany: async () => ({ count: 0 }) },
-        inventory: { findUnique: async () => ({ id: 'inventory-1' }), updateMany: async () => ({ count: 1 }) },
+        inventory: { findUnique: async () => ({ id: 'inventory-1', quantity: 10, reservedStock: 3, batches: [{ quantity: 10, expirationDate: new Date('2099-01-01') }] }), updateMany: async () => ({ count: 1 }) },
         inventoryBatch: { findMany: async () => [{ id: 'batch-1', quantity: 10 }], updateMany: async () => ({ count: 1 }) },
         inventoryTransaction: { create: async () => { if (failLedger) throw new Error('Injected ledger failure'); } }
     };
@@ -37,7 +44,7 @@ function fixture({ failCommit = false, failLedger = false, failAgent = false } =
         require(name) {
             if (name === './order-submission') return {};
             if (name === '../../common/http-error') return httpErrors;
-            if (name === '@cafe-project/database') return { prisma, OrderStatus: { COMPLETED: 'COMPLETED', PREPARING: 'PREPARING', CANCELLED: 'CANCELLED', PROCESSING: 'PROCESSING', PENDING: 'PENDING' }, InventoryTransactionType: { ORDER: 'ORDER', CANCEL: 'CANCEL' }, PaymentStatus: { PAID: 'PAID' }, TransactionStatus: { PAID: 'PAID' }, ConsumptionStatus: { PENDING: 'PENDING', COMMITTED: 'COMMITTED', VOIDED: 'VOIDED' } };
+            if (name === '@cafe-project/database') return { prisma, packagedStockBalance: balanceExports.packagedStockBalance, OrderStatus: { COMPLETED: 'COMPLETED', PREPARING: 'PREPARING', CANCELLED: 'CANCELLED', PROCESSING: 'PROCESSING', PENDING: 'PENDING' }, InventoryTransactionType: { ORDER: 'ORDER', CANCEL: 'CANCEL' }, PaymentStatus: { PAID: 'PAID' }, TransactionStatus: { PAID: 'PAID' }, ConsumptionStatus: { PENDING: 'PENDING', COMMITTED: 'COMMITTED', VOIDED: 'VOIDED' } };
             if (name === '../../common/ingredient-cost.utils') return {
                 toDecimal: () => ({ mul: () => 0, abs: () => ({ lte: () => true }) }),
                 roundCost4: v => v,

@@ -155,6 +155,10 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
                 return sendJson(res, 200, { data: { state: 'UNAVAILABLE' } });
             }
         }
+        if (url.pathname === '/internal/agent/ai-purchase-proposal') {
+            if (method === 'GET') return sendJson(res, 200, { data: await agentService.aiPurchaseProposalStatus(userId) });
+            if (method === 'POST') return sendJson(res, 200, { data: await agentService.proposePurchases(userId) });
+        }
         if (method === 'POST' && url.pathname === '/internal/agent/scan-inventory') {
             const body = await readJsonBody<{ input?: ScanInventoryInput }>(req);
             const data = await agentService.scanInventory(body.input || {}, userId!);

@@ -9,6 +9,7 @@ import { Loading } from "../components/common/Loading";
 import { ArrowLeft, ShoppingCart, ShieldCheck, AlertCircle, Sparkles, BookOpen, Clock, Globe, Award, ImageIcon } from "lucide-react";
 import { useToast } from "../contexts/ToastContext";
 import { useAuth } from "../contexts/AuthContext";
+import { isProductOutOfStock } from "../utils/productStock";
 
 export const ProductDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -90,7 +91,7 @@ export const ProductDetailPage: React.FC = () => {
 
   const imgUrl = product.imageUrl?.trim();
   const stockCount = product.inventory?.quantity;
-  const isOutOfStock = stockCount !== undefined && stockCount <= 0;
+  const isOutOfStock = isProductOutOfStock(product);
   const cartQuantity = items.find(item => item.product.id === product.id)?.quantity || 0;
 
   const nutrition = product.nutritionFacts || product.nutrition_facts;

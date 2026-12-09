@@ -137,8 +137,6 @@ const orderEmailPreview = async (tx: DB, po: OrderDetail) => {
         blockedReason = 'Đơn mua không còn ở trạng thái mới lập nên không thể gửi email đặt hàng lần đầu.';
     else if (!po.items.length)
         blockedReason = 'Đơn mua chưa có mặt hàng.';
-    else if (po.items.some(item => !item.ingredientId))
-        blockedReason = 'Đã có nội dung email cho sản phẩm đóng gói, nhưng chưa hỗ trợ gửi đơn và xử lý giao nhận của loại kho này.';
     else if (po.supplier.deletedAt || po.supplier.status !== 'ACTIVE')
         blockedReason = 'Nhà cung cấp ' + po.supplierName + ' không còn hoạt động.';
     else if (!emailAddress.test(to))
@@ -152,7 +150,24 @@ const orderEmailPreview = async (tx: DB, po: OrderDetail) => {
             blockedReason = 'Yêu cầu nhập không còn phê duyệt hợp lệ hoặc nhà cung cấp không khớp đơn mua.';
         else {
             try {
-                await eligibleSupplier(tx, po.supplierId, [...new Set(po.items.map(item => item.ingredientId!))]);
+                await eligibleSupplier(tx, po.supplierId, [...new Set(po.items.flatMap(item => item.ingredientId ? [item.ingredientId] : []))]);
+                for (const item of po.items.filter(row => !row.ingredientId)) {
+                    const inventoryId = item.requestItem.inventoryId;
+                    const inventory = inventoryId ? await tx.inventory.findUnique({ where: { id: inventoryId }, include: { product: true } }) : null;
+                    if (!inventory || (item.requestItem.productId && item.requestItem.productId !== inventory.productId) ||
+                        !inventory.product.isActive || inventory.product.requiresRecipe || inventory.product.deletedAt || inventory.product.pendingDeleteUntil)
+                        throw new HttpError(409, 'Sản phẩm đóng gói hoặc liên kết kho không còn hợp lệ.', 'PO_PRODUCT_INVENTORY_INVALID');
+                    const mapping = await tx.supplierProduct.findUnique({ where: { supplierId_productId: { supplierId: po.supplierId, productId: inventory.productId } } });
+                    if (!mapping) throw new HttpError(409, 'Nhà cung cấp không còn liên kết với sản phẩm đóng gói.', 'PO_SUPPLIER_LINK_MISSING');
+                    if (mapping.conversionQuantity === null || mapping.conversionQuantity <= 0 ||
+                        mapping.conversionTargetUnit !== inventory.unit || mapping.purchaseUnit?.trim() !== item.unit ||
+                        !item.conversionToBase.eq(mapping.conversionQuantity))
+                        throw new HttpError(409, 'Quy cách đặt hàng đã thay đổi. Cần kiểm tra lại đơn mua.', 'PO_CONVERSION_UNIT_MISMATCH');
+                    if (item.quantityOrdered <= 0 || !Number.isSafeInteger(item.quantityOrdered) || !item.unitPrice.gt(0) ||
+                        !mapping.price.mul(mapping.conversionQuantity).eq(item.unitPrice) ||
+                        item.conversionToBase.mul(item.quantityOrdered).lt(mapping.minOrderQuantity))
+                        throw new HttpError(409, 'Số lượng hoặc giá đặt hàng không còn phù hợp với nhà cung cấp. Cần kiểm tra lại đơn mua.', 'PO_PRODUCT_TERMS_CHANGED');
+                }
             } catch (error) {
                 if (!(error instanceof HttpError)) throw error;
                 blockedReason = error.message;
@@ -342,7 +357,7 @@ const captureSupplierEvidence = async (tx: DB, po: Awaited<ReturnType<typeof det
 
 export const purchaseOrderService = {
     async createSourcingHold(input: PurchasingHoldInput, actor: Actor) {
-        if (!['ADMIN','STAFF'].includes(actor.role)) throw new HttpError(403, 'Không đủ quyền đề nghị nhập hàng.');
+        onlyAdmin(actor);
         const source = input.demandSourceKey ?? 'supplier-hold:' + input.requestId;
         return prisma.$transaction(async tx => {
             await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${'purchasing-demand:' + input.ingredientId}))::text`;
@@ -507,8 +522,6 @@ export const purchaseOrderService = {
                     throw new HttpError(409, 'requestId đã được dùng khác nội dung.');
                 return { order: po, attempt: old, preview: null, replayed: true };
             }
-            if (po.items.some(item => !item.ingredientId))
-                throw new HttpError(409, 'Chưa hỗ trợ gửi email đặt mua và nhận hàng theo PO sản phẩm đóng gói.', 'PO_PRODUCT_FULFILLMENT_UNSUPPORTED');
             const preview = await orderEmailPreview(tx, po);
             if (!preview.canSend)
                 throw new HttpError(409, preview.blockedReason || 'Đơn mua chưa đủ điều kiện gửi email.');
@@ -597,7 +610,11 @@ export const purchaseOrderService = {
                 code: 'PO-' + randomUUID(), purchaseRequestId: r.id,
                 supplierId: supplier.id, supplierName: supplier.name,
                 recipientEmail: supplier.email, currency: input.currency, createdById: actor.id,
-                items: { create: poItems.map(({ name, baseUnit, productId, inventoryId, ...item }) => ({ ...item, currency: input.currency })) }
+                items: { create: poItems.map(({ name, baseUnit, productId, inventoryId, ...item }) => {
+                    // Exclude preview-only fields from persisted PO items.
+                    void name; void baseUnit; void productId; void inventoryId;
+                    return { ...item, currency: input.currency };
+                }) }
             } });
             await event(tx, po.id, input.requestId, 'CREATED', actor, input,
                 { supplierId: supplier.id, purchaseRequestId: r.id, currency: input.currency,
@@ -666,8 +683,6 @@ export const purchaseOrderService = {
             }
             if (!['CREATED', 'SANDBOX_SENT', 'DISPATCH_UNKNOWN', 'SMTP_SUBMITTED'].includes(po.status))
                 throw new HttpError(409, 'Đơn mua đã được xác nhận, từ chối hoặc đã kết thúc.');
-            if (po.items.some(item => !item.ingredientId))
-                throw new HttpError(409, 'Chưa hỗ trợ xác nhận giao hàng và nhập kho theo đơn mua sản phẩm đóng gói.', 'PO_PRODUCT_FULFILLMENT_UNSUPPORTED');
             if (po.status !== 'SMTP_SUBMITTED' || !po.dispatchAttempts.some(attempt =>
                 attempt.mode === 'SMTP' && attempt.providerStatus === 'SMTP_ACCEPTED'))
                 throw new HttpError(409, 'Chưa xác nhận được email đặt hàng đã được máy chủ gửi thư tiếp nhận. Phải gửi email từ đơn mua trước khi xác nhận giao hàng.', 'PO_EMAIL_NOT_SENT');

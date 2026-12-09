@@ -10,6 +10,7 @@ import { Alert } from "../../components/common/Alert";
 import { productFailure } from "../../features/products/productFeedback";
 import "../../features/products/products.css";
 import type { Product } from "../../types/product.types";
+import { isProductOutOfStock, saleUnavailableMessage } from "../../utils/productStock";
 import type { Category } from "../../types/category.types";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { Button } from "../../components/common/Button";
@@ -35,7 +36,7 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
   const [recipeProduct, setRecipeProduct] = useState<Product | null>(null);
   const [recipeBusy, setRecipeBusy] = useState(false);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "INACTIVE" | "PENDING_DELETE">("ALL");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "TEMPORARY" | "INACTIVE" | "PENDING_DELETE">("ALL");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
   const [productGroup, setProductGroup] = useState<"PACKAGED" | "PREPARED">(() =>
     isRecipeView || new URLSearchParams(window.location.search).get("group") === "PREPARED" ? "PREPARED" : "PACKAGED");
@@ -169,17 +170,22 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
   const visibleProducts = isRecipeView || productGroup === "PREPARED"
     ? preparedProducts
     : [...packagedProducts, ...unclassifiedProducts];
-  const activeProducts = visibleProducts.filter(p => p.isActive !== false && !p.pendingDeleteUntil);
+  const activeProducts = visibleProducts.filter(p => !isProductOutOfStock(p));
+  const temporaryProducts = visibleProducts.filter(p => p.isActive !== false && !p.pendingDeleteUntil && isProductOutOfStock(p));
   const inactiveProducts = visibleProducts.filter(p => p.isActive === false && !p.pendingDeleteUntil);
   const pendingDeleteProducts = visibleProducts.filter(p => !!p.pendingDeleteUntil);
 
   const filteredProducts = visibleProducts.filter((p) => {
-    if (statusFilter === "ACTIVE" && (p.isActive === false || !!p.pendingDeleteUntil)) return false;
+    if (statusFilter === "ACTIVE" && isProductOutOfStock(p)) return false;
+    if (statusFilter === "TEMPORARY" && (p.isActive === false || !!p.pendingDeleteUntil || !isProductOutOfStock(p))) return false;
     if (statusFilter === "INACTIVE" && (p.isActive !== false || !!p.pendingDeleteUntil)) return false;
     if (statusFilter === "PENDING_DELETE" && !p.pendingDeleteUntil) return false;
     if (categoryFilter !== "ALL" && p.categoryId !== categoryFilter && p.category_id !== categoryFilter) return false;
     if (search.trim() && !`${p.name} ${p.sku ?? ""}`.toLocaleLowerCase("vi").includes(search.trim().toLocaleLowerCase("vi"))) return false;
     return true;
+  }).sort((a, b) => {
+    const rank = (p: Product) => p.pendingDeleteUntil ? 3 : p.isActive === false ? 2 : isProductOutOfStock(p) ? 1 : 0;
+    return rank(a) - rank(b);
   });
 
   if (isLoading) {
@@ -261,6 +267,12 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
             </div>
           );
         }
+        if (product.isActive !== false && isProductOutOfStock(product)) return (
+          <div className="flex flex-col gap-1">
+            <span className="inline-flex w-fit items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">Tạm ngưng bán</span>
+            <span className="max-w-48 text-xs text-[var(--admin-muted)]">{saleUnavailableMessage(product)}</span>
+          </div>
+        );
         return product.isActive !== false ? (
           <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 border border-emerald-100 text-emerald-700">
             ● Đang bán
@@ -396,7 +408,7 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
         <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
           <div className="flex flex-col lg:flex-row lg:items-center gap-4">
             <div className="flex overflow-x-auto space-x-1 bg-slate-100 p-1 rounded-xl scrollbar-hide">
-              {(["ALL", "ACTIVE", "INACTIVE", "PENDING_DELETE"] as const).map((status) => (
+              {(["ALL", "ACTIVE", "TEMPORARY", "INACTIVE", "PENDING_DELETE"] as const).map((status) => (
                 <button
                   key={status}
                   aria-pressed={statusFilter === status}
@@ -409,6 +421,7 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
                 >
                   {status === "ALL" && `Tất cả (${visibleProducts.length})`}
                   {status === "ACTIVE" && `Đang bán (${activeProducts.length})`}
+                  {status === "TEMPORARY" && `Tạm ngưng (${temporaryProducts.length})`}
                   {status === "INACTIVE" && `Ngưng bán (${inactiveProducts.length})`}
                   {status === "PENDING_DELETE" && `Chờ xoá (${pendingDeleteProducts.length})`}
                 </button>

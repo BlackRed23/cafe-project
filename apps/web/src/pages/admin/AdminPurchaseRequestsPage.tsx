@@ -303,6 +303,22 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
       render: (pr: PurchaseRequest) => <Badge status={pr.status} />,
     },
     {
+      header: "Người lập phiếu",
+      render: (pr: PurchaseRequest) => {
+        if (pr.aiGenerated === true) {
+          return <span className="font-semibold text-[var(--admin-ink)]">AI Agent</span>;
+        }
+        if (pr.aiGenerated === false) {
+          const name = pr.requester?.name?.trim();
+          return <div className="flex flex-col gap-0.5">
+            <span className="font-medium text-[var(--admin-ink)]">{name || (isAdmin ? "Chưa có tên người tạo" : "Thủ công")}</span>
+            {(name || isAdmin) && <small className="text-xs text-[var(--admin-muted)]">Thủ công</small>}
+          </div>;
+        }
+        return <span className="text-xs text-[var(--admin-muted)]">Chưa xác định</span>;
+      },
+    },
+    {
       header: "Thanh toán",
       render: (pr: PurchaseRequest) => (
         <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold ${paymentStatusClassName(pr.paymentStatus)}`}>
@@ -339,7 +355,7 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
         <button type="button" aria-pressed={showAgent} className="rounded-xl border px-4 py-2 text-sm font-semibold" onClick={() => { setShowAgent(true); setStatusFilter("ALL"); setSearch(""); }}>Đề xuất nhập hàng từ AI</button>
       </div>}
       {showAgent && isAdmin ? <div className="agent-workspace agent-operational space-y-4">
-        <AgentPurchaseScanPanel onComplete={() => void fetchPRs()} />
+        <AgentPurchaseScanPanel aiProposal onComplete={() => void fetchPRs()} />
         <section className="agent-panel">
           <div className="agent-record-head"><h2>Yêu cầu nhập do AI Agent tạo</h2><button type="button" className="agent-outline" onClick={() => void fetchPRs()}>Tải lại</button></div>
           <p className="agent-intro">Danh sách chứng từ đã lưu, không phải dự báo hoặc đề xuất tham khảo.</p>

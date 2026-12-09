@@ -176,14 +176,6 @@ export function WorkflowEvidenceDetail({ run, showAuditLink = true }: { run: Wor
 }
 
 
-const purchaseStatus: Record<string, string> = {
-  PENDING: 'Chờ duyệt', APPROVED: 'Đã duyệt', SENT: 'Đã đặt / đang chờ nhận',
-  RECEIVED: 'Đã nhận hàng', COMPLETED: 'Hoàn tất', REJECTED: 'Đã từ chối', CANCELLED: 'Đã hủy'
-};
-const openPurchase = (pr: PurchaseRequest) => ['PENDING', 'APPROVED', 'SENT'].includes(pr.status);
-const requestTime = (pr: PurchaseRequest) => Date.parse(pr.createdAt || pr.created_at || '') || 0;
-const requestName = (pr: PurchaseRequest) => pr.items?.map(item => item.productName).filter(Boolean).join(', ') ||
-  pr.product?.name || 'Mặt hàng chưa có tên';
 const scopeName = (log: AgentAuditEvent) => log.scanSummary?.scope === 'PRODUCT' ? 'Kho sản phẩm đóng gói' :
   log.scanSummary?.scope === 'INGREDIENT' ? 'Kho nguyên liệu' :
   log.scanSummary?.scope === 'ALL' ? 'Hai loại kho' : 'Phiên quét tồn kho';
@@ -270,8 +262,6 @@ export const AdminAgentWorkspacePage: React.FC = () => {
   const [auditResult, setAuditResult] = useState<{ page: number; revision: number; value: AuditPage | null; error: string | null } | null>(null);
   const [purchaseRefresh, setPurchaseRefresh] = useState(0);
   const [purchasingResult, setPurchasingResult] = useState<{ revision: number; value: PurchaseRequest[]; error: string | null } | null>(null);
-  const [purchaseFilter, setPurchaseFilter] = useState<'OPEN' | 'PENDING' | 'ALL'>('OPEN');
-  const [requestPage, setRequestPage] = useState(1);
   const matchedAudit = auditResult?.page === auditPage && auditResult.revision === auditRefresh ? auditResult : null;
   const audit = matchedAudit?.value || null;
   const auditLoading = (isAdmin || isStaff) && !matchedAudit;
@@ -283,11 +273,6 @@ export const AdminAgentWorkspacePage: React.FC = () => {
   const latestScan = auditPage === 1 ? audit?.logs.find(log => log.action === 'SCAN_INVENTORY_SESSION') : undefined;
   const scan = latestScan?.scanSummary;
   const canView = isAdmin || isStaff;
-  const filteredRequests = requests.filter(pr => purchaseFilter === 'ALL' ||
-    (purchaseFilter === 'PENDING' ? pr.status === 'PENDING' : openPurchase(pr)));
-  const maxRequestPage = Math.max(1, Math.ceil(filteredRequests.length / 6));
-  const safeRequestPage = Math.min(requestPage, maxRequestPage);
-  const visibleRequests = filteredRequests.slice((safeRequestPage - 1) * 6, safeRequestPage * 6);
 
   useEffect(() => {
     let active = true;
@@ -304,8 +289,7 @@ export const AdminAgentWorkspacePage: React.FC = () => {
     if (!canView || view !== 'overview') return;
     purchaseRequestsApi.getPurchaseRequests().then(data => {
       if (active) setPurchasingResult({ revision: purchaseRefresh,
-        value: data.filter(pr => pr.aiGenerated === true).sort((a, b) =>
-          Number(b.status === 'PENDING') - Number(a.status === 'PENDING') || requestTime(b) - requestTime(a)), error: null });
+        value: data.filter(pr => pr.aiGenerated === true), error: null });
     }).catch(error => {
       if (active) setPurchasingResult({ revision: purchaseRefresh, value: [], error: safeError(error) });
     });
@@ -335,7 +319,7 @@ export const AdminAgentWorkspacePage: React.FC = () => {
   if (!canView) return <p className="agent-error">Bạn không có quyền truy cập trang Giám sát AI Agent.</p>;
   return <div className="agent-workspace agent-operational">
     <header className="agent-overview-header">
-      <div><span className="agent-kicker"><Sparkles size={15} aria-hidden="true"/> HỖ TRỢ QUẢN LÝ KHO</span>
+      <div>
         <h1>Giám sát AI Agent</h1>
         <p>Theo dõi kết quả quét tồn kho, phân tích nhu cầu nhập hàng và những việc cần xử lý.</p></div>
       <div className="agent-overview-actions">
@@ -363,38 +347,10 @@ export const AdminAgentWorkspacePage: React.FC = () => {
             <div><div className="agent-record-head"><strong>{scopeName(latestScan)}</strong><ActivityStatus log={latestScan}/></div>
               <p className="agent-intro">{dateText(latestScan.createdAt)}</p>
               <p>{auditReasonText(latestScan)}</p>
-              {!scan && <p className="agent-footnote">Phiên này chưa lưu số liệu tổng hợp. Xem chi tiết để biết kết quả từng mặt hàng.</p>}
             </div>
-            {latestScan.scanSessionId ? <Link className="agent-secondary-link" to={'/admin/agent-logs?scanSessionId=' + encodeURIComponent(latestScan.scanSessionId)}>Xem kết quả từng mặt hàng <ArrowRight size={15}/></Link> :
+            {latestScan.scanSessionId ? <Link className="agent-secondary-link" to={'/admin/agent-logs?scanSessionId=' + encodeURIComponent(latestScan.scanSessionId) + '&view=session'}>Xem chi tiết phiên kiểm tra <ArrowRight size={15}/></Link> :
               <Link className="agent-secondary-link" to="/admin/agent-logs">Xem nhật ký <ArrowRight size={15}/></Link>}
           </div> : <p className="agent-intro">Chưa thấy phiên quét trong các hoạt động gần nhất. Mở Kho hàng để kiểm tra cả hai loại kho.</p>}
-      </Section>
-      <Section eyebrow="YÊU CẦU NHẬP HÀNG" title="Yêu cầu nhập do AI Agent tạo">
-        <div className="agent-overview-toolbar">
-          <p className="agent-intro">Các yêu cầu đã lưu, ưu tiên yêu cầu đang chờ duyệt.</p>
-          <label className="agent-inline-filter">Trạng thái
-            <select value={purchaseFilter} onChange={event => { setPurchaseFilter(event.target.value as typeof purchaseFilter); setRequestPage(1); }}>
-              <option value="OPEN">Đang xử lý</option><option value="PENDING">Chờ duyệt</option><option value="ALL">Tất cả</option>
-            </select>
-          </label>
-        </div>
-        {purchasingLoading ? <p className="agent-loading" role="status">Đang tải yêu cầu nhập...</p> : purchasingError ?
-          <p className="agent-error" role="alert">{purchasingError}</p> : !visibleRequests.length ?
-          <p className="agent-unavailable">Không có yêu cầu nhập do AI tạo phù hợp với bộ lọc.</p> :
-          <div className="agent-table-scroll"><table className="agent-table agent-business-table">
-            <thead><tr><th>Mặt hàng / yêu cầu</th><th>Số lượng đề nghị</th>{isAdmin && <th>Nhà cung cấp</th>}<th>Trạng thái</th><th>Thao tác</th></tr></thead>
-            <tbody>{visibleRequests.map(pr => <tr key={pr.id}>
-              <td><strong>{requestName(pr)}</strong><small>{pr.requestNumber || 'Yêu cầu nhập'} · {dateText(pr.createdAt || pr.created_at)}</small></td>
-              <td>{pr.items?.length ? pr.items.map(item => <div key={item.id}>{pr.items!.length > 1 && <span>{item.productName}: </span>}
-                {quantityText(String(item.quantity), (item.ingredientId ? item.purchaseUnit || item.inventoryUnit : item.inventoryUnit) || '')}</div>) : 'Xem chi tiết'}</td>
-              {isAdmin && <td>{pr.supplier?.name || 'Chưa có thông tin'}</td>}
-              <td><span className="agent-status" data-tone={pr.status === 'PENDING' ? 'warn' : ['APPROVED','SENT','RECEIVED','COMPLETED'].includes(pr.status) ? 'good' : 'neutral'}>{purchaseStatus[pr.status] || 'Cần xem chi tiết'}</span></td>
-              <td><Link className="agent-row-link" to={'/admin/purchase-requests/' + encodeURIComponent(pr.id)}>{isAdmin && pr.status === 'PENDING' ? 'Xem để duyệt' : 'Xem chi tiết'} <ArrowRight size={14}/></Link></td>
-            </tr>)}</tbody>
-          </table></div>}
-        {maxRequestPage > 1 && <nav className="agent-pager" aria-label="Phân trang yêu cầu nhập"><button type="button" className="agent-outline" disabled={safeRequestPage <= 1} onClick={() => setRequestPage(safeRequestPage - 1)}>Trang trước</button>
-          <span>{safeRequestPage} / {maxRequestPage}</span><button type="button" className="agent-outline" disabled={safeRequestPage >= maxRequestPage} onClick={() => setRequestPage(safeRequestPage + 1)}>Trang sau</button></nav>}
-        <Link className="agent-text-link" to="/admin/purchase-requests">Mở toàn bộ yêu cầu nhập hàng <ArrowRight size={15}/></Link>
       </Section>
       <div className="agent-next-actions">
         {isAdmin && <button type="button" className="agent-outline" onClick={() => changeView('analysis')}><Sparkles size={16}/> Phân tích nhu cầu nhập</button>}

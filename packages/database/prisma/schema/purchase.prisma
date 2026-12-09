@@ -24,8 +24,8 @@ model PurchaseRequest {
   notes          String?
   aiGenerated    Boolean               @default(false)
   totalAmount    Decimal               @default(0) @db.Decimal(12, 2)
-  requestedBy    String
-  requester      User                  @relation("PurchaseRequestRequestedBy", fields: [requestedBy], references: [id])
+  requestedBy    String?
+  requester      User?                 @relation("PurchaseRequestRequestedBy", fields: [requestedBy], references: [id], onDelete: Restrict)
   approvedBy     String?
   approver       User?                 @relation("PurchaseRequestApprovedBy", fields: [approvedBy], references: [id])
   approvedAt     DateTime?

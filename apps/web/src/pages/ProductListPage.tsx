@@ -140,9 +140,9 @@ export const ProductListPage: React.FC = () => {
   // Pagination Logic
   const totalItems = processedProducts.length;
   const totalPages = Math.ceil(totalItems / itemsPerPage);
-  useEffect(() => {
-    setCurrentPage((page) => Math.min(page, Math.max(totalPages, 1)));
-  }, [totalPages]);
+  if (currentPage > Math.max(totalPages, 1)) {
+    setCurrentPage(Math.max(totalPages, 1));
+  }
   const startIndex = (currentPage - 1) * itemsPerPage;
   const endIndex = Math.min(startIndex + itemsPerPage, totalItems);
   const paginatedProducts = processedProducts.slice(startIndex, endIndex);

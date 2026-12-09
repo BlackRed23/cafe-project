@@ -1,4 +1,4 @@
-import { prisma } from '@cafe-project/database';
+import { prisma, prepareInventoryAlert, readCommittedInventoryEventScope, type InventoryBusinessEvent } from '@cafe-project/database';
 import http from 'node:http';
 import https from 'node:https';
 import { URL } from 'node:url';
@@ -51,6 +51,7 @@ const AGENT_SERVICE_TIMEOUT_MS = Number.isSafeInteger(configuredTimeout) &&
 // The Agent process owns its workflow flags; API must not depend on copies
 // of those flags to allow sufficient time for a bounded scan response.
 const scanDeadline = (method: string, path: string) =>
+    method === 'POST' && path === '/internal/agent/ai-purchase-proposal' ? 1810000 :
     method === 'POST' && ['/internal/agent/scan-inventory', '/internal/agent/workflow-verification',
         '/internal/agent/business-event'].includes(path)
         ? Math.max(AGENT_SERVICE_TIMEOUT_MS, 180000) : AGENT_SERVICE_TIMEOUT_MS;
@@ -64,11 +65,36 @@ class AgentServiceError extends Error {
 export const resumeGraphPurchasing = (input: { scanSessionId: string; ingredientIds: string[] }, actorId: string) =>
     requestJson<unknown>('POST', '/internal/agent/graph-purchasing-resume', input, undefined, actorId);
 
-export const scanCommittedBusinessEvent = (triggerType: 'ORDER_STOCK_CONSUMED' | 'STOCKTAKE_APPROVED' |
-    'INGREDIENT_IMPORTED' | 'INGREDIENT_WASTE' | 'INVENTORY_IMPORTED' |
-    'INVENTORY_ADJUSTED' | 'PURCHASE_RECEIVED',
-    sourceId: string, actorId: string) => requestJson<unknown>('POST', '/internal/agent/business-event',
-    { triggerType, sourceId, actorId }, undefined, actorId);
+export const scanCommittedBusinessEvent = async (triggerType: InventoryBusinessEvent['triggerType'],
+    sourceId: string, actorId: string): Promise<unknown> => {
+    const event = { triggerType, sourceId, actorId };
+    // Validate the committed source and evaluate stock BEFORE contacting Agent.
+    // Skip safe stock without open purchasing work; deduplicate the event, not the shortage episode.
+    const scope = await readCommittedInventoryEventScope(prisma, event);
+    let pending = false;
+    for (const [kind, ids] of [['INGREDIENT', scope.ingredientIds], ['PRODUCT', scope.productIds]] as const) {
+        for (const id of ids) {
+            if (await prepareInventoryAlert(prisma, kind, id, event)) pending = true;
+        }
+    }
+    console.info('[AI_AGENT] Inventory event evaluated', { ...event, ...scope, qualified: pending });
+    if (!pending) return { status: 'NO_NEW_SHORTAGE', scans: [] };
+    if ((await prisma.systemSetting.findUnique({ where: { key: 'ai.enabled' } }))?.value === 'false') {
+        console.info('[AI_AGENT] Inventory event deferred: AI disabled', event);
+        return { status: 'DISABLED', scans: [] };
+    }
+    try {
+        const result = await requestJson<unknown>('POST', '/internal/agent/business-event', event, undefined, actorId);
+        console.info('[AI_AGENT] Inventory event response', { ...event, status: typeof result === 'object' && result !== null && 'status' in result ? result.status : 'UNKNOWN' });
+        return result;
+    } catch (error) {
+        // The durable PENDING/RUNNING episode survives service downtime;
+        // the existing scheduled scan can pick it up.
+        await agentFailureLogService.createServiceUnavailableLog({ triggerType, sourceId,
+            scope: 'ALL', ingredientIds: scope.ingredientIds, productIds: scope.productIds }, error, actorId);
+        throw error;
+    }
+};
 
 export const startWorkflowVerificationViaAgentService = async (ingredientId: string, actorId: string): Promise<unknown> => {
     try {
@@ -156,6 +182,12 @@ export type AgentInventoryScan = {
     scanSessionId?: string;
     agentWarning?: string;
 };
+
+export const aiPurchaseProposalStatusViaAgentService = (actorId: string) =>
+    requestJson<{ running: boolean; cooldownRemainingSeconds: number }>('GET', '/internal/agent/ai-purchase-proposal', undefined, undefined, actorId);
+
+export const proposePurchasesViaAgentService = (actorId: string) =>
+    requestJson<AgentInventoryScan>('POST', '/internal/agent/ai-purchase-proposal', {}, undefined, actorId);
 
 export const scanInventoryViaAgentService = async (input: ScanInventoryInput, userId?: string): Promise<AgentInventoryScan> => {
     try {

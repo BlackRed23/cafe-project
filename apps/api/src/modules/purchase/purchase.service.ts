@@ -200,7 +200,7 @@ export const buildPurchaseRequestAgentExplanation = (request: PurchaseRequestRec
     if (
         request.aiGenerated &&
         request.notes?.trim() &&
-        (request.notes.includes('chu ky nhap hang') || request.items.some((item) => Boolean(item.ingredientId)))
+        (request.notes.includes('chu ky nhap hang') || request.notes.includes('Tiêu hao bình quân quan sát 7/14/30 ngày') || request.items.some((item) => Boolean(item.ingredientId)))
     ) {
         return request.notes;
     }
@@ -221,11 +221,11 @@ export const buildPurchaseRequestAgentExplanation = (request: PurchaseRequestRec
             const conversionText = `1 ${conversion.purchaseUnit} = ${conversion.conversionQuantity} ${conversion.conversionTargetUnit}`;
             const purchaseText = `${conversion.purchaseQuantity} ${conversion.purchaseUnit} = ${conversion.convertedQuantity} ${inventoryUnit}`;
 
-            return `${itemLabel} ${productName} hiện còn ${stockText}, thấp hơn hoặc bằng ngưỡng tối thiểu ${thresholdText}.
+            return `${itemLabel} ${productName}: tồn kho hiện tại ${stockText}, ngưỡng tối thiểu ${thresholdText}.
 
-Nhu cầu bổ sung tối thiểu là ${neededText}. Theo quy cách nhập hàng của nhà cung cấp: ${conversionText}.
+Số lượng ghi trên yêu cầu là ${neededText}. Theo quy cách nhập hàng của nhà cung cấp: ${conversionText}.
 
-Vì vậy hệ thống làm tròn theo quy cách nhập hàng và đề xuất nhập ${purchaseText} để đảm bảo đủ hàng và đúng quy cách nhập.`;
+Lượng đặt theo yêu cầu: ${purchaseText}. Chưa có căn cứ tính nhu cầu ban đầu được lưu trong phần giải thích này; không thể xác nhận cách Agent tính ra số lượng trên từ tồn kho hiện tại.`;
         }
 
         return `${itemLabel} ${productName} hiện còn ${stockText}, thấp hơn hoặc bằng ngưỡng tối thiểu ${thresholdText}.

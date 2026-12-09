@@ -17,7 +17,7 @@ const isProductImageId = (publicId: string) =>
     publicId.startsWith(PRODUCT_IMAGE_FOLDER + '/') &&
     publicId.length > PRODUCT_IMAGE_FOLDER.length + 1 &&
     !publicId.split('/').some(part => !part || part === '.' || part === '..') &&
-    !/[?#\\\u0000-\u001f]/.test(publicId);
+    !/[?#\\]/.test(publicId) && !Array.from(publicId).some(char => char.charCodeAt(0) <= 31);
 
 export const extractCloudinaryPublicId = (imageUrl: string | null | undefined): string | null => {
     if (!imageUrl) return null;

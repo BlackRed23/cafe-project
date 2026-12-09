@@ -553,7 +553,7 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                             diagnostic = event;
                             console.info('[AgentLLM]', JSON.stringify({ graphId, requestId: request.requestId,
                                 providerRequestId: event.requestId, status: event.validationStatus,
-                                httpStatus: event.httpStatus, selectedTool: event.selectedTool,
+                                httpStatus: event.httpStatus, errorCode: event.errorCode, selectedTool: event.selectedTool,
                                 toolCallsCount: event.toolCallsCount, durationMs: event.durationMs,
                                 argumentsValidation: event.argumentsValidation,
                                 dynamicPlanValidation: event.dynamicPlanValidation }));

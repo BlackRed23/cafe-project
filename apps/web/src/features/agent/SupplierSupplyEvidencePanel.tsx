@@ -18,10 +18,16 @@ export function SupplierSupplyEvidencePanel({ mappingId }: { mappingId: string }
   const [reference, setReference] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [request, setRequest] = useState({ mappingId, refresh });
+  if (request.mappingId !== mappingId || request.refresh !== refresh) {
+    setRequest({ mappingId, refresh });
+    setLoading(true);
+    setError("");
+    if (request.mappingId !== mappingId) setData(null);
+  }
   const lock = useRef(false);
   useEffect(() => {
     let active = true;
-    setLoading(true); setError("");
     suppliersApi.getSupplyEvidence(mappingId).then(value => {
       if (active) setData(value);
     }).catch(() => {
@@ -86,7 +92,7 @@ export function SupplierSupplyEvidencePanel({ mappingId }: { mappingId: string }
             setPacks(e.target.value); if (e.target.value === "0") setDelivery("");
           }} />
           {Number(packs) > 0 && <Input label="Ngày, giờ giao đã xác nhận" type="datetime-local" value={delivery} onChange={e => setDelivery(e.target.value)} />}
-          <Input label="Xác nhận có hiệu lực đến" type="datetime-local" value={validUntil} onChange={e => setValidUntil(e.target.value)} />
+          <Input label="Báo giá / xác nhận cung ứng có hiệu lực đến" type="datetime-local" value={validUntil} onChange={e => setValidUntil(e.target.value)} />
         </>}
         <Input label={"Hạn sử dụng còn lại tối thiểu khi nhận (ngày)" + (kind === "CONFIRMATION" ? " — nếu đã xác nhận" : "")}
           type="number" min="1" max="3650" step="1" value={shelf} onChange={e => setShelf(e.target.value)} />

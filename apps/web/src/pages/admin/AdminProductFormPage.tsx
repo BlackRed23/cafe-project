@@ -13,6 +13,8 @@ import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { productFailure, validateProduct } from "../../features/products/productFeedback";
 import "../../features/products/products.css";
 import { formatCurrency } from "../../utils/formatCurrency";
+import { saleUnavailableMessage } from "../../utils/productStock";
+import type { Product } from "../../types/product.types";
 import {
   ArrowLeft,
   Save,
@@ -46,6 +48,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
   const [imageUrl, setImageUrl] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [isActive, setIsActive] = useState(false);
+  const [loadedProduct, setLoadedProduct] = useState<Product | null>(null);
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState<string>();
   const [nutritionFacts, setNutritionFacts] = useState("");
   const [usageInstructions, setUsageInstructions] = useState("");
@@ -62,7 +65,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
   const [isSavingRecipe, setIsSavingRecipe] = useState(false);
   const [createdProductId, setCreatedProductId] = useState<string | null>(null);
   const [isFinishingRecipeSetup, setIsFinishingRecipeSetup] = useState(false);
-  const activateAfterRecipe = useRef(false);
+  const [activateAfterRecipe, setActivateAfterRecipe] = useState(false);
 
   const [errors, setErrors] = useState<ReturnType<typeof validateProduct>>({});
   const [apiError, setApiError] = useState<string | null>(null);
@@ -89,6 +92,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
         setIsFetching(true);
         try {
           const product = await productsApi.getProductById(id);
+          setLoadedProduct(product);
           setExpectedUpdatedAt(product.updatedAt);
           setName(product.name);
           setSku(product.sku ?? "");
@@ -99,6 +103,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
           setUnit(isAllowedSaleUnit(product.unit) ? product.unit : "");
           setImageUrl(product.imageUrl || "");
           setSelectedImage(null);
+          setPreviewUrl("");
           setRemoveImage(false);
           setImageUploadError(null);
           setCategoryId(product.category_id || product.categoryId || "");
@@ -124,14 +129,9 @@ const LegacyAdminProductFormPage: React.FC = () => {
   }, [id, isEdit, addToast]);
 
   useEffect(() => {
-    if (!selectedImage) {
-      setPreviewUrl("");
-      return;
-    }
-    const url = URL.createObjectURL(selectedImage);
-    setPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [selectedImage]);
+    if (!previewUrl) return;
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
 
   const handleImageChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -156,12 +156,14 @@ const LegacyAdminProductFormPage: React.FC = () => {
     }
 
     setSelectedImage(file);
+    setPreviewUrl(URL.createObjectURL(file));
   };
 
   const handleRemoveDisplayedImage = () => {
     setImageUploadError(null);
     if (selectedImage) {
       setSelectedImage(null);
+      setPreviewUrl("");
     } else if (imageUrl) {
       setRemoveImage(true);
     }
@@ -209,9 +211,10 @@ const LegacyAdminProductFormPage: React.FC = () => {
       if (isEdit && id) {
         const saved = await productsApi.updateProduct(id, { ...payload, expectedUpdatedAt: expectedUpdatedAt! }, selectedImage ?? undefined);
         setExpectedUpdatedAt(saved.updatedAt);
+        if (saved.isActive && saved.canSell === false) addToast("warning", "Đã lưu cho phép bán, nhưng sản phẩm đang tạm ngưng: " + saleUnavailableMessage(saved));
       } else if (requiresRecipe === true) {
         const saved = await productsApi.createProduct({ ...payload, isActive: false }, selectedImage ?? undefined);
-        activateAfterRecipe.current = isActive;
+        setActivateAfterRecipe(isActive);
         setCreatedProductId(saved.id);
         setIsSaved(true);
         confirmed = true;
@@ -242,7 +245,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
     if (!active || !createdProductId || isFinishingRecipeSetup) return;
     setIsFinishingRecipeSetup(true);
     try {
-      if (activateAfterRecipe.current) {
+      if (activateAfterRecipe) {
         const latest = await productsApi.getProductById(createdProductId);
         if (!latest.updatedAt) {
           const message = "Không nhận được phiên bản sản phẩm mới nhất. Tải lại sản phẩm trước khi bật bán.";
@@ -250,9 +253,14 @@ const LegacyAdminProductFormPage: React.FC = () => {
           addToast("error", message);
           return;
         }
-        await productsApi.updateProduct(createdProductId, { expectedUpdatedAt: latest.updatedAt, isActive: true });
+        const saved = await productsApi.updateProduct(createdProductId, { expectedUpdatedAt: latest.updatedAt, isActive: true });
+        if (saved.canSell === false) {
+          addToast("warning", "Đã bật quyền bán, nhưng sản phẩm đang tạm ngưng: " + saleUnavailableMessage(saved));
+          navigate("/admin/products?group=PREPARED", { replace: true });
+          return;
+        }
       }
-      addToast("success", activateAfterRecipe.current
+      addToast("success", activateAfterRecipe
         ? "Đã tạo sản phẩm pha chế, lưu công thức hợp lệ và bật bán."
         : "Đã tạo sản phẩm pha chế và lưu công thức hợp lệ.");
       navigate("/admin/products?group=PREPARED", { replace: true });
@@ -311,7 +319,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
           {apiError && <Alert tone="danger" title="Chưa thể lưu sản phẩm">{apiError}</Alert>}
           {createdProductId && <Alert tone="info" title="Hoàn tất sản phẩm pha chế">
             Sản phẩm đã được lưu ở trạng thái ngưng bán. Tạo và lưu một công thức có ít nhất một nguyên liệu đang hoạt động, định lượng hợp lệ và sản lượng lớn hơn 0 để hoàn tất.
-            {activateAfterRecipe.current ? " Sau khi công thức hợp lệ, sản phẩm sẽ được bật bán tự động." : " Sản phẩm sẽ tiếp tục ở trạng thái ngưng bán."}
+            {activateAfterRecipe ? " Sau khi công thức hợp lệ, sản phẩm sẽ được bật bán tự động." : " Sản phẩm sẽ tiếp tục ở trạng thái ngưng bán."}
             {isFinishingRecipeSetup && <span role="status"> Đang kiểm tra và hoàn tất sản phẩm…</span>}
           </Alert>}
           {(needsReload || (isEdit && !expectedUpdatedAt)) && (
@@ -493,12 +501,13 @@ const LegacyAdminProductFormPage: React.FC = () => {
                 <div className="w-10 h-5.5 bg-slate-200 peer-focus:ring-2 peer-focus:ring-amber-700/20 rounded-full peer peer-checked:bg-amber-700 peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border after:rounded-full after:h-4.5 after:w-4.5 after:transition-all" />
               </label>
               <label htmlFor="isActive" className="text-sm font-medium text-slate-700 cursor-pointer">
-                Bật bán · máy chủ kiểm tra điều kiện công thức
+                Cho phép bán khi đủ điều kiện
               </label>
               <span className={`ml-auto text-xs font-semibold px-2 py-0.5 rounded-full ${isActive ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
-                {isActive ? "Đang bán" : "Ngưng bán"}
+                {isActive ? "Cho phép bán" : "Ngưng bán"}
               </span>
             </div>
+            {isActive && loadedProduct?.saleUnavailableReason && <Alert tone="warning" title="Sản phẩm chưa thể bán">{saleUnavailableMessage(loadedProduct)}. Hệ thống sẽ tự cho phép bán khi đủ điều kiện và ADMIN vẫn bật bán.</Alert>}
 
             {/* Additional details section */}
             <div className="pt-6 border-t border-slate-200/80 space-y-5">

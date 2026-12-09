@@ -28,6 +28,31 @@ function explanation(e:unknown):string{
 const status=(text:string)=>({CREATED:'Đã lập đơn — chưa gửi đặt hàng',SANDBOX_SENT:'Đã ghi nhận gửi thử — chưa đặt hàng thật',SMTP_SUBMITTED:'Máy chủ thư đã tiếp nhận — chờ nhà cung cấp phản hồi',DISPATCH_UNKNOWN:'Chưa rõ kết quả gửi',CONFIRMED:'Đã xác nhận giao hàng',PARTIALLY_RECEIVED:'Nhận một phần',RECEIVED:'Đã nhận đủ hàng',COMPLETED:'Hoàn tất',CANCELLED:'Đã hủy',REJECTED:'Đã từ chối',CANCELLATION_PENDING:'Đang chờ xử lý đề nghị hủy',MATCHED:'Khớp',DISPUTED:'Có chênh lệch',HELD:'Đang giữ để xử lý',UNSETTLED:'Chưa đối soát công nợ',PENDING_POLICY_REVIEW:'Chờ xem xét điều kiện xử lý'} as Record<string,string>)[text]??'Cần xem chi tiết';
 const discrepancyLabel=(value:string)=>({OVER_DELIVERY:'Giao vượt số lượng',WRONG_INGREDIENT:'Giao sai mặt hàng',DAMAGED:'Hàng hư hỏng',SHELF_LIFE:'Hạn sử dụng không đạt'} as Record<string,string>)[value]??'Sai lệch khác';
 const businessDate=(value:string)=>new Date(value).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'});
+function PurchaseProgress({order}:{order:PurchasingOrder}) {
+  const submitted = ['SMTP_SUBMITTED','CONFIRMED','PARTIALLY_RECEIVED','RECEIVED','COMPLETED'].includes(order.status);
+  const confirmed = ['CONFIRMED','PARTIALLY_RECEIVED','RECEIVED','COMPLETED'].includes(order.status);
+  const received = ['RECEIVED','COMPLETED'].includes(order.status);
+  const stopped = ['CANCELLED','REJECTED','CANCELLATION_PENDING','DISPATCH_UNKNOWN','SANDBOX_SENT'].includes(order.status);
+  const steps = [
+    {title:'Duyệt yêu cầu nhập hàng',done:true},
+    {title:'Xác nhận nhà cung cấp',done:true},
+    {title:'Lập đơn mua',done:true},
+    {title:'Gửi email đặt hàng',done:submitted},
+    {title:'Xác nhận giao hàng',done:confirmed},
+    {title:'Nhận hàng và nhập kho',done:received},
+  ];
+  const current = steps.findIndex(step=>!step.done);
+  return <ol aria-label="Tiến độ đơn mua" className="space-y-0 py-3">
+    {steps.map((step,index)=>{
+      const active = !stopped && index===current;
+      return <li key={step.title} aria-current={active?'step':undefined} className="relative flex gap-3 pb-5 last:pb-0">
+        {index<steps.length-1&&<span aria-hidden="true" className={`absolute left-[15px] top-8 h-[calc(100%-32px)] w-0.5 ${step.done?'bg-emerald-500':'bg-slate-300'}`}/>}
+        <span className={`z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${step.done?'bg-emerald-600 text-white':active?'bg-[var(--admin-primary)] text-[var(--admin-on-primary)]':'bg-slate-100 text-slate-500'}`}>{step.done?'✓':index+1}</span>
+        <div><strong>{step.title}</strong><p className="text-xs text-[var(--admin-muted)]">{step.done?'Đã hoàn thành':index===5&&order.status==='PARTIALLY_RECEIVED'?'Đã nhận một phần':active?'Đang thực hiện':'Chưa xác nhận hoàn thành'}</p></div>
+      </li>;
+    })}
+  </ol>;
+}
 const eventDetails=(value:unknown):Record<string,unknown>=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
 const detailText=(value:unknown)=>typeof value==='string'&&value.trim()?value.trim():null;
 function purchaseHistoryText(event:PurchasingOrder['events'][number]){
@@ -111,7 +136,12 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
   const [ingredients,setIngredients]=useState<Ingredient[]>([]);
   const [reason,setReason]=useState('');
   const [evidence,setEvidence]=useState('');
-  const [tab,setTab]=useState<'po'|'receipt'|'discrepancy'|'return'|'invoice'>('po');
+  const defaultTab = view==='reconciliation'?(isAdmin?'invoice':'discrepancy'):(isAdmin?'po':'receipt');
+  const [tab,setTab]=useState<'po'|'receipt'|'discrepancy'|'return'|'invoice'>(defaultTab);
+  const [tabContext,setTabContext]=useState({view,isAdmin});
+  if(tabContext.view!==view||tabContext.isAdmin!==isAdmin){
+    setTabContext({view,isAdmin});setTab(defaultTab);
+  }
   const [receiptDraft,setReceiptDraft]=useState<Record<string,ReceiptDraft>>({});
   const [invoiceNo,setInvoiceNo]=useState('');
   const [receiptNote,setReceiptNote]=useState('');
@@ -136,9 +166,8 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
     setListLoading(true);setListError('');
     try{setOrders(await purchasingApi.listOrders());}catch{setListError('Không thể tải danh sách đơn mua. Vui lòng thử lại.');}finally{setListLoading(false);}
   };
-  useEffect(()=>{void refreshOrders();},[isAdmin,isStaff]);
+  useEffect(()=>{let active=true;void Promise.resolve().then(()=>{if(active)return refreshOrders();});return()=>{active=false;};},[isAdmin,isStaff]);
   useEffect(()=>{onLockChange?.(busy||!!pending);},[busy,pending,onLockChange]);
-  useEffect(()=>{setTab(view==='reconciliation'?(isAdmin?'invoice':'discrepancy'):(isAdmin?'po':'receipt'));},[view,isAdmin]);
   useEffect(()=>{
     let alive=true;
     ingredientsApi.getIngredients().then(v=>{if(alive)setIngredients(v.filter(i=>i.isActive));}).catch(()=>{});
@@ -174,7 +203,7 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
       setConfirmed(false);
     }catch(e){setError(explanation(e));}finally{setBusy(false);}
   };
-  useEffect(()=>{const id=params.get('po');if(id)void loadOrder(id);},[]);
+  useEffect(()=>{let active=true;const id=params.get('po');if(id)void Promise.resolve().then(()=>{if(active)return loadOrder(id);});return()=>{active=false;};},[]);
   async function execute(p:Pending){
     if(guard.current)return;
     guard.current=true;setBusy(true);setPending(p);setReconciled(false);setError('');setResult('');
@@ -222,13 +251,13 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
       quantityOrdered:i.quantityOrdered,quantityReceived:i.quantityReceived,unit:i.unit,
     })),
   }:null);
-  const hasPackagedItems=receiptOrder?.items.some(item=>!item.ingredientId)??false;
-  const canConfirmDelivery=!!order&&!hasPackagedItems&&order.status==='SMTP_SUBMITTED';
+  const staffPackagedBlocked=!isAdmin&&(receiptOrder?.items.some(item=>!item.ingredientId)??false);
+  const canConfirmDelivery=!!order&&order.status==='SMTP_SUBMITTED';
   const canRejectOrder=!!order&&['CREATED','SANDBOX_SENT','DISPATCH_UNKNOWN','SMTP_SUBMITTED','CONFIRMED'].includes(order.status)&&order.items.every(i=>i.quantityReceived===0);
   const canCancelOrder=order?.status==='CREATED';
   const canRequestCancellation=!!order&&['SANDBOX_SENT','DISPATCH_UNKNOWN','SMTP_SUBMITTED','CONFIRMED','PARTIALLY_RECEIVED'].includes(order.status);
   const hasDeliveryAction=canConfirmDelivery||canRejectOrder||canCancelOrder||canRequestCancellation;
-  const canReceiveOrder=!!receiptOrder&&!hasPackagedItems&&['CONFIRMED','PARTIALLY_RECEIVED'].includes(receiptOrder.status)&&receiptOrder.items.some(i=>i.quantityOrdered>i.quantityReceived);
+  const canReceiveOrder=!!receiptOrder&&!staffPackagedBlocked&&['CONFIRMED','PARTIALLY_RECEIVED'].includes(receiptOrder.status)&&receiptOrder.items.some(i=>i.quantityOrdered>i.quantityReceived);
   const itemName=(item:Pick<PurchasingOrderItem,'ingredientId'|'requestItem'>)=>
     item.requestItem?.ingredient?.name??item.requestItem?.product?.name??item.requestItem?.inventory?.product.name??
     ingredients.find(v=>v.id===item.ingredientId)?.name??item.ingredientId??'Sản phẩm đóng gói';
@@ -242,7 +271,7 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
   });
   function submitReceipt(){
     if(!receiptOrder)return;
-    if(hasPackagedItems)return setError('Chưa hỗ trợ nhập kho theo đơn mua sản phẩm đóng gói.');
+    if(!canReceiveOrder)return setError('Đơn mua chưa đủ điều kiện nhận hàng.');
     const items:PurchasingReceipt['items']=[];
     for(const [id,line] of Object.entries(receiptDraft)){
       if(!line.qty.trim()&&!line.batches.some(b=>b.quantity.trim()))continue;
@@ -306,10 +335,10 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
       <nav className="pur-tabs" aria-label="Nghiệp vụ đơn mua">{(['po','receipt','discrepancy','return','invoice'] as const).filter(t=>view==='orders'?t==='po'&&isAdmin||t==='receipt':t==='discrepancy'||isAdmin&&(t==='return'||t==='invoice')).map(t=>
         <button key={t} className={tab===t?'active':''} onClick={()=>{setTab(t);if(!pending){setConfirmed(false);setReason('');setEvidence('');}}}>{({po:'Đặt hàng & giao hàng',receipt:'Nhận hàng & nhập kho',discrepancy:'Sai lệch',return:'Trả hàng',invoice:'Hóa đơn'})[t]}</button>)}</nav>
       {tab==='po'&&isAdmin&&order&&<div className="pur-form"><h2>Tiến độ đặt hàng và giao hàng</h2>
-        {hasPackagedItems&&<p className="pur-warning">Đã lập được đơn mua sản phẩm đóng gói. Bước gửi đơn, xác nhận giao hàng và nhập kho chưa được hỗ trợ; chưa đặt hàng với nhà cung cấp.</p>}
-        {!hasPackagedItems&&order.status==='CREATED'&&<p className="pur-warning">Đơn mua mới được lập, chưa gửi đặt hàng. <Link to={'/admin/purchase-requests/'+encodeURIComponent(order.purchaseRequestId)} className="underline font-semibold">Xem và gửi email đặt hàng</Link> trước khi xác nhận giao hàng.</p>}
-        {!hasPackagedItems&&['SANDBOX_SENT','DISPATCH_UNKNOWN'].includes(order.status)&&<p className="pur-warning">Chưa có kết quả gửi email thật được xác nhận. Cần đối soát tại chi tiết yêu cầu nhập hàng; không gửi lại hoặc xác nhận giao hàng khi chưa rõ kết quả.</p>}
-        {!hasPackagedItems&&order.status==='SMTP_SUBMITTED'&&<p>Máy chủ gửi thư đã tiếp nhận email. Chỉ xác nhận giao hàng sau khi nhà cung cấp phản hồi đồng ý cung ứng.</p>}
+        <PurchaseProgress order={order}/>
+        {order.status==='CREATED'&&<p className="pur-warning">Đơn mua mới được lập, chưa gửi đặt hàng. <Link to={'/admin/purchase-requests/'+encodeURIComponent(order.purchaseRequestId)} className="underline font-semibold">Xem và gửi email đặt hàng</Link> trước khi xác nhận giao hàng.</p>}
+        {['SANDBOX_SENT','DISPATCH_UNKNOWN'].includes(order.status)&&<p className="pur-warning">Chưa có kết quả gửi email thật được xác nhận. Kiểm tra trạng thái email tại đơn mua; không gửi lại hoặc xác nhận giao hàng khi chưa rõ kết quả.</p>}
+        {order.status==='SMTP_SUBMITTED'&&<p>Máy chủ gửi thư đã tiếp nhận email. Chỉ xác nhận giao hàng sau khi nhà cung cấp phản hồi đồng ý cung ứng.</p>}
         {['RECEIVED','COMPLETED'].includes(order.status)&&<p className="pur-success">Đã nhận đủ hàng theo đơn mua. Xem lịch sử nhập kho và đối soát hóa đơn nếu cần. Không cần xác nhận giao hàng lại.</p>}
         {['CONFIRMED','PARTIALLY_RECEIVED'].includes(order.status)&&<p className="pur-success">Đã xác nhận nhà cung cấp đồng ý giao hàng. Chuyển sang Nhận hàng &amp; nhập kho để ghi nhận lượng thực nhận.</p>}
         {['CANCELLED','REJECTED','CANCELLATION_PENDING'].includes(order.status)&&<p className="pur-warning">{status(order.status)}. Xem lịch sử để biết lý do.</p>}
@@ -329,8 +358,8 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
         </div>}
       </div>}
       {tab==='receipt'&&<div className="pur-form"><h2>Nhận hàng theo lô</h2><p>Chỉ nhập kho hàng thực nhận đạt yêu cầu. Có thể nhận từng đợt, không nhập quá số lượng còn lại của đơn mua.</p>
-        {hasPackagedItems&&<p className="pur-warning">Chưa hỗ trợ nhập kho theo đơn mua sản phẩm đóng gói.</p>}
-        {!canReceiveOrder&&!hasPackagedItems&&<p className={['RECEIVED','COMPLETED'].includes(receiptOrder.status)?'pur-success':'pur-warning'}>{['RECEIVED','COMPLETED'].includes(receiptOrder.status)?'Đã nhận đủ hàng. Không cần lập thêm phiếu nhập.':'Đơn mua chưa đủ điều kiện nhận thêm hàng. Xem trạng thái đặt hàng và giao hàng.'}</p>}
+        {staffPackagedBlocked&&<p className="pur-warning">Liên hệ quản lý để nhận hàng theo đơn mua sản phẩm đóng gói.</p>}
+        {!canReceiveOrder&&!staffPackagedBlocked&&<p className={['RECEIVED','COMPLETED'].includes(receiptOrder.status)?'pur-success':'pur-warning'}>{['RECEIVED','COMPLETED'].includes(receiptOrder.status)?'Đã nhận đủ hàng. Không cần lập thêm phiếu nhập.':'Đơn mua chưa đủ điều kiện nhận thêm hàng. Xem trạng thái đặt hàng và giao hàng.'}</p>}
         {canReceiveOrder&&<>{receiptOrder.items.filter(i=>remaining(i)>0).map(i=><fieldset key={i.id}><legend>{itemName(i)} · Còn {remaining(i)} {i.unit}</legend>
           <label>Lượng thực nhận<input type="number" step="1" min="1" max={remaining(i)} value={receiptDraft[i.id]?.qty??''} onChange={e=>setReceiptDraft(old=>({...old,[i.id]:{id:i.id,qty:e.target.value,batches:old[i.id]?.batches??[]}}))}/></label>
           {(receiptDraft[i.id]?.batches??[]).map((b,j)=><div className="pur-batch" key={j}><label>Mã lô<input value={b.batchCode} onChange={e=>updateLine(i.id,j,{batchCode:e.target.value})}/></label><label>Hạn sử dụng<input type="date" value={b.expirationDate} onChange={e=>updateLine(i.id,j,{expirationDate:e.target.value})}/></label><label>SL lô<input type="number" min="1" step="1" value={b.quantity} onChange={e=>updateLine(i.id,j,{quantity:e.target.value})}/></label><button type="button" onClick={()=>setReceiptDraft(old=>({...old,[i.id]:{...old[i.id],batches:old[i.id].batches.filter((_,index)=>index!==j)}}))}>Bỏ lô</button></div>)}

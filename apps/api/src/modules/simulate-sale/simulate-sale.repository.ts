@@ -328,6 +328,7 @@ export const simulateSaleRepository = {
                             performedBy: userId,
                             type: InventoryTransactionType.ADJUSTMENT,
                             quantity: gRestoredQty,
+                            referenceType: 'SimulationRestore', referenceId: originalTransaction.id,
                             reason: `Khôi phục mô phỏng bán ${gMarker}${gTxn.id !== originalTransaction.id ? ` ${marker}` : ''}`
                         }
                     });
@@ -389,6 +390,7 @@ export const simulateSaleRepository = {
                     productId: originalTransaction.productId,
                     type: InventoryTransactionType.ADJUSTMENT,
                     quantity: restoredQuantity,
+                    referenceType: 'SimulationRestore', referenceId: originalTransaction.id,
                     reason: { contains: marker }
                 }
             });
@@ -422,6 +424,8 @@ export const simulateSaleRepository = {
                     type: InventoryTransactionType.ADJUSTMENT,
                     quantity: restoredQuantity,
                     legacyBatchId: batch.id,
+                    referenceType: 'SimulationRestore',
+                    referenceId: originalTransaction.id,
                     reason: `Khôi phục mô phỏng bán ${marker}`
                 }
             });

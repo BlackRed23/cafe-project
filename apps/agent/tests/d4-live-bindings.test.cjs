@@ -64,7 +64,17 @@ function fakeDb({ mutate } = {}) {
             reads++; return where.id === data.order.id ? data.order : null;
         }},
         inventoryTransaction: { findMany: async () => {
-            reads++; return Array.from({length: 30}, () => ({ quantity: D(-1000) }));
+            reads++; return Array.from({length: 30}, (_, i) => ({
+                id: `movement-${i}`, ingredientId: data.ingredient.id, productId: null,
+                quantity: D(-1000), createdAt: past(), referenceId: `order-${i}`, orderItemId: `item-${i}`
+            }));
+        }},
+        orderItem: { findMany: async ({where}) => {
+            reads++; return where.id.in.map(id => ({
+                id, orderId: id.replace('item-', 'order-'), recipeId: 'recipe-milk',
+                consumptionStatus: 'COMMITTED', committedAt: past(), attemptType: 'SALE',
+                originalItemId: null, order: {stockDeductedAt: past()}
+            }));
         }},
         supplierIngredient: { findMany: async () => { reads++; return [data.supplier]; }},
         systemSetting: { findUnique: async ({where}) => {
@@ -167,6 +177,10 @@ test('reorder fails closed on missing policy, stale/expired lots or forged ledge
     const noPolicy = fakeDb();
     noPolicy.db.systemSetting.findUnique = async () => null;
     await assert.rejects(() => createD4LiveToolBindings(['milk-demo'], noPolicy.db)
+        .reorder({ingredientId:'milk-demo'}), /D4_BACKEND_READ_UNVERIFIED/);
+    const forged = fakeDb();
+    forged.db.orderItem.findMany = async () => [];
+    await assert.rejects(() => createD4LiveToolBindings(['milk-demo'], forged.db)
         .reorder({ingredientId:'milk-demo'}), /D4_BACKEND_READ_UNVERIFIED/);
 });
 

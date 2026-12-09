@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CalendarDays, Coffee, Info, Package, Play, Plus, RefreshCw, Shuffle, Trash2 } from "lucide-react";
+import { CalendarDays, Coffee, Package, Play, Plus, RefreshCw, Shuffle, Trash2 } from "lucide-react";
 import { simulateSaleApi } from "../../api/simulateSale.api";
 import type { PendingRestore, SimulationDay, SimulationItem, SimulationPreview, SimulationResult, SellableSimulationProduct } from "../../api/simulateSale.api";
 import { getErrorMessage } from "../../api/client";
@@ -266,17 +266,12 @@ export const AdminSimulateSalePage = () => {
         <div>
           <p className="mb-1 text-xs font-semibold uppercase tracking-widest text-[var(--admin-accent)]">Công cụ kiểm thử</p>
           <h1 className="text-2xl font-bold tracking-tight text-[var(--admin-ink)]">Mô phỏng bán hàng</h1>
-          <p className="mt-1 text-sm text-[var(--admin-muted)]">Tạo kịch bản bán hàng, đối chiếu biến động kho và khôi phục giao dịch mô phỏng.</p>
         </div>
         <Button variant="outline" className="text-[var(--admin-ink)]! hover:bg-[var(--admin-soft)]! hover:text-[var(--admin-ink)]!" onClick={refresh} disabled={!!busy || !!confirmation} isLoading={busy === "refresh"}>
           <RefreshCw size={16} className="mr-2" /> Tải lại dữ liệu
         </Button>
       </header>
 
-      <div className="flex items-start gap-3 rounded-xl border border-[light-dark(#b59a60,#af9359)] bg-[light-dark(#fff6df,#40341e)] p-4 text-sm text-[light-dark(#785009,#f0cd87)]">
-        <Info size={20} className="mt-0.5 shrink-0" />
-        <div><strong>Công cụ ngoài luồng bán hàng thực tế.</strong> Apply cập nhật kho đang sử dụng, chỉ dùng trên dữ liệu kiểm thử. Không tạo đơn hàng, thanh toán hay doanh thu, không gọi Agent trực tiếp. Ngày kịch bản là nhãn mô phỏng; thời điểm ghi kho và điều kiện lô hàng vẫn theo thực tế.</div>
-      </div>
       {catalogError && <div role="alert" className="rounded-xl border border-[light-dark(#cd8e98,#bc7b86)] bg-[light-dark(#fff0f1,#47272e)] p-3 text-sm text-[light-dark(#9f1239,#ffb5bf)]">{catalogError}</div>}
       {error && <div role="alert" className="rounded-xl border border-[light-dark(#cd8e98,#bc7b86)] bg-[light-dark(#fff0f1,#47272e)] p-3 text-sm text-[light-dark(#9f1239,#ffb5bf)]">{error}</div>}
       {reconcile && <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[light-dark(#b59a60,#af9359)] bg-[light-dark(#fff6df,#40341e)] p-3 text-sm text-[var(--admin-accent)]">

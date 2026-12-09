@@ -13,9 +13,9 @@ done
 exec 9>.azure-deploy.lock
 flock 9
 [[ "$(git rev-parse HEAD)" == "$DEPLOY_SHA" ]] || exit 2
-git fetch origin main
-[[ "$(git rev-parse origin/main)" == "$DEPLOY_SHA" ]] || {
-  echo 'Deployment superseded by newer main commit' >&2; exit 2;
+git fetch origin production
+[[ "$(git rev-parse origin/production)" == "$DEPLOY_SHA" ]] || {
+  echo 'Deployment superseded by newer production commit' >&2; exit 2;
 }
 
 compose=(docker compose -f docker-compose.yml -f deploy/compose.azure.yml)

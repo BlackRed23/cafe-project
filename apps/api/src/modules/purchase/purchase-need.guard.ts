@@ -72,7 +72,7 @@ export async function ensureNoProductPurchaseInProgress(tx: Tx, inventoryId: str
  * The caller must establish actual Backend ADMIN/service permissions first.
  */
 export async function verifyAndLockAutomaticNeed(
-    tx: Tx, ingredientId: string
+    tx: Tx, ingredientId: string, options: { includeThreshold?: boolean; reviewOnly?: boolean } = {}
 ): Promise<VerifiedPurchaseNeed> {
     await lockAutomaticIngredientSource(tx, ingredientId);
     const ingredient = await tx.ingredient.findUnique({
@@ -124,7 +124,9 @@ export async function verifyAndLockAutomaticNeed(
     // A still-open PO is NOT physical stock. Without a verified supplier ETA /
     // policy, an automated second commitment is unsafe, even if not all
     // shortage is covered. Manual ADMIN review remains a separate workflow.
-    if (inbound.gt(0) || available.gte(threshold)) return conflict(AI_LN_STALE_SOURCE);
+    if (!options.reviewOnly && (inbound.gt(0) ||
+        (options.includeThreshold ? available.gt(threshold) : available.gte(threshold))))
+        return conflict(AI_LN_STALE_SOURCE);
 
     const active = await tx.purchaseRequestItem.findFirst({
         where: {
@@ -132,7 +134,7 @@ export async function verifyAndLockAutomaticNeed(
             request: { status: { in: ['PENDING', 'APPROVED', 'SENT'] } }
         }, select: { requestId: true }
     });
-    if (active) return conflict(AI_LN_DUPLICATE_NEED);
+    if (active && !options.reviewOnly) return conflict(AI_LN_DUPLICATE_NEED);
 
     // Persisted purchaseRequest + ingredient advisory lock is the existing
     // durable claim during its active lifecycle. It is *not* globally unique

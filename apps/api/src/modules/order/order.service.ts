@@ -9,7 +9,7 @@ import type {
     OrderFiltersInput,
     OrderStatusInput
 } from './order.validator';
-import { scanInventoryViaAgentService, createAgentLogViaAgentService } from '../agent/agent.client';
+import { createAgentLogViaAgentService } from '../agent/agent.client';
 
 export type OrderDto = ReturnType<typeof toOrderDto>;
 

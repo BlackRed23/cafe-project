@@ -44,8 +44,9 @@ export async function readDemandLedger(
     itemType: DemandItemType, itemId: string | readonly string[],
     windowStart: Date, windowEnd: Date
 ) {
-    const { referenceId: _referenceId, orderItemId: _orderItemId, ...where } =
-        demandLedgerWhere(itemType, itemId, windowStart, windowEnd);
+    const where = demandLedgerWhere(itemType, itemId, windowStart, windowEnd);
+    delete where.referenceId;
+    delete where.orderItemId;
     const rows = await db.inventoryTransaction.findMany({
         // Include order-labelled rows with missing source IDs so they cannot
         // silently disappear into an apparently complete history.

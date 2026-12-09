@@ -12,3 +12,5 @@ if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
 export * from "@prisma/client";
 export * from "./demand-history";
 export * from "./demand-forecast";
+export * from "./inventory-alert";
+export * from "./procurement-milp";

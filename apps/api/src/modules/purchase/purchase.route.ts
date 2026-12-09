@@ -104,7 +104,7 @@ purchaseOrderRoutes.post('/:id/invoices/reconcile', ...adminOnly, validateBody(p
             await purchaseOrderService.reconcileInvoice(req.params.id!, req.body, req.user!))));
 
 router.get('/', ...canView, asyncHandler(listPurchaseRequests));
-router.post('/sourcing-holds', ...canView, validateBody(purchasingHoldSchema),
+router.post('/sourcing-holds', ...adminOnly, validateBody(purchasingHoldSchema),
     asyncHandler(async (req: AuthenticatedRequest, res) =>
         sendSuccess(res, 201, 'Đã giữ yêu cầu mua hàng chờ tìm nhà cung cấp, chưa lập PO.',
             await purchaseOrderService.createSourcingHold(req.body, req.user!))));

@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { Prisma, prisma } from '@cafe-project/database';
+import { z } from 'zod';
 import { asyncHandler } from '../../common/async-handler';
 import { validateBody } from '../../common/validate';
 import { authenticate, requireRole } from '../auth/auth.middleware';
@@ -35,7 +37,11 @@ supplierRoutes.post('/:supplierId/products/:productId/terms-suggestion', ...admi
             return sendSuccess(res, 200, 'Chưa có quy cách và giá đã lưu hợp lệ hoặc lịch sử nhận hàng.', { ...context, state: 'NO_EVIDENCE' });
         try {
             const result = await selectSupplierTermsViaAgentService({ baseUnit: evidence.baseUnit,
-                candidates: evidence.candidates.map(({ reference, conversionTargetUnit, ...row }) => row) }, req.user.id);
+                candidates: evidence.candidates.map(({ reference, conversionTargetUnit, ...row }) => {
+                    // Keep internal evidence reference and conversion metadata out of Agent input.
+                    void reference; void conversionTargetUnit;
+                    return row;
+                }) }, req.user.id);
             if (result.state === 'DISABLED')
                 return sendSuccess(res, 200, 'AI Agent đang tắt.', { ...context, state: 'DISABLED' });
             if (result.state !== 'SELECTED' || !Number.isInteger(result.candidateIndex) ||
@@ -63,6 +69,18 @@ supplierProductRoutes.post('/:id/supply-evidence', ...adminOnly, validateBody(su
             await supplierSupplyEvidenceService.record(req.params.id, req.user.id, req.body));
     }));
 supplierProductRoutes.post('/', ...adminOnly, validateBody(createSupplierProductSchema), asyncHandler(storeSupplierProduct));
+supplierProductRoutes.post('/with-evidence', ...adminOnly, validateBody(z.strictObject({
+    mapping: createSupplierProductSchema, evidence: supplyEvidenceInput
+})), asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const actorId = req.user?.id;
+    if (!actorId) throw new HttpError(403, 'Không xác minh được người ghi nhận.');
+    const supplierProduct = await prisma.$transaction(async tx => {
+        const mapping = await supplierService.createSupplierProduct(req.body.mapping, tx);
+        await supplierSupplyEvidenceService.record(mapping.id, actorId, req.body.evidence, tx);
+        return mapping;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    sendSuccess(res, 201, 'Đã gán mặt hàng và lưu thông tin cung ứng.', { supplierProduct });
+}));
 supplierProductRoutes.put('/:id', ...adminOnly, validateBody(updateSupplierProductSchema), asyncHandler(patchSupplierProduct));
 supplierProductRoutes.delete('/:id', ...adminOnly, asyncHandler(removeSupplierProduct));
 

@@ -8,6 +8,7 @@ import type {
   PaymentMethod,
 } from "../../types/order.types";
 import type { Product } from "../../types/product.types";
+import { isProductOutOfStock } from "../../utils/productStock";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { Modal } from "../../components/common/Modal";
@@ -176,7 +177,7 @@ function SalesCreateForm({
           setProducts(
             rows.filter(
               (p) =>
-                p.isActive !== false && p.is_active !== false && !p.deletedAt,
+                !isProductOutOfStock(p),
             ),
           );
       })

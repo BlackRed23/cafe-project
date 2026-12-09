@@ -89,8 +89,11 @@ export const suppliersApi = {
     return unwrapApiList<SupplierProductPayload>(response.data, "supplierProducts").map(normalizeSupplierProduct);
   },
 
-  createSupplierProduct: async (payload: Partial<SupplierProduct>): Promise<SupplierProduct> => {
-    const response = await apiClient.post("/supplier-products", normalizeSupplierProductPayload(payload));
+  createSupplierProduct: async (payload: Partial<SupplierProduct>, evidence?: SupplyEvidenceInput): Promise<SupplierProduct> => {
+    const mapping = normalizeSupplierProductPayload(payload);
+    const response = evidence
+      ? await apiClient.post("/supplier-products/with-evidence", { mapping, evidence })
+      : await apiClient.post("/supplier-products", mapping);
     return normalizeSupplierProduct(unwrapApiField<SupplierProductPayload>(response.data, "supplierProduct"));
   },
 

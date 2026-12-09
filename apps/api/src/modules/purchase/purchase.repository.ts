@@ -70,7 +70,7 @@ type PendingPurchaseItem = Prisma.PurchaseRequestItemCreateWithoutRequestInput &
  */
 export async function persistPendingPurchaseRequest(
     tx: Prisma.TransactionClient, input: CreatePurchaseRequestInput,
-    userId: string, requestNumber: string, items: PendingPurchaseItem[]
+    userId: string | null, requestNumber: string, items: PendingPurchaseItem[]
 ): Promise<PurchaseRequestRecord> {
     const totalAmount = items.reduce((sum, item) =>
         sum.add(item.unitPrice.mul(item.quantity)), new Prisma.Decimal(0));
@@ -81,7 +81,7 @@ export async function persistPendingPurchaseRequest(
             demandSourceKey: input.demandSourceKey ?? null,
             demandHash: input.demandSourceKey ? purchaseDemandHash(input) : null,
             notes: input.notes,
-            aiGenerated: input.aiGenerated,
+            aiGenerated: userId === null,
             totalAmount: roundMoney2(totalAmount),
             requestedBy: userId,
             status: PurchaseRequestStatus.PENDING,
@@ -342,9 +342,6 @@ export const purchaseRepository = {
                             !['CONFIRMED', 'PARTIALLY_RECEIVED'].includes(po.status)) {
                             throw new HttpError(409, 'PO chưa được xác nhận hoặc không thể tiếp tục nhận hàng.');
                         }
-                        if (await tx.purchaseOrderItem.count({ where: { purchaseOrderId: po.id, ingredientId: null } }) > 0) {
-                            throw new HttpError(409, 'Chưa hỗ trợ nhập kho theo đơn mua sản phẩm đóng gói. Không ghi nhận tồn kho khi chưa xác minh quy đổi đơn vị nhận.', 'PO_PRODUCT_FULFILLMENT_UNSUPPORTED');
-                        }
                     }
 
                     const currentRequest = await tx.purchaseRequest.findUnique({
@@ -388,11 +385,14 @@ export const purchaseRepository = {
                         if (!requestItem) throw new Error('Purchase request item not found.');
                         const latestItem = freshItems.find(item => item.id === requestItem.id);
                         if (!latestItem) throw new HttpError(409, 'Purchase item no longer exists.');
-                        if (po) {
-                            const poItem = await tx.purchaseOrderItem.findFirst({
+                        const poItem = po ? await tx.purchaseOrderItem.findFirst({
                                 where: { purchaseOrderId: po.id, purchaseRequestItemId: requestItem.id }
-                            });
-                            if (!poItem || receiveItem.receivedQuantity > poItem.quantityOrdered - poItem.quantityReceived) {
+                            }) : null;
+                        const packaged = !latestItem.ingredientId;
+                        if (po) {
+                            if (!poItem || poItem.ingredientId !== latestItem.ingredientId ||
+                                !poItem.conversionToBase.gt(0) || !poItem.unitPrice.gt(0) ||
+                                receiveItem.receivedQuantity > poItem.quantityOrdered - poItem.quantityReceived) {
                                 throw new HttpError(409, 'Lượng nhận vượt PO hoặc mặt hàng không thuộc PO.');
                             }
                             if (receiveItem.unitPrice !== undefined &&
@@ -402,8 +402,14 @@ export const purchaseRepository = {
                             await tx.purchaseOrderItem.update({ where: { id: poItem.id },
                                 data: { quantityReceived: { increment: receiveItem.receivedQuantity } } });
                         }
-
-                        const effectiveUnitPrice = receiveItem.unitPrice !== undefined
+                        // PO is in supplier purchase units. Product PR and stock
+                        // are in base inventory units; ingredient PR is in purchase units.
+                        const factor = packaged && poItem ? poItem.conversionToBase : new Prisma.Decimal(1);
+                        const prQuantity = factor.mul(receiveItem.receivedQuantity);
+                        if (!prQuantity.isInteger() || !prQuantity.gt(0) || prQuantity.gt(2147483647))
+                            throw new HttpError(409, 'Số lượng quy đổi nhận hàng không hợp lệ.');
+                        const receivedPrQty = prQuantity.toNumber();
+                        const effectiveUnitPrice = poItem ? poItem.unitPrice : receiveItem.unitPrice !== undefined
                             ? toDecimal(receiveItem.unitPrice)
                             : toDecimal(requestItem.unitPrice ?? 0);
 
@@ -414,14 +420,14 @@ export const purchaseRepository = {
                         const currentQuantityReceived = latestItem.quantityReceived || 0;
                         const remaining = requestItem.quantity - currentQuantityReceived;
 
-                        if (receiveItem.receivedQuantity > remaining) {
+                        if (receivedPrQty > remaining) {
                             throw new Error('Số lượng nhận không được vượt quá số lượng còn lại của yêu cầu.');
                         }
 
                         await tx.purchaseRequestItem.update({
                             where: { id: requestItem.id },
                             data: {
-                                quantityReceived: { increment: receiveItem.receivedQuantity },
+                                quantityReceived: { increment: receivedPrQty },
                                 // Agreed price is immutable; invoice discrepancies
                                 // are captured via PurchaseInvoiceReconciliation.
                             }
@@ -438,11 +444,11 @@ export const purchaseRepository = {
                             const conversionQty = supIng
                                 ? toDecimal(supIng.conversionQuantity, 1)
                                 : new Prisma.Decimal(1);
-                            const receivedUnit = supIng?.purchaseUnit || currentIng.baseUnit;
+                            const receivedUnit = poItem?.unit ?? supIng?.purchaseUnit ?? currentIng.baseUnit;
                             const targetUnit = supIng?.conversionTargetUnit || currentIng.baseUnit;
 
                             // Quy đổi về baseUnit của Ingredient
-                            const singlePurchaseUnitInBase = convertToBaseQuantity(
+                            const singlePurchaseUnitInBase = poItem ? poItem.conversionToBase : convertToBaseQuantity(
                                 conversionQty,
                                 targetUnit,
                                 currentIng.baseUnit
@@ -542,22 +548,42 @@ export const purchaseRepository = {
                             continue;
                         }
 
-                        // Luồng Inventory cũ (Product)
-                        if (!requestItem.inventoryId) {
+                        // Packaged receipt: persist base-unit quantity and cost, using
+                        // the immutable PO conversion rather than today's supplier mapping.
+                        if (!latestItem.inventoryId) {
                             throw new Error('Purchase request item thiếu thông tin kho hoặc nguyên liệu.');
                         }
-                        const inventory = await tx.inventory.findUnique({ where: { id: requestItem.inventoryId } });
-                        if (!inventory) throw new Error('Inventory not found.');
+                        await tx.$queryRaw`SELECT id FROM "Inventory" WHERE id = ${latestItem.inventoryId} FOR UPDATE`;
+                        const inventory = await tx.inventory.findUnique({ where: { id: latestItem.inventoryId },
+                            include: { product: true, batches: true } });
+                        if (!inventory || (latestItem.productId && latestItem.productId !== inventory.productId) ||
+                            !inventory.product.isActive || inventory.product.requiresRecipe !== false || inventory.product.deletedAt || inventory.product.pendingDeleteUntil)
+                            throw new HttpError(409, 'Kho sản phẩm đóng gói không còn khớp yêu cầu nhập.');
+                        // A receipt can resolve a shortage of eligible stock, but
+                        // must not conceal a pre-existing aggregate/lot mismatch.
+                        if (inventory.batches.reduce((sum, lot) => sum + lot.quantity, 0) !== inventory.quantity ||
+                            inventory.reservedStock < 0 || inventory.batches.some(lot => lot.quantity < 0) ||
+                            inventory.quantity + receivedPrQty > 2147483647)
+                            throw new HttpError(409, 'Tồn tổng và tổng lô chưa hợp lệ; cần đối chiếu trước khi nhận.');
+                        if (!receiveItem.batches?.length ||
+                            receiveItem.batches.reduce((sum, b) => sum + b.quantity, 0) !== receiveItem.receivedQuantity)
+                            throw new HttpError(400, 'Phải ghi đầy đủ lô và số lượng thực nhận.');
 
                         await tx.inventory.update({
                             where: { id: inventory.id },
-                            data: { quantity: { increment: receiveItem.receivedQuantity } }
+                            data: { quantity: { increment: receivedPrQty } }
                         });
 
-                        const unitCostLegacy = roundCost4(effectiveUnitPrice);
+                        const unitCostLegacy = roundCost4(effectiveUnitPrice.div(factor));
 
                         if (receiveItem.batches && receiveItem.batches.length > 0) {
                             for (const b of receiveItem.batches) {
+                                const expiry = new Date(b.expirationDate);
+                                const converted = factor.mul(b.quantity);
+                                if (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= Date.now() ||
+                                    !converted.isInteger() || !converted.gt(0) || converted.gt(2147483647))
+                                    throw new HttpError(400, 'Lô sản phẩm phải có HSD tương lai và số lượng quy đổi nguyên dương.');
+                                const batchQty = converted.toNumber();
                                 let batchCode = b.batchCode;
                                 if (!batchCode) {
                                     const dateStr = new Date().toISOString().slice(2, 10).replace(/-/g, '');
@@ -584,14 +610,17 @@ export const purchaseRepository = {
                                     const seqStr = String(batchCounters[inventory.id]).padStart(3, '0');
                                     batchCode = `${prefix}${seqStr}`;
                                 }
-                                const existingBatch = await tx.inventoryBatch.findFirst({
+                                const matchingBatches = await tx.inventoryBatch.findMany({
                                     where: { inventoryId: inventory.id, batchCode }
                                 });
+                                const existingBatch = matchingBatches[0];
+                                if (matchingBatches.length > 1 || existingBatch && existingBatch.expirationDate.getTime() !== expiry.getTime())
+                                    throw new HttpError(409, 'Mã lô đã tồn tại với hạn sử dụng khác hoặc không xác định duy nhất.');
                                 let batchId = '';
                                 if (existingBatch) {
                                     await tx.inventoryBatch.update({
                                         where: { id: existingBatch.id },
-                                        data: { quantity: { increment: b.quantity } }
+                                        data: { quantity: { increment: batchQty } }
                                     });
                                     batchId = existingBatch.id;
                                 } else {
@@ -599,20 +628,20 @@ export const purchaseRepository = {
                                         data: {
                                             inventoryId: inventory.id,
                                             batchCode,
-                                            quantity: b.quantity,
-                                            expirationDate: new Date(b.expirationDate)
+                                            quantity: batchQty,
+                                            expirationDate: expiry
                                         }
                                     });
                                     batchId = newBatch.id;
                                 }
                                 await tx.inventoryTransaction.create({
                                     data: {
-                                        productId: requestItem.productId,
+                                        productId: inventory.productId,
                                         performedBy: userId,
                                         type: InventoryTransactionType.IMPORT,
-                                        quantity: b.quantity,
+                                        quantity: batchQty,
                                         unitCost: unitCostLegacy,
-                                        totalCost: roundMoney2(unitCostLegacy.mul(b.quantity)),
+                                        totalCost: roundMoney2(effectiveUnitPrice.mul(b.quantity)),
                                         referenceType: 'GoodsReceipt',
                                         referenceId: goodsReceipt.id,
                                         reason: input.note ?? `Nhập lô ${batchCode} từ yêu cầu ${request.requestNumber}`,
@@ -620,20 +649,6 @@ export const purchaseRepository = {
                                     }
                                 });
                             }
-                        } else {
-                            await tx.inventoryTransaction.create({
-                                data: {
-                                    productId: requestItem.productId,
-                                    performedBy: userId,
-                                    type: InventoryTransactionType.IMPORT,
-                                    quantity: receiveItem.receivedQuantity,
-                                    unitCost: unitCostLegacy,
-                                    totalCost: roundMoney2(unitCostLegacy.mul(receiveItem.receivedQuantity)),
-                                    referenceType: 'GoodsReceipt',
-                                    referenceId: goodsReceipt.id,
-                                    reason: input.note ?? `Nhập hàng từ yêu cầu ${request.requestNumber}`
-                                }
-                            });
                         }
                     }
 

@@ -18,7 +18,7 @@ import { Input } from "../../components/common/Input";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { DataTable } from "../../components/admin/DataTable";
 import { useToast } from "../../contexts/ToastContext";
-import { Plus, Edit2, Trash2, Link2, Truck, Coffee, AlertTriangle, Ban, CheckCircle, Sparkles } from "lucide-react";
+import { Plus, Edit2, Trash2, Link2, Truck, Coffee, AlertTriangle, Ban, CheckCircle } from "lucide-react";
 import { ALLOWED_PRODUCT_UNITS } from "../../constants/units";
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -74,6 +74,11 @@ export const AdminSuppliersPage: React.FC = () => {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
+  const [shippingFee, setShippingFee] = useState("");
+  const [minimumOrderValue, setMinimumOrderValue] = useState("");
+  const [freeShippingThreshold, setFreeShippingThreshold] = useState("");
+  const [neverFreeShipping, setNeverFreeShipping] = useState(false);
+  const [paymentTerms, setPaymentTerms] = useState("");
   const [modalLoading, setModalLoading] = useState(false);
   const [enableLinkProduct, setEnableLinkProduct] = useState(false);
   const [rightColumnMode, setRightColumnMode] = useState<"LIST" | "ADD" | "EDIT">("LIST");
@@ -87,6 +92,12 @@ export const AdminSuppliersPage: React.FC = () => {
   const [importPrice, setImportPrice] = useState(0);
   const [minOrderQty, setMinOrderQty] = useState(1);
   const [leadTime, setLeadTime] = useState<number | null>(null);
+  const [preferred, setPreferred] = useState(false);
+  const [offerPacks, setOfferPacks] = useState("");
+  const [offerShelf, setOfferShelf] = useState("");
+  const [offerDelivery, setOfferDelivery] = useState("");
+  const [offerUntil, setOfferUntil] = useState("");
+  const [offerReference, setOfferReference] = useState("");
   const [termsSubmitted, setTermsSubmitted] = useState(false);
   const [purchaseUnit, setPurchaseUnit] = useState("");
   const [conversionQtyStr, setConversionQtyStr] = useState("");
@@ -119,6 +130,7 @@ export const AdminSuppliersPage: React.FC = () => {
     setImportPrice(0);
     setMinOrderQty(0);
     setLeadTime(null);
+    setPreferred(false);
     const unit = products.find(p => p.id === id)?.unit;
     if (unit) setPurchaseUnit(unit);
   };
@@ -205,6 +217,11 @@ export const AdminSuppliersPage: React.FC = () => {
       setEmail(sup.email);
       setPhone(sup.phone || "");
       setAddress(sup.address || "");
+      setShippingFee(sup.shippingFee == null ? "" : String(sup.shippingFee));
+      setMinimumOrderValue(sup.minimumOrderValue == null ? "" : String(sup.minimumOrderValue));
+      setFreeShippingThreshold(sup.freeShippingThreshold == null ? "" : String(sup.freeShippingThreshold));
+      setNeverFreeShipping(sup.neverFreeShipping === true);
+      setPaymentTerms(sup.paymentTerms ?? "");
       setEnableLinkProduct(false);
       setRightColumnMode("LIST");
       setEditingSupplierProductId(null);
@@ -214,6 +231,11 @@ export const AdminSuppliersPage: React.FC = () => {
       setEmail("");
       setPhone("");
       setAddress("");
+      setShippingFee("");
+      setMinimumOrderValue("");
+      setFreeShippingThreshold("");
+      setNeverFreeShipping(false);
+      setPaymentTerms("");
       setEnableLinkProduct(false);
     }
     setLinkProductId("");
@@ -231,6 +253,11 @@ export const AdminSuppliersPage: React.FC = () => {
 
   const handleSupplierSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const costValues = [shippingFee, minimumOrderValue, freeShippingThreshold];
+    if (costValues.some(value => value.trim() !== "" && (!Number.isSafeInteger(Number(value)) || Number(value) < 0 || Number(value) > 99999999999999))) {
+      toast.error("Chi phí không hợp lệ", "Vui lòng nhập số tiền nguyên không âm trong giới hạn cho phép.");
+      return;
+    }
 
     if (enableLinkProduct) {
       if (!linkProductId) {
@@ -241,7 +268,8 @@ export const AdminSuppliersPage: React.FC = () => {
     }
 
     setModalLoading(true);
-    const payload = { name, email, phone, address };
+    const toCost = (value: string) => value.trim() === "" ? null : Number(value);
+    const payload = { name, email, phone, address, shippingFee: toCost(shippingFee), minimumOrderValue: toCost(minimumOrderValue), freeShippingThreshold: neverFreeShipping ? null : toCost(freeShippingThreshold), neverFreeShipping, paymentTerms: paymentTerms.trim() || null };
 
     try {
       let supId = selectedSupplier?.id;
@@ -263,7 +291,7 @@ export const AdminSuppliersPage: React.FC = () => {
           price: importPrice,
           minOrderQuantity: minOrderQty,
           leadTimeDays: leadTime!,
-          isPreferred: false,
+          isPreferred: preferred,
           ...conversionPayload(),
         };
         await suppliersApi.createSupplierProduct(linkPayload);
@@ -292,7 +320,7 @@ export const AdminSuppliersPage: React.FC = () => {
       price: importPrice,
       minOrderQuantity: minOrderQty,
       leadTimeDays: leadTime!,
-      isPreferred: false,
+      isPreferred: preferred,
       ...conversionPayload(),
     };
 
@@ -315,11 +343,13 @@ export const AdminSuppliersPage: React.FC = () => {
   };
 
   const handleOpenLinkModal = (supplierId: string) => {
+    setOfferPacks(""); setOfferShelf(""); setOfferDelivery(""); setOfferUntil(""); setOfferReference("");
     setLinkSupplierId(supplierId);
     setLinkProductId("");
     setImportPrice(50000);
     setMinOrderQty(10);
     setLeadTime(null);
+    setPreferred(false);
     resetPack();
     setIsLinkModalOpen(true);
   };
@@ -329,6 +359,13 @@ export const AdminSuppliersPage: React.FC = () => {
     if (!linkProductId) return;
 
     if (!checkPack()) return;
+    const hasOffer = [offerPacks, offerShelf, offerDelivery, offerUntil, offerReference].some(Boolean);
+    const packs = Number(offerPacks), shelf = Number(offerShelf);
+    const until = new Date(offerUntil), delivery = new Date(offerDelivery);
+    const now = new Date().getTime();
+    if (hasOffer && (!offerPacks.trim() || !Number.isInteger(packs) || packs < 0 || packs > 1000000000 || !Number.isInteger(shelf) || shelf < 1 || shelf > 3650 || !offerReference.trim() || !Number.isFinite(until.getTime()) || until.getTime() <= now || until.getTime() > now + 90 * 86400000 || (packs > 0 && (!Number.isFinite(delivery.getTime()) || delivery.getTime() < now)))) {
+      toast.error("Kiểm tra thông tin cung ứng", "Nhập đủ số lượng, hạn sử dụng, hiệu lực tối đa 90 ngày, nguồn xác nhận và ngày giao nếu có hàng."); return;
+    }
     setLinkLoading(true);
 
     const payload = {
@@ -337,15 +374,23 @@ export const AdminSuppliersPage: React.FC = () => {
       price: importPrice,
       minOrderQuantity: minOrderQty,
       leadTimeDays: leadTime!,
-      isPreferred: false,
+      isPreferred: preferred,
       ...conversionPayload(),
     };
 
     try {
-      await suppliersApi.createSupplierProduct(payload);
+      const mapping = await suppliersApi.createSupplierProduct(payload, hasOffer ? {
+        kind: "CONFIRMATION",
+        availablePacks: packs,
+        minimumShelfLifeDays: shelf,
+        deliveryAt: packs > 0 ? delivery.toISOString() : null,
+        validUntil: until.toISOString(),
+        evidenceReference: offerReference.trim()
+      } : undefined);
       toast.success("Gán thành công", "Sản phẩm đã được gán cho nhà cung cấp.");
       await fetchData();
       setIsLinkModalOpen(false);
+      if (!hasOffer) setSupplyEvidenceTarget(mapping);
     } catch (error) {
       toast.error("Gán thất bại", getErrorMessage(error));
     } finally {
@@ -421,7 +466,7 @@ export const AdminSuppliersPage: React.FC = () => {
 
   const conversionFields = (
     <div className="space-y-3">
-      <Button type="button" variant="outline" size="sm" disabled={!selectedItem || !suggestionSupplierId} isLoading={suggesting} onClick={suggestTerms}><Sparkles size={15} className="mr-2"/> Gợi ý từ AI</Button>
+      <Button type="button" variant="outline" size="sm" disabled={!selectedItem || !suggestionSupplierId} isLoading={suggesting} onClick={suggestTerms}>Tham khảo điều kiện đã lưu</Button>
       {suggestion && <div className="rounded-lg border border-[var(--admin-line)] p-3 space-y-2 text-xs">
         <p><b>{suggestion.source === "SAVED_MAPPING" ? "Điều kiện đã lưu" : "Đơn mua đã nhận hàng"}</b> · {new Date(suggestion.capturedAt).toLocaleDateString("vi-VN")}</p>
         <p>Nguồn: {suggestion.reference}</p>
@@ -444,9 +489,9 @@ export const AdminSuppliersPage: React.FC = () => {
         {(["STANDARD", "PACKAGE"] as const).map(mode => (
           <button key={mode} type="button" disabled={!selectedItem}
             onClick={() => {
+              if (mode === packMode) return;
               setPackMode(mode); setConversionQtyStr(""); setPackContentUnit("");
               setPurchaseUnit(mode === "STANDARD" ? conversionTargetUnit : "");
-              setImportPrice(0); setMinOrderQty(0);
             }}
             className={`rounded-lg border px-3 py-2 text-xs text-left ${packMode === mode ? "border-emerald-600 font-semibold" : "border-[var(--admin-line)]"}`}>
             {mode === "STANDARD" ? "Theo đơn vị đo" : "Theo bao bì / quy cách riêng"}
@@ -460,7 +505,6 @@ export const AdminSuppliersPage: React.FC = () => {
             const next = e.target.value;
             setPurchaseUnit(next);
             setConversionQtyStr("");
-            setImportPrice(0); setMinOrderQty(0);
           }}
           className="block w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700">
           <option value="">Chọn đơn vị đặt hàng</option>
@@ -741,6 +785,14 @@ export const AdminSuppliersPage: React.FC = () => {
                 <Input label="Email liên hệ" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
                 <Input label="Số điện thoại" value={phone} onChange={(e) => setPhone(e.target.value)} />
                 <Input label="Địa chỉ" value={address} onChange={(e) => setAddress(e.target.value)} />
+                <h4 className="font-bold text-slate-800 text-sm border-b border-slate-200 pb-2 pt-2">Điều kiện chi phí đặt hàng</h4>
+                <Input label="Phí vận chuyển mỗi đơn (đ)" type="number" min={0} step={1} max={99999999999999} value={shippingFee} onChange={(e) => setShippingFee(e.target.value)} placeholder="Chưa xác nhận" />
+                <Input label="Giá trị hàng tối thiểu mỗi đơn (đ)" type="number" min={0} step={1} max={99999999999999} value={minimumOrderValue} onChange={(e) => setMinimumOrderValue(e.target.value)} placeholder="Chưa xác nhận" />
+                <Input label="Giá trị hàng để miễn phí vận chuyển (đ)" type="number" min={0} step={1} max={99999999999999} value={freeShippingThreshold} onChange={(e) => setFreeShippingThreshold(e.target.value)} disabled={neverFreeShipping} placeholder="Chưa xác nhận" />
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={neverFreeShipping} onChange={e => { setNeverFreeShipping(e.target.checked); if (e.target.checked) setFreeShippingThreshold(""); }} /> NCC không có chính sách miễn phí vận chuyển</label>
+                <p className="text-xs text-slate-600">Để trống khi chưa có thông tin xác nhận. Nhập 0 nếu không thu phí, không yêu cầu giá trị tối thiểu hoặc miễn phí vận chuyển mọi đơn tương ứng.</p>
+                <Input label="Điều khoản thanh toán" maxLength={500} value={paymentTerms} onChange={(e) => setPaymentTerms(e.target.value)} placeholder="Chưa xác nhận" />
+                <p className="text-xs text-slate-600">Ghi theo thỏa thuận thực tế, ví dụ phương thức thanh toán, đặt cọc và thời hạn công nợ.</p>
               </div>
 
               {/* Cột phải */}
@@ -821,6 +873,7 @@ export const AdminSuppliersPage: React.FC = () => {
                                 setImportPrice(sp.importPrice || 0);
                                 setMinOrderQty(sp.minOrderQuantity || 0);
                                 setLeadTime(sp.leadTimeDays ?? sp.leadTime ?? null);
+                                setPreferred(Boolean(sp.isPreferred));
                                 setTermsSubmitted(false);
                                 const stockUnit = products.find(p => p.id === sp.productId)?.unit;
                                 if (stockUnit && stockUnit === sp.conversionTargetUnit) {
@@ -912,6 +965,7 @@ export const AdminSuppliersPage: React.FC = () => {
                     <div className="bg-white p-4 border border-slate-200 rounded-lg space-y-3 shadow-sm">
                       <h5 className="text-sm font-bold text-slate-700">Quy cách nhập hàng từ nhà cung cấp</h5>
                       {conversionFields}
+                      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={preferred} onChange={e => setPreferred(e.target.checked)} /> Nhà cung cấp ưu tiên cho mặt hàng này</label>
 
                       {selectedSupplier && rightColumnMode !== "LIST" && (
                          <div className="mt-4 pt-3 border-t border-slate-100 flex justify-end">
@@ -940,16 +994,16 @@ export const AdminSuppliersPage: React.FC = () => {
 
       {/* Link Product Modal */}
       {isLinkModalOpen && (
-        <Modal isOpen={true} onClose={() => setIsLinkModalOpen(false)} title="Gán sản phẩm cho nhà cung cấp" size="xl">
+        <Modal isOpen={true} onClose={() => setIsLinkModalOpen(false)} title="Gán mặt hàng cho nhà cung cấp" size="xl">
           <form onSubmit={handleLinkSubmit} className="flex flex-col max-h-[85vh]">
             <div className="overflow-y-auto p-2">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 {/* Left Column */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4 h-fit shadow-sm">
-                  <h4 className="font-bold text-slate-800 text-sm border-b border-slate-200 pb-2">Sản phẩm và điều kiện cung cấp</h4>
+                  <h4 className="font-bold text-slate-800 text-sm border-b border-slate-200 pb-2">Mặt hàng và điều kiện mua</h4>
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                      Sản phẩm gán <span className="text-rose-500">*</span>
+                      Mặt hàng cung ứng <span className="text-rose-500">*</span>
                     </label>
                     <select
                       value={linkProductId}
@@ -957,12 +1011,10 @@ export const AdminSuppliersPage: React.FC = () => {
                       className="block w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
                       required
                     >
-                      <option value="">Chọn sản phẩm</option>
-                      {products.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
+                      <option value="">Chọn mặt hàng</option>
+                      {(['INGREDIENT', 'PRODUCT'] as const).map(kind => <optgroup key={kind} label={kind === 'INGREDIENT' ? 'Nguyên liệu' : 'Sản phẩm đóng gói'}>
+                        {products.filter(p => p.kind === kind).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </optgroup>)}
                     </select>
                   </div>
                   <Input
@@ -999,13 +1051,25 @@ export const AdminSuppliersPage: React.FC = () => {
                     required
                   />
                   <p className="text-[11px] text-slate-500 -mt-3">Số ngày dự kiến từ lúc đặt hàng đến khi hàng về kho.</p>
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={preferred} onChange={e => setPreferred(e.target.checked)} /> Nhà cung cấp ưu tiên cho mặt hàng này</label>
                 </div>
 
                 {/* Right Column */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4 h-fit shadow-sm">
-                  <h4 className="font-bold text-slate-800 text-sm border-b border-slate-200 pb-2">Quy cách nhập hàng từ nhà cung cấp</h4>
+                  <h4 className="font-bold text-slate-800 text-sm border-b border-slate-200 pb-2">Quy cách nhập hàng</h4>
                   {conversionFields}
                 </div>
+                <section className="lg:col-span-2 rounded-xl border border-[var(--admin-line)] p-5 space-y-2">
+                  <h4 className="text-sm font-bold">Khả năng cung ứng và hạn sử dụng</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <Input label={`Số lượng có thể cung ứng (${purchaseUnit || 'đơn vị đặt hàng'})`} type="number" min="0" step="1" value={offerPacks} onChange={e => setOfferPacks(e.target.value)} />
+                    <Input label="Hạn sử dụng còn lại khi giao (ngày)" type="number" min="1" max="3650" value={offerShelf} onChange={e => setOfferShelf(e.target.value)} />
+                    <Input label="Ngày giờ giao hàng xác nhận" type="datetime-local" disabled={offerPacks === '0'} value={offerDelivery} onChange={e => setOfferDelivery(e.target.value)} />
+                    <Input label="Báo giá / xác nhận cung ứng có hiệu lực đến" type="datetime-local" value={offerUntil} onChange={e => setOfferUntil(e.target.value)} />
+                    <div className="sm:col-span-2"><Input label="Nguồn xác nhận (báo giá, email, liên hệ)" maxLength={500} value={offerReference} onChange={e => setOfferReference(e.target.value)} /></div>
+                  </div>
+                  <p className="text-xs">Chỉ nhập thông tin đã được nhà cung cấp xác nhận. Có thể để trống toàn bộ nếu chưa có xác nhận.</p>
+                </section>
               </div>
             </div>
 

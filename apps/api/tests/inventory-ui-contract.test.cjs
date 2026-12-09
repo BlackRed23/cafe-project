@@ -6,10 +6,11 @@ const vm = require('node:vm');
 const ts = require('typescript');
 function load(file, deps = {}) {
  const exports = {};
- vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../../..', file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, { exports, Date, Number, Math, require: name => { if (name in deps) return deps[name]; throw Error(name); } });
+ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../../..', file), 'utf8'), { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText, { exports, Date, Number, Math, require: name => { if (name in deps) return deps[name]; throw Error(name); } });
  return exports;
 }
 const batchHelpers = load('apps/web/src/features/inventory/eligibleAdjustmentBatches.ts');
+const { packagedStockBalance } = load('packages/database/src/inventory-alert.ts', { 'node:crypto': require('node:crypto'), '@prisma/client': require('@prisma/client') });
 const component = load('apps/web/src/features/inventory/AdjustmentBatchSelect.tsx', { 'react/jsx-runtime': require('react/jsx-runtime'), './eligibleAdjustmentBatches': batchHelpers });
 const batches = [
  { id: 'valid', batchCode: 'VALID', quantity: 3, expirationDate: '2099-01-01' },
@@ -54,7 +55,7 @@ function simulationFixture({ reservedStock = 5, batchId = 'b' } = {}) {
   const result = await callback(tx); state = draft; return result;
  } };
  const { HttpError } = load('apps/api/src/common/http-error.ts');
- const { simulateSaleRepository } = load('apps/api/src/modules/simulate-sale/simulate-sale.repository.ts', { '@cafe-project/database': { prisma, InventoryTransactionType: { SIMULATE_SALE: 'SIMULATE_SALE', ADJUSTMENT: 'ADJUSTMENT' } }, '../../common/http-error': { HttpError } });
+ const { simulateSaleRepository } = load('apps/api/src/modules/simulate-sale/simulate-sale.repository.ts', { '@cafe-project/database': { prisma, InventoryTransactionType: { SIMULATE_SALE: 'SIMULATE_SALE', ADJUSTMENT: 'ADJUSTMENT' } }, '../../common/http-error': { HttpError }, './simulation-allocation': load('apps/api/src/modules/simulate-sale/simulation-allocation.ts') });
  return { repo: simulateSaleRepository, state: () => state, locks };
 }
 test('simulation uses fresh quantity, preserves reservations and restores original batch exactly once (mock)', async () => {
@@ -81,11 +82,12 @@ for (const nextStatus of ['PREPARING', 'CANCELLED']) test(`order ${nextStatus} u
  const prisma = { async $transaction(callback) {
   const d = structuredClone(state);
   const tx = {
+   $queryRaw: async (strings, productId) => { assert.match(strings.join('?'), /SELECT id FROM "Inventory" WHERE "productId" = \? FOR UPDATE/); assert.equal(productId, 'p'); return [{ id: 'inv' }]; },
    order: { updateMany: async ({ where, data }) => { if (where.status !== d.status) return { count: 0 }; d.status = data.status; return { count: 1 }; }, findUnique: async () => ({ status: d.status }) },
    orderItem: { update: async () => ({}), updateMany: async () => ({ count: 0 }) },
    orderOperation: { create: async () => ({}) },
    payment: { updateMany: async () => ({ count: 0 }) },
-   inventory: { findUnique: async () => ({ id: 'inv', quantity: 999, reservedStock: 999 }), updateMany: async ({ data }) => { if (data.quantity) { assert.equal(data.quantity.decrement, 3); d.quantity -= 3; } assert.equal(data.reservedStock.decrement, 3); d.reservedStock -= 3; return { count: 1 }; } },
+   inventory: { findUnique: async () => ({ id: 'inv', quantity: d.quantity, reservedStock: d.reservedStock, batches: [{ quantity: d.batch, expirationDate: new Date('2099-01-01') }] }), updateMany: async ({ data }) => { if (data.quantity) { assert.equal(data.quantity.decrement, 3); d.quantity -= 3; } assert.equal(data.reservedStock.decrement, 3); d.reservedStock -= 3; return { count: 1 }; } },
    inventoryBatch: { findMany: async () => [{ id: 'b', quantity: d.batch }], updateMany: async ({ data }) => { d.batch -= data.quantity.decrement; return { count: 1 }; } },
    inventoryTransaction: { create: async ({ data }) => { d.history.push(data); } }
   };
@@ -94,7 +96,7 @@ for (const nextStatus of ['PREPARING', 'CANCELLED']) test(`order ${nextStatus} u
  const { orderRepository } = load('apps/api/src/modules/order/order.repository.ts', {
   './order-submission': {},
   '../../common/http-error': load('apps/api/src/common/http-error.ts'),
-  '@cafe-project/database': { prisma, InventoryTransactionType: { ORDER: 'ORDER', CANCEL: 'CANCEL' }, OrderStatus: { PENDING: 'PENDING', PROCESSING: 'PROCESSING', COMPLETED: 'COMPLETED', PREPARING: 'PREPARING', CANCELLED: 'CANCELLED' }, PaymentStatus: { PAID: 'PAID' }, TransactionStatus: { PAID: 'PAID' }, ConsumptionStatus: { PENDING: 'PENDING', COMMITTED: 'COMMITTED', VOIDED: 'VOIDED' } },
+  '@cafe-project/database': { prisma, packagedStockBalance, InventoryTransactionType: { ORDER: 'ORDER', CANCEL: 'CANCEL' }, OrderStatus: { PENDING: 'PENDING', PROCESSING: 'PROCESSING', COMPLETED: 'COMPLETED', PREPARING: 'PREPARING', CANCELLED: 'CANCELLED' }, PaymentStatus: { PAID: 'PAID' }, TransactionStatus: { PAID: 'PAID' }, ConsumptionStatus: { PENDING: 'PENDING', COMMITTED: 'COMMITTED', VOIDED: 'VOIDED' } },
   '../../common/ingredient-cost.utils': { toDecimal: () => ({ mul: () => 0, abs: () => ({ lte: () => true }) }), roundCost4: v => v, roundMoney2: v => v, roundQty3: v => v, calculateOrderItemCostSnapshot: () => ({ ingredientCost: 0, toppingCost: 0, totalCost: 0, grossProfit: 0 }) },
   '../payment/payment.repository': { appendManualPaymentAudit: () => ({}) },
   './shipping.service': {},

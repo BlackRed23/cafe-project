@@ -319,7 +319,7 @@ export class PurchaseProposalService {
                 if (totalAmount.gte('10000000000')) return conflict('TOTAL_AMOUNT_OUT_OF_RANGE');
                 request = await tx.purchaseRequest.create({ data: {
                     requestNumber: `AI-${randomUUID()}`, supplierId: snapshot.supplierId,
-                    requestedBy: revision.approvedById, approvedBy: revision.approvedById, approvedAt: revision.approvedAt,
+                    requestedBy: null, approvedBy: revision.approvedById, approvedAt: revision.approvedAt,
                     status: 'APPROVED', aiGenerated: true, notes: snapshot.notes, emailContent: snapshot.emailContent,
                     totalAmount, agentProposalId: proposalId, agentProposalVersion: input.version,
                     items: { create: { ...stock, quantity: snapshot.quantity, unitPrice: snapshot.unitPrice, notes: snapshot.notes } },

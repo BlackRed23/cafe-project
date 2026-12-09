@@ -76,7 +76,7 @@ export interface WorkflowRunEvidence {
   findings: string[];
   stockoutBeforeLeadTime?: boolean;
   events: Array<{ order: number; at: string; title: string; description: string; state: 'recorded' | 'held' | 'verified';
-    tool: string | null; reason: string | null; attempt: number | null; durationMs: number | null;
+    tool: string | null; toolName?: string | null; reason: string | null; attempt: number | null; durationMs: number | null;
     plannedTools: string[]; verifiedRead: boolean }>;
   selectedTool: string | null;
   llmReadVerified: boolean;

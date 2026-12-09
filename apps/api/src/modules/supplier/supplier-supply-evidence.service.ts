@@ -75,8 +75,8 @@ export const supplierSupplyEvidenceService = {
             return { mapping, ...current, history };
         }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     },
-    async record(mappingId: string, actorId: string, input: Input) {
-        return prisma.$transaction(async tx => {
+    async record(mappingId: string, actorId: string, input: Input, transaction?: Prisma.TransactionClient) {
+        const write = async (tx: Prisma.TransactionClient) => {
             const mapping = await mappingFor(tx, mappingId);
             if (!mapping.active || !mapping.purchaseUnit || !Number.isFinite(mapping.conversionQuantity) ||
                 mapping.conversionQuantity <= 0 || !id.safeParse(actorId).success) {
@@ -97,6 +97,7 @@ export const supplierSupplyEvidenceService = {
                 availablePacks: isQuote ? input.availablePacks : null, deliveryAt, validUntil,
                 evidenceReference: input.evidenceReference, recordedById: actorId, recordedAt: now
             } });
-        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        };
+        return transaction ? write(transaction) : prisma.$transaction(write, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     }
 };

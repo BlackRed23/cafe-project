@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../../common/http-error';
+import { scanCommittedBusinessEvent } from '../agent/agent.client';
 import { simulateSaleRepository, type SimulationDay } from './simulate-sale.repository';
 import type { SimulateSaleInput, RandomPreviewInput } from './simulate-sale.validator';
 
@@ -45,6 +46,7 @@ export const simulateSaleService = {
         const days = normalizeDays(input);
         const scenarioId = randomUUID();
         const dailyResults = await simulateSaleRepository.applyScenario(days, scenarioId, input.note ?? null, userId);
+        void scanCommittedBusinessEvent('SIMULATION_CHANGED', scenarioId, userId).catch(error => console.error('[AI_AGENT] Simulation inventory event failed', error));
         const affectedProducts = dailyResults.flatMap(day => day.affectedProducts);
         const affectedProduct = affectedProducts[0];
         return {
@@ -62,7 +64,9 @@ export const simulateSaleService = {
     },
     async restore(transactionId: string, userId: string) {
         if (!transactionId?.trim()) throw new HttpError(400, 'Thiếu mã giao dịch mô phỏng.');
-        return simulateSaleRepository.restoreSale(transactionId.trim(), userId);
+        const result = await simulateSaleRepository.restoreSale(transactionId.trim(), userId);
+        void scanCommittedBusinessEvent('SIMULATION_CHANGED', transactionId.trim(), userId).catch(error => console.error('[AI_AGENT] Simulation restore event failed', error));
+        return result;
     },
     async pendingRestore(userId: string) {
         return { pendingRestores: await simulateSaleRepository.findPendingRestore(userId) };

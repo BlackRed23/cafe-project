@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Annotation, StateGraph, START, END } from '@langchain/langgraph';
-import { prisma } from '@cafe-project/database';
+import { prisma, isInventoryAlertClaimCurrent } from '@cafe-project/database';
 import { requireAgentUser, requireInternalSecret } from '../../internal-auth';
 import { backendReadBaseUrl } from '../../integrations/backend/demand-risk';
+import { restrictedReadIdentity, restrictedReadToken, requireRestrictedReadScope,
+    requireRestrictedProductReadScope } from '../../integrations/backend/restricted-read-identity';
 import { selectNativePendingDraft } from '../../integrations/llm/native-tool-planner';
 import { PENDING_DRAFT_ACTION_CONTRACT, pendingDraftActionInput, pendingDraftActionOutput,
     type PurchaseDraftPlan, type PendingDraftActionResult } from '../../tools/contracts/tool-contracts';
@@ -18,6 +20,9 @@ const reasons: Record<string, string> = {
     ACTIVE_REQUEST_EXISTS: 'Đã có yêu cầu nhập đang xử lý; không tạo trùng.',
     DRAFT_SUPPLIER_MISSING: 'Chưa có nhà cung cấp đang hoạt động cho mặt hàng.',
     DRAFT_SUPPLIER_TERMS_INVALID: 'Giá, MOQ hoặc quy cách nhà cung cấp không hợp lệ. Kiểm tra liên kết nhà cung cấp.',
+    DRAFT_DEMAND_HISTORY_UNVERIFIED: 'Lịch sử tiêu hao chưa đủ bằng chứng để tính nhu cầu nhập.',
+    DRAFT_SUPPLIER_CAPACITY: 'Nhà cung cấp chưa đáp ứng số lượng cần nhập.',
+    DRAFT_SHELF_LIFE_RISK: 'Lượng nhập có nguy cơ không dùng hết trước hạn sử dụng.',
     AI_LN_DUPLICATE_VERIFIED_SHORTAGE: 'Đã có yêu cầu hoặc đơn mua đang xử lý; không tạo trùng.',
     AI_LN_SHORTAGE_SOURCE_REVIEW_REQUIRED: 'Cần đối chiếu tồn kho, kiểm kê và hàng đang về trước khi lập yêu cầu.',
     DRAFT_SOURCE_CHANGED: 'Tồn kho hoặc điều kiện cung cấp đã thay đổi; cần quét lại.',
@@ -37,7 +42,6 @@ const reasons: Record<string, string> = {
     GRAPH_CHECKPOINT_INVALID: 'Không xác minh được dữ liệu lưu tiến trình.',
     GRAPH_ANALYSIS_INCOMPLETE: 'Chưa đủ bằng chứng đọc tồn kho và lập kế hoạch nhập.',
     DRAFT_ACTION_UNVERIFIED: 'Chưa xác minh được lời gọi tạo yêu cầu nhập của LLM.',
-    DRAFT_REQUESTER_UNAVAILABLE: 'Không xác minh được người quản lý chịu trách nhiệm.',
     DRAFT_VERIFICATION_UNCONFIRMED: 'Chưa xác nhận được kết quả giao dịch. Kiểm tra yêu cầu nhập và nhật ký, không tự thử lại.',
     PURCHASE_PLAN_UNVERIFIED: 'Chưa xác minh được kế hoạch nhập hàng.',
     SCAN_TIME_BUDGET: 'Phiên quét đã gần giới hạn thời gian; chưa thực hiện tạo yêu cầu.',
@@ -53,6 +57,7 @@ export type PurchaseScanOutcome = {
     reasonCode?: string; reason?: string; actionGraphId?: string;
     request?: PendingDraftActionResult;
     requests?: PurchaseDraftPlan['requests'];
+    review?: PurchaseDraftPlan['review'];
 };
 const stopped = (state: 'BLOCKED' | 'UNCONFIRMED', code: string): PurchaseScanOutcome =>
     ({ state, reasonCode: code, reason: pendingPurchaseReason(code) });
@@ -69,8 +74,9 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
     graphId: string; scanSessionId: string; auditId: string; plan: PurchaseDraftPlan;
 }): Promise<PurchaseScanOutcome> {
     const { plan } = source;
+    const system = actorId === 'SYSTEM_READ_ONLY';
     if (plan.decision === 'EXISTING') return { state: 'EXISTS', reasonCode: 'ACTIVE_REQUEST_EXISTS',
-        reason: pendingPurchaseReason('ACTIVE_REQUEST_EXISTS'), requests: plan.requests };
+        reason: plan.review?.message ?? pendingPurchaseReason('ACTIVE_REQUEST_EXISTS'), requests: plan.requests, review: plan.review };
     if (plan.decision !== 'READY' || !plan.plan) return stopped('BLOCKED', safeReason(plan.reason));
     const terms = plan.plan;
     const requestId = randomUUID();
@@ -100,7 +106,15 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
     let backendCode: string | undefined;
     let initialized = false;
     const authorize = async () => {
-        await requireAgentUser(actorId, ['ADMIN']);
+        if (system) {
+            const identity = restrictedReadIdentity();
+            if (!identity?.alertAttempt || identity.scanSessionId !== source.scanSessionId ||
+                !restrictedReadToken()) throw new Error('FORBIDDEN');
+            if (plan.itemType === 'PRODUCT') requireRestrictedProductReadScope(actorId, plan.itemId);
+            else requireRestrictedReadScope(actorId, plan.itemId);
+            if (!await isInventoryAlertClaimCurrent(prisma, plan.itemType, plan.itemId, identity.alertAttempt))
+                throw new Error('DRAFT_SOURCE_CHANGED');
+        } else await requireAgentUser(actorId, ['ADMIN']);
         if (process.env.AGENT_AUTO_PENDING_PR !== 'YES') throw new Error('AUTO_PENDING_PR_DISABLED');
         if (process.env.AGENT_GRAPH_PG_READONLY !== 'YES' || process.env.AGENT_GRAPH_LLM_READ_PLANNER !== 'YES')
             throw new Error('GRAPH_EVIDENCE_UNVERIFIED');
@@ -118,7 +132,8 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
             const url = new URL('/api/agent/internal/pending-purchase-requests', backendReadBaseUrl());
             const response = await fetch(url, { method: 'POST', redirect: 'error',
                 signal: AbortSignal.timeout(22000),
-                headers: { 'x-agent-internal-token': requireInternalSecret(), 'Content-Type': 'application/json' },
+                headers: { 'x-agent-internal-token': requireInternalSecret(), 'Content-Type': 'application/json',
+                    ...(system ? { 'x-agent-read-attestation': restrictedReadToken()! } : {}) },
                 body: JSON.stringify({ actorId: actor, ...args }) });
             const data = await response.json() as { success?: unknown; data?: unknown; code?: unknown };
             if (!response.ok || data.success !== true) {
@@ -132,10 +147,10 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
     const verify = async (response?: PendingDraftActionResult) => {
         const row = await prisma.purchaseRequest.findUnique({ where: { demandSourceKey },
             select: { id: true, requestNumber: true, status: true, requestedBy: true, aiGenerated: true,
-                supplierId: true, supplier: { select: { name: true } }, approvedBy: true,
+                supplierId: true, supplier: { select: { name: true } }, approvedBy: true, approvedAt: true,
                 items: { select: { ingredientId: true, productId: true, quantity: true, unitPrice: true } } } });
-        if (!row || !row.aiGenerated || row.requestedBy !== actorId || row.status !== 'PENDING' ||
-            row.approvedBy !== null || row.supplierId !== terms.supplierId || !row.supplier || row.items.length !== 1)
+        if (!row || !row.aiGenerated || row.requestedBy !== null || row.status !== 'PENDING' ||
+            row.approvedBy !== null || row.approvedAt !== null || row.supplierId !== terms.supplierId || !row.supplier || row.items.length !== 1)
             return undefined;
         const item = row.items[0]!;
         if ((plan.itemType === 'INGREDIENT' ? item.ingredientId : item.productId) !== plan.itemId ||
@@ -147,12 +162,14 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
         // Reconcile an uncertain HTTP response only against the committed PR
         // and its transaction-owned audit, never resend the POST.
         const audit = await prisma.agentLog.findFirst({ where: { action: 'AGENT_PENDING_PR_CREATED',
-            result: 'SUCCESS', createdBy: actorId, reference_type: 'PurchaseRequest', reference_id: row.id,
+            result: 'SUCCESS', createdBy: system ? null : actorId, reference_type: 'PurchaseRequest', reference_id: row.id,
             input: { contains: JSON.stringify(actionGraphId) } }, select: { input: true } });
         if (!audit) return undefined;
         const lineage = JSON.parse(audit.input || '{}');
         if (lineage.graphId !== source.graphId || lineage.actionGraphId !== actionGraphId ||
-            lineage.auditId !== source.auditId || lineage.itemId !== plan.itemId) return undefined;
+            lineage.auditId !== source.auditId || lineage.itemId !== plan.itemId || lineage.executionPrincipal !== actorId)
+            return undefined;
+        if (system && lineage.alertAttempt !== restrictedReadIdentity()?.alertAttempt) return undefined;
         return pendingDraftActionOutput.parse({ status: response?.status ?? 'CREATED',
             purchaseRequestId: row.id, requestNumber: row.requestNumber, requestStatus: row.status,
             supplierId: row.supplierId, supplierName: row.supplier.name, quantity: item.quantity,
@@ -246,7 +263,8 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
     }
     async function recordHold(outcome: PurchaseScanOutcome) {
         await agentRepository.createLog({ action: 'AGENT_PENDING_PR_HELD', result: 'SKIPPED', fallback_used: false,
-            creator: { connect: { id: actorId } }, reference_type: 'AgentGraphReadOnly', reference_id: actionGraphId,
+            ...(system ? {} : { creator: { connect: { id: actorId } } }),
+            reference_type: 'AgentGraphReadOnly', reference_id: actionGraphId,
             input: JSON.stringify({ scanSessionId: source.scanSessionId, graphId: source.graphId,
                 actionGraphId, auditId: source.auditId, itemType: plan.itemType, itemId: plan.itemId,
                 ...(plan.itemType === 'INGREDIENT' ? { ingredientId: plan.itemId } : { productId: plan.itemId }) }),

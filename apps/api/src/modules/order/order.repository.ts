@@ -7,7 +7,7 @@ import {
     Prisma,
     TransactionStatus
 } from '@cafe-project/database';
-import { prisma } from '@cafe-project/database';
+import { prisma, packagedStockBalance } from '@cafe-project/database';
 import {
     allocateFifoBatches,
     calculateOrderItemCostSnapshot,
@@ -40,7 +40,7 @@ const lockActiveProducts = async (tx: Prisma.TransactionClient, ids: string[]): 
             const recipes = await tx.recipe.findMany({ where: { productId: product.id, isActive: true },
                 include: { ingredients: { include: { ingredient: true } } } });
             const now = new Date();
-            if (recipes.length !== 1 || recipes.some(recipe => !recipe.ingredients.length || !recipe.yieldQuantity.gt(0) ||
+            if (recipes.length !== 1 || recipes.some(recipe => !recipe.ingredients.some(item => !item.isOptional) || !recipe.yieldQuantity.gt(0) ||
                 recipe.effectiveFrom > now || (recipe.effectiveTo !== null && recipe.effectiveTo <= now) ||
                 recipe.ingredients.some(item => !item.quantityBase.gt(0) || !item.ingredient.isActive || item.ingredient.deletedAt !== null))) {
                 throw new HttpError(409, 'Product recipe is invalid or unavailable.');
@@ -69,8 +69,6 @@ export const orderInclude = {
 export type OrderRecord = Prisma.OrderGetPayload<{ include: typeof orderInclude }>;
 
 export const consumeReservedOrder = async (tx: Prisma.TransactionClient, order: OrderRecord, userId?: string | null): Promise<void> => {
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
     const now = new Date();
     for (const item of order.items.filter(item => item.consumptionStatus === ConsumptionStatus.PENDING)) {
         if (item.recipeId) {
@@ -336,8 +334,11 @@ export const consumeReservedOrder = async (tx: Prisma.TransactionClient, order: 
             });
         } else {
             // Tương thích ngược (Mục 2.8): Sản phẩm chưa có recipe active -> trừ Inventory cũ + lấy Product.costPrice
-            const inventory = await tx.inventory.findUnique({ where: { productId: item.productId } });
+            await tx.$queryRaw`SELECT id FROM "Inventory" WHERE "productId" = ${item.productId} FOR UPDATE`;
+            const inventory = await tx.inventory.findUnique({ where: { productId: item.productId }, include: { batches: true } });
             if (inventory) {
+                if (!packagedStockBalance(inventory, now).valid)
+                    throw new HttpError(409, 'Tồn kho sản phẩm hoặc lô hàng chưa khớp; cần đối chiếu trước khi xuất.');
                 const updated = await tx.inventory.updateMany({
                     where: {
                         id: inventory.id,
@@ -355,7 +356,7 @@ export const consumeReservedOrder = async (tx: Prisma.TransactionClient, order: 
                 }
 
                 const batches = await tx.inventoryBatch.findMany({
-                    where: { inventoryId: inventory.id, quantity: { gt: 0 }, expirationDate: { gte: startOfToday } },
+                    where: { inventoryId: inventory.id, quantity: { gt: 0 }, expirationDate: { gt: now } },
                     orderBy: [{ expirationDate: 'asc' }, { id: 'asc' }]
                 });
 
@@ -609,7 +610,7 @@ export const orderRepository = {
             await lockActiveProducts(tx, productIds);
             const products = await tx.product.findMany({
                 where: { id: { in: productIds }, isActive: true },
-                include: { inventory: true }
+                include: { inventory: { include: { batches: true } } }
             });
             const productById = new Map(products.map((product) => [product.id, product]));
 
@@ -659,9 +660,8 @@ export const orderRepository = {
                 const activeRecipe = activeRecipeByProductId.get(item.productId);
                 if (!activeRecipe) {
                     // Sản phẩm chưa có công thức -> kiểm tra tồn kho legacy Inventory
-                    const availableStock = product.inventory
-                        ? product.inventory.quantity - product.inventory.reservedStock
-                        : 0;
+                    const balance = product.inventory ? packagedStockBalance(product.inventory, now) : null;
+                    const availableStock = balance?.valid ? balance.available : 0;
                     if (!product.inventory || availableStock < item.quantity) {
                         throw new Error(
                             `Không đủ tồn kho khả dụng để tạo đơn hàng. Sản phẩm "${product.name}" khả dụng: ${availableStock}, bạn đặt: ${item.quantity}.`
@@ -761,7 +761,7 @@ export const orderRepository = {
                     for (const ri of activeRecipe.ingredients) {
                         if (ri.isOptional) continue;
                         const need = roundQty3(toDecimal(ri.quantityBase).mul(createdItem.quantity).div(activeRecipe.yieldQuantity));
-                        if (need.lte(0)) continue;
+                        if (need.lte(0)) throw new HttpError(400, 'Định lượng nguyên liệu thấp hơn độ chính xác kho cho phép.');
                         const prev = needMap.get(ri.ingredientId);
                         needMap.set(ri.ingredientId, {
                             name: ri.ingredient.name,
@@ -796,6 +796,15 @@ export const orderRepository = {
                             WHERE "id" = ${ingredientId}
                               AND "deletedAt" IS NULL
                               AND "isActive" = true
+                              AND "reserved" >= 0
+                              AND "quantity" = COALESCE((
+                                  SELECT SUM("quantityRemaining") FROM "IngredientBatch"
+                                  WHERE "ingredientId" = ${ingredientId}
+                              ), 0)
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM "IngredientBatch"
+                                  WHERE "ingredientId" = ${ingredientId} AND "quantityRemaining" < 0
+                              )
                               AND "quantity" - "reserved" >= ${info.qty}
                               AND "quantity" - "reserved" - COALESCE((
                                   SELECT SUM("quantityRemaining") FROM "IngredientBatch"
@@ -828,13 +837,17 @@ export const orderRepository = {
                     }
                 } else {
                     // Tương thích ngược: giữ chỗ trên bảng Inventory cũ
-                    if (!product.inventory) continue;
+                    if (!product.inventory) throw new HttpError(409, 'Sản phẩm chưa có kho hợp lệ.');
+                    await tx.$queryRaw`SELECT id FROM "Inventory" WHERE "productId" = ${createdItem.productId} FOR UPDATE`;
 
                     const updateResult = await tx.$executeRaw`
                         UPDATE "Inventory"
                         SET "reservedStock" = "reservedStock" + ${createdItem.quantity}
                         WHERE "productId" = ${createdItem.productId}
-                          AND "quantity" - "reservedStock" >= ${createdItem.quantity}
+                          AND "reservedStock" >= 0
+                          AND "quantity" = COALESCE((SELECT SUM(b.quantity) FROM "InventoryBatch" b WHERE b."inventoryId" = "Inventory".id), 0)
+                          AND NOT EXISTS (SELECT 1 FROM "InventoryBatch" b WHERE b."inventoryId" = "Inventory".id AND b.quantity < 0)
+                          AND COALESCE((SELECT SUM(b.quantity) FROM "InventoryBatch" b WHERE b."inventoryId" = "Inventory".id AND b."expirationDate" > clock_timestamp()), 0) - "reservedStock" >= ${createdItem.quantity}
                     `;
 
                     if (updateResult !== 1) {

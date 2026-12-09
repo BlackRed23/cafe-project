@@ -4,6 +4,7 @@ import type { Product } from "../types/product.types";
 
 import type { CartItem } from "./CartContextState";
 import { CartContext } from "./CartContextState";
+import { isProductOutOfStock } from "../utils/productStock";
 
 const getInventoryQuantity = (product: Product): number | undefined => {
   const quantity = product.inventory?.quantity;
@@ -39,7 +40,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [items, CART_STORAGE_KEY]);
 
   const addToCart = (product: Product, quantity: number) => {
-    if (quantity <= 0) return false;
+    if (quantity <= 0 || isProductOutOfStock(product)) return false;
 
     const stockQuantity = getInventoryQuantity(product);
     if (stockQuantity !== undefined && stockQuantity <= 0) return false;

@@ -35,6 +35,12 @@ export function StockReconciliation() {
   const [pending, setPending] = useState<StockReconcileInput | null>(null);
   const lock = useRef(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [now, setNow] = useState(Date.now);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -65,9 +71,9 @@ export function StockReconciliation() {
   }
   const batches = kind === 'INGREDIENT'
     ? (ingredient?.batches ?? []).filter(b => b.qualityStatus === 'AVAILABLE' &&
-        (!b.expirationDate || Date.parse(b.expirationDate) > Date.now()))
+        (!b.expirationDate || Date.parse(b.expirationDate) > now))
         .map(b => ({ id: b.id, code: b.batchCode, quantity: Number(b.quantityRemaining) }))
-    : product ? eligibleAdjustmentBatches(product).map(b => ({ id: b.id, code: b.batchCode, quantity: b.quantity })) : [];
+    : product ? eligibleAdjustmentBatches(product, now).map(b => ({ id: b.id, code: b.batchCode, quantity: b.quantity })) : [];
   const batch = batches.find(b => b.id === batchId);
   const unit = kind === 'INGREDIENT' ? ingredient?.baseUnit : product?.unit;
   const value = Number(actual);

@@ -35,9 +35,12 @@ export const poEmailRecipientSchema = z.object({
     email: z.string().trim().max(254, 'Địa chỉ email quá dài.'),
     confirmSupplierEmailUpdate: z.boolean().default(false),
     subject: z.string().trim().min(1, 'Vui lòng nhập tiêu đề email.').max(250, 'Tiêu đề email tối đa 250 ký tự.')
-        .refine(value => !/[\x00-\x1f\x7f]/.test(value), 'Tiêu đề email không được chứa ký tự điều khiển.').optional(),
+        .refine(value => !Array.from(value).some(char => char.charCodeAt(0) <= 31 || char.charCodeAt(0) === 127), 'Tiêu đề email không được chứa ký tự điều khiển.').optional(),
     body: z.string().max(20000, 'Nội dung email tối đa 20.000 ký tự.')
-        .refine(value => value.trim().length > 0 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value),
+        .refine(value => value.trim().length > 0 && !Array.from(value).some(char => {
+            const code = char.charCodeAt(0);
+            return code === 127 || (code <= 31 && ![9, 10, 13].includes(code));
+        }),
             'Vui lòng nhập nội dung email hợp lệ.').optional()
 }).strict().refine(value => (value.subject === undefined) === (value.body === undefined), {
     message: 'Cần gửi cả tiêu đề và nội dung email khi chỉnh sửa bản nháp.', path: ['body']

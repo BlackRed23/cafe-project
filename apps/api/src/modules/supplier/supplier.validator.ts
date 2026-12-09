@@ -10,6 +10,7 @@ const unitSchema = z.enum([...ALLOWED_PRODUCT_UNITS, 'g', 'ml', 'lít', 'piece',
 
 // Base object schema WITHOUT any .refine() / .superRefine() so that .partial()
 // can be safely called on it later.
+const orderCostSchema = z.number().int().min(0, 'Chi phí không được âm.').max(99999999999999, 'Giá trị vượt giới hạn.').nullable().optional();
 const supplierBaseSchema = z.object({
     name: z
         .string()
@@ -36,7 +37,12 @@ const supplierBaseSchema = z.object({
         .max(1000, 'Address must be at most 1000 characters.')
         .optional()
         .nullable(),
-    status: z.enum(['ACTIVE', 'INACTIVE']).optional()
+    status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+    shippingFee: orderCostSchema,
+    minimumOrderValue: orderCostSchema,
+    freeShippingThreshold: orderCostSchema,
+    neverFreeShipping: z.boolean().optional(),
+    paymentTerms: z.string().trim().max(500, 'Điều khoản thanh toán tối đa 500 ký tự.').nullable().optional()
 });
 
 // create: no extra refinements needed beyond field-level validation

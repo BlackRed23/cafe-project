@@ -9,13 +9,17 @@ Module._load=function(r,p,m){if(r==='@cafe-project/database')return db;if(r==='.
 const repository=require('../src/repositories/agent.repository.ts').agentRepository;
 repoMock={findInventories:async()=>[{productId:'low',quantity:3,reservedStock:2,minThreshold:2},{productId:'ok',quantity:10,reservedStock:0,minThreshold:2}],createLog:async data=>{systemLogs.push(data);return data},findActiveProductIds:async()=>['p'],findRecommendationLog:async()=>({action:'RECOMMEND_REORDER',output:JSON.stringify({productId:'p',recommendedSupplierId:'s',recommendedQuantity:1})}),proposeFromRecommendation:async data=>{return {...data,proposalId:'proposal',version:1}}};
 const service=require('../src/services/agent.service.ts').agentService;
+repoMock.getSettingValue=async key=>{assert.equal(key,'ai.enabled');return 'true';};
 test('worker scheduled/manual scans perform read-only analysis and system logs with zero purchase writes',async()=>{
+ const previous=process.env.AGENT_GRAPH_PG_READONLY;process.env.AGENT_GRAPH_PG_READONLY='NO';
+ try {
  for(const trigger of ['SCHEDULED','MANUAL']){
  const summary=await service.runScan(trigger);
- assert.deepEqual(summary,{principal:'system',triggerType:trigger,mode:'LOG_ONLY',totalChecked:2,lowStockProductIds:['low'],purchaseWritesBlocked:true});
+ assert.deepEqual(summary,{principal:'system',triggerType:trigger,mode:'LOG_ONLY',totalChecked:2,lowStockProductIds:['low'],purchaseWritesBlocked:true,graph:{status:'GRAPH_DISABLED',scans:[]}});
  }
  assert.equal(systemLogs.length,2);for(const log of systemLogs){assert.equal(log.creator,undefined);assert.equal(log.createdBy,undefined);}
  assert.equal(writes,0);assert.equal(transactions,0);assert.equal(repository.findFirstAdmin,undefined);
+ } finally {if(previous===undefined)delete process.env.AGENT_GRAPH_PG_READONLY;else process.env.AGENT_GRAPH_PG_READONLY=previous;}
 });
 test('system scan requires configured identity before reading inventory',async()=>{
  const secret=process.env.AGENT_INTERNAL_TOKEN;let reads=0;const prev=repoMock.findInventories;

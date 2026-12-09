@@ -1,4 +1,5 @@
-﻿import { HttpError } from '../../common/http-error';
+﻿﻿import { HttpError } from '../../common/http-error';
+import type { Prisma } from '@cafe-project/database';
 import { internalAgentSettingPrefixes, systemSettingRepository, type SystemSettingRecord } from './system-setting.repository';
 import { systemSettingKeySchema } from './system-setting.validator';
 
@@ -49,13 +50,18 @@ const normalizeKey = (key: string): string => {
 export const getSupportedSystemSettingKeys = (): string[] => Object.keys(DEFAULT_SETTINGS);
 
 /** Existing store policy, including explicit application defaults; never model supplied. */
-export const getReorderPlanningSettings = async () => {
-    const period = await getSettingByKey('inventory.reorderPlanningPeriod');
+export const getReorderPlanningSettings = async (tx?: Pick<Prisma.TransactionClient, 'systemSetting'>) => {
+    const read = async (key: string) => {
+        if (!tx) return getSettingByKey(key);
+        const row = await tx.systemSetting.findUnique({ where: { key } });
+        return row ? toDto(row) : toDefaultDto(key);
+    };
+    const period = await read('inventory.reorderPlanningPeriod');
     if (period.value === 'WEEKLY' || period.value === 'MONTHLY') return {
         days: period.value === 'WEEKLY' ? 7 : 30, source: period.updatedAt ? 'DATABASE' as const : 'DEFAULT_POLICY' as const,
     };
     if (period.value !== 'CUSTOM') throw new HttpError(409, 'Invalid reorder planning period.', 'BLOCKED');
-    const custom = await getSettingByKey('inventory.reorderPlanningCustomDays');
+    const custom = await read('inventory.reorderPlanningCustomDays');
     if (!/^\d+$/.test(custom.value) || Number(custom.value) < 1 || Number(custom.value) > 90) {
         throw new HttpError(409, 'Invalid custom planning days.', 'BLOCKED');
     }

@@ -89,7 +89,8 @@ const safeCode = (value: unknown): string | null =>
 
 const safeBusinessText = (value: unknown, max: number): string | null =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max &&
-  !/[\x00-\x1f]|bearer\s+|authorization|password|secret|api[_ -]?key|access[_ -]?token|internal[_ -]?token|stack\s*trace|[A-Za-z0-9_-]{36,}/i.test(value)
+  !Array.from(value).some(char => char.charCodeAt(0) <= 31) &&
+  !/bearer\s+|authorization|password|secret|api[_ -]?key|access[_ -]?token|internal[_ -]?token|stack\s*trace|[A-Za-z0-9_-]{36,}/i.test(value)
     ? value.trim() : null;
 const safeCount = (value: unknown): number | null =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -299,7 +300,7 @@ export function agentTriggerLabel(trigger?: string | null): string {
     case 'INGREDIENT_IMPORTED': case 'INVENTORY_IMPORTED': return 'Sau khi nhập kho';
     case 'INVENTORY_ADJUSTED': return 'Sau khi điều chỉnh tồn kho';
     case 'GET_AGENT_LOGS': return 'Khi tải nhật ký';
-    case 'SIMULATE_SALE': return 'Khi mô phỏng bán hàng';
+    case 'SIMULATE_SALE': case 'SIMULATION_CHANGED': return 'Sau biến động kho do mô phỏng bán hàng';
     default: return 'Chưa xác định nguồn kích hoạt';
   }
 }

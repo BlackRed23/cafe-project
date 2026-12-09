@@ -143,6 +143,7 @@ test('required single READ probe preserves native schema and emits sanitized dia
     assert.match(events[0].requestId, /^[a-f0-9-]{36}$/);
     assert.deepEqual({ ...events[0], requestId: 'redacted', durationMs: 0 }, {
         requestId: 'redacted', model: 'unit-model', toolsCount: 1, toolChoice: 'required',
+        nativeToolCallId: 'provider-call',
         selectedTool: 'getIngredientAvailability', argumentsValidation: 'PASS', planAdapterStatus: 'PASS', dynamicPlanValidation: 'PASS', durationMs: 0,
         requestSent: true, httpStatus: 200, finishReason: 'tool_calls',
         messageKeys: ['role', 'content', 'refusal', 'tool_calls'], toolCallsCount: 1,

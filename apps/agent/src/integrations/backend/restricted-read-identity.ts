@@ -10,6 +10,7 @@ export type RestrictedReadIdentity = {
     ingredientIds?: string[];
     productIds?: string[];
     scanSessionId: string;
+    alertAttempt?: string;
     expiresAt: number;
 };
 
@@ -23,6 +24,7 @@ export const withRestrictedReadIdentity = <T>(identity: RestrictedReadIdentity,
 };
 
 export const restrictedReadToken = () => current.getStore()?.token;
+export const restrictedReadIdentity = () => current.getStore()?.identity;
 
 export const requireRestrictedReadScope = (actorId: string, ingredientId: string) => {
     const identity = current.getStore()?.identity;

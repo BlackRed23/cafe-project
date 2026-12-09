@@ -6,6 +6,11 @@ model Supplier {
   address   String?
   status    String    @default("ACTIVE")
   deletedAt DateTime?
+  shippingFee         Decimal? @db.Decimal(14, 0)
+  minimumOrderValue   Decimal? @db.Decimal(14, 0)
+  freeShippingThreshold Decimal? @db.Decimal(14, 0)
+  neverFreeShipping   Boolean @default(false)
+  paymentTerms        String? @db.VarChar(500)
 
   ingredients      SupplierIngredient[]
   purchaseRequests PurchaseRequest[]

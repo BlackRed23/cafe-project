@@ -143,6 +143,7 @@ test('P1.5 supplier service filters inactive/deleted; unit checks reuse shared c
     let rows = [row, { ...row, supplier: { ...row.supplier, status: 'INACTIVE' } }, { ...row, supplier: { ...row.supplier, deletedAt: new Date() } }];
     const { supplierService } = evaluate('modules/supplier/supplier.service.ts', {
         '@cafe-project/database': { Prisma }, '../../common/http-error': { HttpError }, '../../common/unit-conversion': units,
+        '../../common/units': evaluate('common/units.ts', {}),
         './supplier.repository': { supplierRepository: { findActiveIngredientById: async () => ({ baseUnit }), findSupplierIngredientsByIngredient: async () => rows } },
     });
     assert.equal((await supplierService.findIngredientSuppliers('beans')).length, 1);

@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Request } from 'express';
-import { prisma } from '@cafe-project/database';
+import { prisma, readCommittedInventoryEventScope } from '@cafe-project/database';
 import { z } from 'zod';
 import { HttpError } from '../../common/http-error';
 
@@ -9,11 +9,12 @@ const claimSchema = z.strictObject({
     principal: z.literal('SYSTEM_READ_ONLY'),
     trigger: z.enum(['ORDER_STOCK_CONSUMED', 'STOCKTAKE_APPROVED', 'SCHEDULED',
         'INGREDIENT_IMPORTED', 'INGREDIENT_WASTE', 'INVENTORY_IMPORTED',
-        'INVENTORY_ADJUSTED', 'PURCHASE_RECEIVED']),
+        'INVENTORY_ADJUSTED', 'PURCHASE_RECEIVED', 'SIMULATION_CHANGED']),
     sourceId: z.string().min(1).max(120),
     businessActorId: id.optional(),
     ingredientIds: z.array(id).min(1).max(4),
     scanSessionId: z.string().regex(/^event_[a-f0-9]{48}$/),
+    alertAttempt: z.uuid().optional(),
     expiresAt: z.number().int()
 });
 const denied = () => new HttpError(403, 'AGENT_READ_FORBIDDEN');
@@ -39,7 +40,7 @@ export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: s
     const claim = parsed.data;
     const ids = [...new Set(claim.ingredientIds)].sort();
     const session = 'event_' + createHash('sha256')
-        .update(JSON.stringify([claim.trigger, claim.sourceId, ids])).digest('hex').slice(0, 48);
+        .update(JSON.stringify([claim.trigger, claim.sourceId, ids, ...(claim.alertAttempt ? [claim.alertAttempt] : [])])).digest('hex').slice(0, 48);
     if (ids.length !== claim.ingredientIds.length || !ids.includes(ingredientId) ||
         claim.scanSessionId !== session || claim.expiresAt < Date.now() ||
         claim.expiresAt > Date.now() + 300000 ||
@@ -67,6 +68,11 @@ export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: s
     const actor = await prisma.user.findUnique({ where: { id: claim.businessActorId! },
         select: { role: true, isActive: true } });
     if (!actor?.isActive || !['ADMIN', 'STAFF'].includes(actor.role)) throw denied();
+    if (claim.trigger === 'SIMULATION_CHANGED') {
+        const scope = await readCommittedInventoryEventScope(prisma, { triggerType: claim.trigger, sourceId: claim.sourceId, actorId: claim.businessActorId! }).catch(() => { throw denied(); });
+        if (!scope.ingredientIds.includes(ingredientId)) throw denied();
+        return claim;
+    }
     if (claim.trigger === 'ORDER_STOCK_CONSUMED') {
         const order = await prisma.order.findUnique({ where: { id: claim.sourceId },
             select: { status: true, stockDeductedAt: true, operations: {
@@ -124,10 +130,11 @@ export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: s
 const productClaimSchema = z.strictObject({
     principal: z.literal('SYSTEM_READ_ONLY'),
     trigger: z.enum(['ORDER_STOCK_CONSUMED', 'INVENTORY_IMPORTED', 'SCHEDULED',
-        'INVENTORY_ADJUSTED', 'PURCHASE_RECEIVED']),
+        'INVENTORY_ADJUSTED', 'PURCHASE_RECEIVED', 'SIMULATION_CHANGED']),
     sourceId: z.string().min(1).max(120), businessActorId: id.optional(),
     productIds: z.array(id).min(1).max(4),
     scanSessionId: z.string().regex(/^event_[a-f0-9]{48}$/),
+    alertAttempt: z.uuid().optional(),
     expiresAt: z.number().int()
 });
 
@@ -137,7 +144,7 @@ export const authorizeRestrictedAgentProductRead = async (req: Request, productI
     const claim = parsed.data;
     const ids = [...new Set(claim.productIds)].sort();
     const session = 'event_' + createHash('sha256')
-        .update(JSON.stringify([claim.trigger, claim.sourceId, 'PRODUCT', ids]))
+        .update(JSON.stringify([claim.trigger, claim.sourceId, 'PRODUCT', ids, ...(claim.alertAttempt ? [claim.alertAttempt] : [])]))
         .digest('hex').slice(0, 48);
     if (ids.length !== claim.productIds.length || !ids.includes(productId) ||
         claim.scanSessionId !== session || claim.expiresAt < Date.now() ||
@@ -170,6 +177,11 @@ export const authorizeRestrictedAgentProductRead = async (req: Request, productI
     ]);
     if (!actor?.isActive || !['ADMIN', 'STAFF'].includes(actor.role) ||
         !product?.isActive || product.requiresRecipe !== false || !product.inventory) throw denied();
+    if (claim.trigger === 'SIMULATION_CHANGED') {
+        const scope = await readCommittedInventoryEventScope(prisma, { triggerType: claim.trigger, sourceId: claim.sourceId, actorId: claim.businessActorId }).catch(() => { throw denied(); });
+        if (!scope.productIds.includes(productId)) throw denied();
+        return claim;
+    }
     if (claim.trigger === 'ORDER_STOCK_CONSUMED') {
         const order = await prisma.order.findUnique({ where: { id: claim.sourceId },
             select: { status: true, stockDeductedAt: true, operations: {

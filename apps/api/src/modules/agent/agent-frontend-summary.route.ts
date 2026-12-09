@@ -375,7 +375,7 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
         return { order: i + 1, at: event.at, title: known?.[0] ?? 'Bước xử lý khác',
             description: verifiedRead ? 'Công cụ đã trả dữ liệu nghiệp vụ hợp lệ và được kiểm tra.' : known?.[1] ?? 'Đã ghi nhận sự kiện; chưa có diễn giải được xác minh.',
             state: verifiedRead ? 'verified' as const : known?.[2] ?? 'recorded' as const,
-            tool, reason: textFor(graphReasons, event.code), attempt: proof?.attempt ?? null,
+            tool, toolName: tool ? event.tool ?? null : null, reason: textFor(graphReasons, event.code), attempt: proof?.attempt ?? null,
             plannedTools: (event.d4Plan?.steps ?? []).map(step => textFor(graphTools, step.tool)).filter((name): name is string => name !== null),
             durationMs: proof?.evidence.durationMs ?? null, verifiedRead };
     });
