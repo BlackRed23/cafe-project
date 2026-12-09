@@ -3290,7 +3290,7 @@
     },
     {
       "file": "apps/agent/tests/act-real-graph-registry.test.cjs",
-      "sha256": "9e062f5fbeb2ac9511b24016c97c5be70492645e9d99e47ffb96b4f2f6d96ae3",
+      "sha256": "2f166c163055e6cabcc5e3690ccc91c34af6cb3fbcfc80e1a7d36cd1cbe03ed4",
       "tiers": [
         "core",
         "module",
@@ -3304,62 +3304,62 @@
         {
           "id": "95734374c5538f90",
           "title": "ACT GRAPH-01/02/10: actual Graph read ordering, persisted checkpoint, no business writes",
-          "line": 52
+          "line": 58
         },
         {
           "id": "d96fe65c7d0e15bf",
           "title": "ACT GRAPH-04: transient Registry Backend error gets one bounded read retry",
-          "line": 62
+          "line": 68
         },
         {
           "id": "a27333a6ff3b97ed",
           "title": "ACT GRAPH-05: INVALID_OUTPUT fails closed in Graph and persisted audit",
-          "line": 72
+          "line": 78
         },
         {
           "id": "1faaed69fb62a28e",
           "title": "ACT GRAPH-06: replay same requestId does not invoke duplicate reads",
-          "line": 83
+          "line": 89
         },
         {
           "id": "2bb38b4765bea2a2",
           "title": "ACT GRAPH-08: actor denied before any tool or inventory read",
-          "line": 91
+          "line": 97
         },
         {
           "id": "1cbcce003b898726",
           "title": "ACT GRAPH-09: second read fails after first verified, checkpoint HOLD and stop",
-          "line": 98
+          "line": 104
         }
       ],
       "declarations": [
         {
-          "line": 52,
+          "line": 58,
           "title": "ACT GRAPH-01/02/10: actual Graph read ordering, persisted checkpoint, no business writes",
           "dynamic": false
         },
         {
-          "line": 62,
+          "line": 68,
           "title": "ACT GRAPH-04: transient Registry Backend error gets one bounded read retry",
           "dynamic": false
         },
         {
-          "line": 72,
+          "line": 78,
           "title": "ACT GRAPH-05: INVALID_OUTPUT fails closed in Graph and persisted audit",
           "dynamic": false
         },
         {
-          "line": 83,
+          "line": 89,
           "title": "ACT GRAPH-06: replay same requestId does not invoke duplicate reads",
           "dynamic": false
         },
         {
-          "line": 91,
+          "line": 97,
           "title": "ACT GRAPH-08: actor denied before any tool or inventory read",
           "dynamic": false
         },
         {
-          "line": 98,
+          "line": 104,
           "title": "ACT GRAPH-09: second read fails after first verified, checkpoint HOLD and stop",
           "dynamic": false
         }
