@@ -11,13 +11,14 @@ const load=(file,mocks={})=>{
   new Function('require','module','exports',code)((name)=>{assert.ok(name in mocks,name);return mocks[name];},module,module.exports);
   return module.exports;
 };
-test('Contract maps create/get/count/submit/approve/reject/reopen without number cursor conversion',async()=>{
+test('Contract maps list/get/count/submit/approve/reject/reopen without number cursor conversion',async()=>{
   const calls=[];const fixture={session:{id:'s',status:'DRAFT'},entries:[{openingCursor:'9007199254740993123456789'}],current:[{cursor:'9007199254740993123456789'}],counted:0,uncounted:1,untrackedBatches:[]};
-  const client=Object.fromEntries(['get','post'].map(method=>[method,async(...args)=>{calls.push([method,...args]);return {data:{success:true,data:fixture}};}]));
+  const listFixture={summary:{total:1},items:[fixture.session],total:1,page:1,pageSize:20};
+  const client=Object.fromEntries(['get','post'].map(method=>[method,async(...args)=>{calls.push([method,...args]);return {data:{success:true,data:method==='get'&&args[0]==='/stocktakes'?listFixture:fixture}};}]));
   const api=load('src/api/stocktakes.api.ts',{'./client':{apiClient:client,unwrapApiData:d=>d.data}}).stocktakesApi;
-  const create={requestId:'uuid',ingredientIds:['i'],assignedCounterId:'staff'};
-  assert.equal((await api.create(create)).session.id,'s');
-  assert.deepEqual(calls.at(-1),['post','/stocktakes',create]);
+  const query={view:'history',q:'',page:1};
+  assert.equal((await api.list(query)).items[0].id,'s');
+  assert.deepEqual(calls.at(-1),['get','/stocktakes',{params:query}]);
   await api.get('s/a');assert.equal(calls.at(-1)[1],'/stocktakes/s%2Fa');
   const body={requestId:'stable',batchId:'b',expectedCursor:'9007199254740993123456789',expectedRevision:2,actualQty:0,reason:'Đã đếm',reasonCategory:'COUNTED'};
   await api.save('s',body);assert.deepEqual(calls.at(-1),['post','/stocktakes/s/entries',body]);

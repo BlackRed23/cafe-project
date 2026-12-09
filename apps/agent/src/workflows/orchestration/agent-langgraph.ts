@@ -13,7 +13,8 @@ import { z } from 'zod';
 import { productInventoryEvidenceSchema, TOOL_CONTRACTS, type PurchaseDraftPlan } from '../../tools/contracts/tool-contracts';
 import { inventoryScaledQuantity, perceptionContextSchema, type PerceptionContext } from '../perception/inventory-perception';
 import { backendRiskEvidenceSchema, type BackendRiskEvidence } from '../../integrations/backend/risk-evidence';
-import type { StocktakeScenarioAnalysis } from '../perception/stocktake-scenario-continuation';
+import { calculateHeldStocktakeScenario, stocktakeScenarioSourceSchema,
+    type StocktakeScenarioAnalysis, type StocktakeScenarioSource } from '../perception/stocktake-scenario-continuation';
 import { buildD4Plan, evaluateD4Plan,
     type D4Context, type D4Plan, type D4PlanStep, type D4Recommendation } from '../planning/d4-purchasing-intelligence';
 
@@ -169,6 +170,8 @@ type Operations = {
         status: 'REP_NOT_APPLICABLE'; reason: 'FIXED_READ_IDENTITY_NO_VERIFIED_PLN';
         graphId: string; actorId: string; executionId: string; sourceAttested: true;
     }>;
+    /** Only supplied in explicit durable read-only mode, never a business write permission. */
+    stocktakeScenarioSource?(actorId: string, context: PerceptionContext): Promise<StocktakeScenarioSource>;
     /** Authenticated Backend business facts; must never accept LLM inventory numbers. */
     d4Context?(actorId: string, context: PerceptionContext): Promise<D4Context>;
     /** Explicit opt-in: select one independent, already-authorized READ step.
@@ -237,6 +240,7 @@ const State = Annotation.Root({
     purchaseRequestId: Annotation<string | undefined>(),
     purchasePlan: Annotation<PurchaseDraftPlan | undefined>(),
     productEvidence: Annotation<z.infer<typeof productInventoryEvidenceSchema>[]>({ reducer: (_left, right) => right, default: () => [] }),
+    scenarioAnalysis: Annotation<StocktakeScenarioAnalysis | undefined>(),
     d4Context: Annotation<D4Context | undefined>(),
     d4Plan: Annotation<D4Plan | undefined>(),
     d4Recommendation: Annotation<D4Recommendation | undefined>(),
@@ -719,9 +723,78 @@ export function compileAgentLangGraph(ops: Operations) {
                         data.some(row => Number(row.recommendedBaseQuantity) > 0) ? 'LOW_STOCK' : 'NO_SHORTAGE'
                     ] };
             } catch (error) {
-                return { ...await emit(state, 'inventory_analysis', 'audit',
+                const stocktakeRead = errorCode(error) === 'STOCKTAKE_UNCERTAIN' &&
+                    Boolean(ops.stocktakeScenarioSource) && state.perception.length === 1 &&
+                    state.request.readTools?.length === 2;
+                return { ...await emit(state, 'inventory_analysis',
+                    stocktakeRead ? 'stocktake_scenario_analysis' : 'audit',
                     'ANALYSIS_REJECTED', errorCode(error)),
                     status: 'HELD_POLICY' as const, errorCode: errorCode(error) };
+            }
+        })
+        .addNode('stocktake_scenario_analysis', async state => {
+            // This path is reached ONLY after the original policy HOLD. It does
+            // not enter conditional_route, planner, policy_validation or execution.
+            const tools = state.request.readTools ?? [];
+            const p = state.perception[0];
+            const actor = state.request.actorId;
+            const events: AgentGraphEvent[] = [];
+            const outcomes: ToolOutcome[] = [];
+            try {
+                if (!p || state.errorCode !== 'STOCKTAKE_UNCERTAIN' ||
+                    state.status !== 'HELD_POLICY' || !ops.stocktakeScenarioSource ||
+                    !ops.selectRead || tools.length !== 2 ||
+                    tools[0]?.name !== 'getIngredientAvailability' ||
+                    tools[1]?.name !== 'getIngredientBatches' ||
+                    tools.some(t => t.version !== '1.0.0' ||
+                        (t.input as { ingredientId?: unknown } | null)?.ingredientId !== p.ingredientId)) {
+                    throw new Error('INVALID_SCENARIO_SOURCE');
+                }
+                await ops.authorize(actor, 'agent.run');
+                await ops.authorize(actor, 'inventory.read');
+                const source = stocktakeScenarioSourceSchema.parse(
+                    await ops.stocktakeScenarioSource(actor, p));
+                for (const tool of tools) {
+                    const selection = await ops.selectRead(actor, tool.name, tool.input, true);
+                    if (selection.status !== 'SELECTED' || selection.selectedTool !== tool.name ||
+                        !selection.readOnly || selection.requiresApproval || selection.executeCalled) {
+                        throw new Error('TOOL_DENIED');
+                    }
+                    events.push(...(await emit(state, 'stocktake_scenario_tool_selection',
+                        'stocktake_scenario_analysis', 'SELECTED_READ_ONLY',
+                        undefined, undefined, tool.name)).trace);
+                    const outcome = await ops.dispatchRead(actor, tool.name, tool.input, tool.version);
+                    outcomes.push(outcome);
+                    events.push(...(await emit(state, 'stocktake_scenario_tool_registry',
+                        outcome.ok ? 'stocktake_scenario_analysis' : 'audit',
+                        outcome.ok ? 'BACKEND_READ_VALIDATED' : 'BACKEND_READ_FAILED',
+                        outcome.ok ? undefined : outcome.error, undefined, tool.name)).trace);
+                    if (!outcome.ok || !outcome.evidence.validated ||
+                        outcome.evidence.mode !== 'BACKEND') throw new Error('INVALID_SCENARIO_SOURCE');
+                }
+                // Re-read the authoritative pending count, versions and status
+                // after registry calls. Any intervening adjustment/review fails closed.
+                const fresh = stocktakeScenarioSourceSchema.parse(
+                    await ops.stocktakeScenarioSource(actor, p));
+                if (JSON.stringify(source) !== JSON.stringify(fresh)) throw new Error('STALE_CONTEXT');
+                const calculated = calculateHeldStocktakeScenario(
+                    p, fresh, outcomes[0]?.ok ? outcomes[0].output : null,
+                    outcomes[1]?.ok ? outcomes[1].output : null);
+                const proof: AgentGraphEvent = {
+                    node: 'stocktake_scenario_analysis', edge: 'audit',
+                    status: 'SCENARIO_ANALYSIS_VERIFIED', code: 'STOCKTAKE_UNCERTAIN',
+                    at: new Date().toISOString(), scenarioAnalysis: calculated
+                };
+                await ops.checkpoint(proof);
+                return { trace: [...events, proof], toolResults: outcomes,
+                    scenarioAnalysis: calculated, status: 'HELD_POLICY' as const,
+                    errorCode: 'STOCKTAKE_UNCERTAIN' };
+            } catch (error) {
+                const held = await emit(state, 'stocktake_scenario_analysis', 'audit',
+                    'SCENARIO_ANALYSIS_HELD',
+                    errorCode(error) === 'STALE_CONTEXT' ? 'STALE_CONTEXT' : 'SCENARIO_SOURCE_UNVERIFIED');
+                return { trace: [...events, ...held.trace], toolResults: outcomes,
+                    status: 'HELD_POLICY' as const, errorCode: 'STOCKTAKE_UNCERTAIN' };
             }
         })
         .addNode('d4_planning', async state => {
@@ -1777,9 +1850,13 @@ export function compileAgentLangGraph(ops: Operations) {
                 s.request.purchasePlanning ? 'purchase_planning' : 'audit')
         .addEdge('purchase_planning', 'audit')
         .addConditionalEdges('inventory_analysis', s =>
-            s.errorCode ? 'audit' : ops.risk ? 'backend_demand_risk' :
+            s.errorCode === 'STOCKTAKE_UNCERTAIN' && ops.stocktakeScenarioSource &&
+            s.perception.length === 1 && s.request.readTools?.length === 2
+                ? 'stocktake_scenario_analysis' : s.errorCode ? 'audit' :
+            ops.risk ? 'backend_demand_risk' :
                 s.request.d4Intelligence && ops.d4Context && ops.registryCapabilities
                     ? 'd4_planning' : 'conditional_route')
+        .addEdge('stocktake_scenario_analysis', 'audit')
         .addConditionalEdges('backend_demand_risk', s =>
             s.errorCode === 'STOCKTAKE_UNCERTAIN' ? 'audit' :
             s.request.d4Intelligence && ops.d4Context && ops.registryCapabilities
@@ -1840,6 +1917,7 @@ export function graphResult(state: typeof State.State): AgentGraphResult {
         ...(state.purchasePlan ? { purchasePlan: state.purchasePlan } : {}),
         ...(state.execution ? { execution: state.execution } : {}),
         ...(state.approvalBoundary ? { approvalBoundary: state.approvalBoundary } : {}),
+        ...(state.scenarioAnalysis ? { scenarioAnalysis: state.scenarioAnalysis } : {}),
         ...(state.d4Plan ? { d4Plan: state.d4Plan } : {}),
         ...(state.d4Recommendation ? { d4Recommendation: state.d4Recommendation } : {}),
         ...(reconciliation ? { purchaseReconciliation: {
