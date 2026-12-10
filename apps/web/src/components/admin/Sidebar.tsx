@@ -63,7 +63,7 @@ const MENU_GROUPS = [
     label: "Hệ thống tự động",
     items: [
       { label: "Quản lý mua hàng", path: "/admin/purchase-requests", icon: FileSpreadsheet },
-      { label: "Giám sát AI Agent", path: "/admin/agent", icon: Bot },
+      { label: "Trung tâm AI Agent", path: "/admin/agent", icon: Bot },
       { label: "Nhật ký Agent", path: "/admin/agent-logs", icon: Terminal },
     ],
   },

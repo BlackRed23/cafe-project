@@ -244,7 +244,7 @@ export async function inventoryScanCandidates(scope: 'ALL' | 'INGREDIENT' | 'PRO
                 (!includeNearThreshold && tracked.has('PRODUCT.' + row.productId)), balance.valid) };
     })];
     return { targets: targets.filter(row => row.priority < 4).sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id))
-        .map(({ priority, ...row }) => row), skippedSafe: targets.filter(row => row.priority === 4).length };
+        .map(({ id, name, kind }) => ({ id, name, kind })), skippedSafe: targets.filter(row => row.priority === 4).length };
 }
 
 export const runScheduledReadOnlyAnalysis = async () => {

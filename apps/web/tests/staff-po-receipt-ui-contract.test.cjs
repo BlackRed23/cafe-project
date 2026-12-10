@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -18,7 +18,7 @@ test('STAFF client has dedicated minimal GET /purchase-orders/:id/receipt-contex
   assert.match(api, /getOrder:async\(id:string\)=>[^\n]*apiClient\.get\(po\(id\)\)/);
   assert.match(api, /getReceiptContext:async\(id:string\)=>[^\n]*apiClient\.get\(po\(id\)\+'\/receipt-context'\)/);
   assert.match(ui, /isAdmin\s*\?\s*purchasingApi\.getOrder\(id\.trim\(\)\)\s*:\s*purchasingApi\.getReceiptContext\(id\.trim\(\)\)/);
-  assert.match(ui, /if\('id' in data\)\{setOrder\(data\);setStaffOrder\(null\);\}\s*else\{setOrder\(null\);setStaffOrder\(data\);setTab\('receipt'\);\}/);
+  assert.match(ui, /if\('id' in data\)\{setOrder\(data\);setStaffOrder\(null\);\}\s*else\{setOrder\(null\);setStaffOrder\(data\);\}/);
 });
 test('backend full GET ADMIN-only and receipt-context GET ADMIN+STAFF',()=>{
   assert.match(route, /const canView = \[authenticate, requireRole\(\['ADMIN', 'STAFF'\]\)\]/);
@@ -37,15 +37,15 @@ test('STAFF DTO and Backend allowlisted return exclude financial and supplier da
 test('STAFF UI hides price, supplier, invoice, audit screens',()=>{
   assert.match(ui, /\{isAdmin&&order&&<div className="pur-summary">/);
   assert.match(ui, /\{isStaff&&staffOrder&&<div className="pur-summary">/);
-  assert.match(ui, /\.filter\(t=>isAdmin\|\|t==='receipt'\|\|t==='discrepancy'\)/);
+  assert.match(ui, /\.filter\(t=>view==='orders'\?t==='po'&&isAdmin\|\|t==='receipt':t==='discrepancy'\|\|isAdmin&&\(t==='return'\|\|t==='invoice'\)\)/);
   assert.match(ui, /\{tab==='invoice'&&isAdmin&&order&&/);
   assert.match(ui, /\{tab==='return'&&isAdmin&&order&&/);
-  assert.match(ui, /\{isAdmin&&order&&<>\s*<h2>Lịch sử/);
-  assert.match(ui, /\{isAdmin&&<button[^\n]*purchasingApi\.eligibleSuppliers/);
+  assert.match(ui, /\{isAdmin&&order&&<PurchaseOrderHistory order=\{order\}\/>\}/);
+  assert.match(ui, /\{isAdmin&&<th>Nhà cung cấp<\/th>\}/);
 });
 test('STAFF retains live receipt and discrepancy action buttons',()=>{
   assert.match(ui, /\{tab==='receipt'&&<div/);
-  assert.match(ui, /onClick=\{submitReceipt\}>Ghi nhận phiếu nhập theo PO<\/button>/);
+  assert.match(ui, /onClick=\{submitReceipt\}>Xác nhận nhập kho<\/button>/);
   assert.match(ui, /run\(\{label:'Nhập hàng',orderId:id,body,run:\(\)=>purchasingApi\.receipt\(id,body\)\}\)/);
   assert.match(ui, /\{tab==='discrepancy'&&<div/);
   assert.match(ui, /run\(\{label:'Ghi nhận sai lệch',orderId:id,body,run:\(\)=>purchasingApi\.discrepancy\(id,body\)\}\)/);

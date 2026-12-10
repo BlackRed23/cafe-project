@@ -14,6 +14,12 @@ try{
     ({AgentWorkflow,MockAgentRepository}=require('../fixtures/agent-workflow.ts'));
     ({createToolRegistry}=require('../src/tools/registry/tool-registry.ts'));
 }finally{if(previous)Module._extensions['.ts']=previous;else delete Module._extensions['.ts'];}
+const originalActFlag=process.env.AGENT_ACT_READ_EXECUTION;
+process.env.AGENT_ACT_READ_EXECUTION='YES';
+process.on('exit',()=>{
+    if(originalActFlag===undefined)delete process.env.AGENT_ACT_READ_EXECUTION;
+    else process.env.AGENT_ACT_READ_EXECUTION=originalActFlag;
+});
 const tools=[{name:'getIngredientAvailability',input:{ingredientId:'milk'},version:'1.0.0'},
     {name:'getIngredientBatches',input:{ingredientId:'milk'},version:'1.0.0'}];
 async function fixture({failAvailability,failBatches,deny=false}={}){

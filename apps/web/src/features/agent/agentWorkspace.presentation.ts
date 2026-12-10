@@ -31,7 +31,7 @@ export function purchasingConditionText(code: string): string {
 export function runStatusLabel(status: RunStatus | string | null): string {
   switch (status) {
     case 'RUNNING': return 'Đang xử lý';
-    case 'WAITING_APPROVAL': return 'Cần người quản lý xem xét';
+    case 'WAITING_APPROVAL': return 'HOLD · Cần xem xét';
     case 'AWAITING_APPROVAL': return 'Chờ phê duyệt';
     case 'HELD_POLICY': return 'Tạm giữ theo chính sách';
     case 'GRAPH_READONLY_HELD':

@@ -126,39 +126,28 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
             if (required.some(key => process.env[key] !== 'YES') || process.env.AGENT_GRAPH_PURCHASING === 'YES') {
                 return sendJson(res, 200, { data: { state: 'MODE_UNAVAILABLE' } });
             }
-            const result = await agentService.scanInventory({ scope: 'INGREDIENT', ingredientIds: [parsed.data.ingredientId],
-                triggerType: 'MANUAL_ADMIN_SCAN', sourceType: 'MANUAL', sourceId: parsed.data.ingredientId }, userId!);
-            const scan = z.object({ scanSessionId: z.string().regex(/^scan_[0-9]+_[a-z0-9]+$/).optional(),
+            const result = await agentService.scanInventory({
+                scope: 'INGREDIENT', ingredientIds: [parsed.data.ingredientId],
+                triggerType: 'MANUAL_ADMIN_SCAN', sourceType: 'MANUAL', sourceId: parsed.data.ingredientId
+            }, userId!);
+            const scan = z.object({
+                scanSessionId: z.string().regex(/^scan_[0-9]+_[a-z0-9]+$/).optional(),
                 graph: z.object({ id: z.string().regex(/^[a-f0-9]{64}$/) }).nullable().optional(),
                 cooldownRemainingSeconds: z.number().int().positive().optional(), activeScanSessionId: z.string().optional(),
-                results: z.array(z.object({ result: z.string().optional(), reason: z.string().nullable().optional() })).optional() }).safeParse(result);
+                results: z.array(z.object({ result: z.string().optional(), reason: z.string().nullable().optional() })).optional()
+            }).safeParse(result);
             if (!scan.success) return sendJson(res, 200, { data: { state: 'UNCONFIRMED' } });
             const value = scan.data;
             const state = value.graph ? 'RECORDED' : value.cooldownRemainingSeconds ? 'COOLDOWN' : value.activeScanSessionId ? 'BUSY' :
                 value.results?.some(log => log.result === 'SKIPPED_DISABLED' || log.reason === 'AI_DISABLED') ? 'DISABLED' : 'NO_EVIDENCE';
-            return sendJson(res, 200, { data: { state, scanSessionId: value.scanSessionId, graphId: value.graph?.id,
-                cooldownRemainingSeconds: value.cooldownRemainingSeconds } });
+            return sendJson(res, 200, {
+                data: {
+                    state, scanSessionId: value.scanSessionId, graphId: value.graph?.id,
+                    cooldownRemainingSeconds: value.cooldownRemainingSeconds
+                }
+            });
         }
-    //tiếp nhân và scan để agent hoạt động
-        if (method === 'POST' && url.pathname === '/internal/agent/supplier-terms-selection') {
-            const { agentRepository } = await import('./repositories/agent.repository');
-            if (await agentRepository.getSettingValue('ai.enabled') === 'false')
-                return sendJson(res, 200, { data: { state: 'DISABLED' } });
-            const { selectSupplierTermsCandidate, supplierTermsCandidatesSchema } = await import('./integrations/llm/llm-planner');
-            const evidence = supplierTermsCandidatesSchema.safeParse(await readJsonBody(req));
-            if (!evidence.success) return sendJson(res, 400, { message: 'Invalid supplier evidence.' });
-            try {
-                const selected = await selectSupplierTermsCandidate(evidence.data);
-                return sendJson(res, 200, { data: { state: 'SELECTED', ...selected } });
-            } catch {
-                console.info('[AgentSupplierTerms]', JSON.stringify({ status: 'HELD', reason: 'SELECTION_UNAVAILABLE' }));
-                return sendJson(res, 200, { data: { state: 'UNAVAILABLE' } });
-            }
-        }
-        if (url.pathname === '/internal/agent/ai-purchase-proposal') {
-            if (method === 'GET') return sendJson(res, 200, { data: await agentService.aiPurchaseProposalStatus(userId) });
-            if (method === 'POST') return sendJson(res, 200, { data: await agentService.proposePurchases(userId) });
-        }
+        //tiếp nhân và scan để agent hoạt động
         if (method === 'POST' && url.pathname === '/internal/agent/scan-inventory') {
             const body = await readJsonBody<{ input?: ScanInventoryInput }>(req);
             const data = await agentService.scanInventory(body.input || {}, userId!);
@@ -184,8 +173,10 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
                 return sendJson(res, 403, { message: 'Graph purchasing resume denied.' });
             }
             const { runLiveReadOnlyGraph } = await import('./workflows/orchestration/read-only-graph');
-            const data = await runLiveReadOnlyGraph({ scope: 'INGREDIENT',
-                ingredientIds: parsed.data.ingredientIds }, userId!, parsed.data.scanSessionId,
+            const data = await runLiveReadOnlyGraph({
+                scope: 'INGREDIENT',
+                ingredientIds: parsed.data.ingredientIds
+            }, userId!, parsed.data.scanSessionId,
                 undefined, true);
             return sendJson(res, 200, { data });
         }

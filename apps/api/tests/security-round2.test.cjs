@@ -78,6 +78,7 @@ const load = mock.method(Module, '_load', function (name, parent, isMain) {
         case '@cafe-project/database':
             return {
                 prisma, UserRole: roles, PurchaseRequestStatus: { SENT: 'SENT', RECEIVED: 'RECEIVED' },
+                ToppingType: { ADD: 'ADD', REMOVE: 'REMOVE', SUBSTITUTE: 'SUBSTITUTE' },
                 StockCountStatus: { DRAFT: 'DRAFT', PENDING_APPROVAL: 'PENDING_APPROVAL',
                     NEEDS_INVESTIGATION: 'NEEDS_INVESTIGATION' },
                 Prisma: { Decimal: class {}, TransactionIsolationLevel: { RepeatableRead: 'RepeatableRead' } }

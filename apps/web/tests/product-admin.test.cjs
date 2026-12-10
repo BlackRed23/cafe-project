@@ -99,6 +99,7 @@ function formHarness({ product, saveError } = {}) {
     '../../contexts/ToastContext': { useToast: () => toast }, '../../components/common/Alert': { Alert }, '../../components/common/ConfirmDialog': { ConfirmDialog },
     '../../features/recipes/RecipeManager': { RecipeManager },
     '../../features/products/productFeedback': feedback, '../../features/products/products.css': {}, '../../utils/formatCurrency': { formatCurrency: String }, '../../utils/formatDate': { formatDate: String },
+    '../../utils/productStock': { isProductOutOfStock: () => false, saleUnavailableMessage: () => '', sortProductsInStockFirst: rows => rows },
     'lucide-react': icons, '../../constants/units': { ALLOWED_SALE_UNITS: ['hộp'], isAllowedSaleUnit: value => value === 'hộp' },
   }, { window: { setTimeout: () => 1, clearTimeout: () => {}, location: { reload: () => {} } } });
   function render() { cursor = 0; const wrapper = AdminProductFormPage(); return nodes(wrapper.type(wrapper.props)); }
