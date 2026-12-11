@@ -7,6 +7,18 @@ import { executeApprovedPurchaseProposal } from './integrations/backend/purchase
 import { recordAgentInternalDenial } from './services/security/agent-denial-audit';
 import { backendReadBaseUrl } from './integrations/backend/demand-risk';
 import { z } from 'zod';
+import { startPurchaseScanWorker, validScanSessionId } from './services/purchase-scan-session';
+import { retryFailedScanItems, excludeFailedScanItems } from './services/scan-orchestrator';
+import { recoverScanOnStartup } from './services/scan-recovery';
+import {
+    enqueueInventoryAnalysis,
+    getInventoryAnalysisStatus,
+    recoverInventoryAnalysisOnStartup,
+    retryFailedInventoryAnalysisItems,
+    startInventoryAnalysisWorker,
+    validInventoryAnalysisSessionId
+} from './services/inventory-analysis-session';
+import { runInventoryAnalysisSession } from './services/inventory-analysis.service';
 
 dotenv.config();
 
@@ -147,7 +159,74 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
                 }
             });
         }
-        //tiếp nhân và scan để agent hoạt động
+        // The manual purchase proposal routes share the authenticated ADMIN
+        // principal above; the service owns the lock, cooldown and PR policy.
+        if (url.pathname === '/internal/agent/ai-purchase-proposal') {
+            if (method === 'GET') {
+                const sessionId = url.searchParams.get('sessionId') ?? undefined;
+                if (sessionId && !validScanSessionId(sessionId)) return sendJson(res, 400, { message: 'Invalid scan session.' });
+                const data = await agentService.aiPurchaseProposalStatus(userId!, sessionId);
+                return sendJson(res, 200, { data });
+            }
+            if (method === 'POST') {
+                const parsed = z.strictObject({}).safeParse(await readJsonBody(req).catch(() => null));
+                if (!parsed.success) return sendJson(res, 400, { message: 'Only an empty proposal request is allowed.' });
+                const data = await agentService.proposePurchases(userId!);
+                return sendJson(res, 202, { data });
+            }
+        }
+        const retryMatch = url.pathname.match(/^\/internal\/agent\/ai-purchase-proposal\/([^/]+)\/retry-failed$/);
+        if (method === 'POST' && retryMatch) {
+            const sessionId = retryMatch[1]!;
+            if (!validScanSessionId(sessionId)) return sendJson(res, 400, { message: 'Invalid scan session.' });
+            const data = await retryFailedScanItems(sessionId, userId!);
+            return sendJson(res, 200, { data });
+        }
+        const excludeMatch = url.pathname.match(/^\/internal\/agent\/ai-purchase-proposal\/([^/]+)\/exclude-failed$/);
+        if (method === 'POST' && excludeMatch) {
+            const sessionId = excludeMatch[1]!;
+            if (!validScanSessionId(sessionId)) return sendJson(res, 400, { message: 'Invalid scan session.' });
+            const data = await excludeFailedScanItems(sessionId, userId!);
+            return sendJson(res, 200, { data });
+        }
+
+        // Isolated Inventory Analysis endpoints (PACKAGED / PREPARED — zero purchasing access).
+        if (method === 'POST' && url.pathname === '/internal/agent/inventory-analysis') {
+            const parsed = z.strictObject({
+                purpose: z.enum(['PACKAGED_INVENTORY_ANALYSIS', 'PREPARED_INVENTORY_ANALYSIS']),
+                productIds: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/)).max(200).optional(),
+                ingredientIds: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/)).max(200).optional()
+            }).safeParse(await readJsonBody(req).catch(() => null));
+            if (!parsed.success) return sendJson(res, 400, { message: 'Invalid inventory analysis request.' });
+            const data = await enqueueInventoryAnalysis(userId!, parsed.data);
+            return sendJson(res, 202, { data });
+        }
+        if (method === 'GET' && url.pathname === '/internal/agent/inventory-analysis/status') {
+            const purposeParam = url.searchParams.get('purpose') ?? undefined;
+            const sessionId = url.searchParams.get('sessionId') ?? undefined;
+            if (sessionId && !validInventoryAnalysisSessionId(sessionId)) {
+                return sendJson(res, 400, { message: 'Invalid inventory analysis session.' });
+            }
+            if (purposeParam && purposeParam !== 'PACKAGED_INVENTORY_ANALYSIS' && purposeParam !== 'PREPARED_INVENTORY_ANALYSIS') {
+                return sendJson(res, 400, { message: 'Invalid inventory analysis purpose.' });
+            }
+            const data = await getInventoryAnalysisStatus({
+                purpose: purposeParam as 'PACKAGED_INVENTORY_ANALYSIS' | 'PREPARED_INVENTORY_ANALYSIS' | undefined,
+                sessionId
+            });
+            return sendJson(res, 200, { data });
+        }
+        const invRetryMatch = url.pathname.match(/^\/internal\/agent\/inventory-analysis\/([^/]+)\/retry-failed$/);
+        if (method === 'POST' && invRetryMatch) {
+            const sessionId = invRetryMatch[1]!;
+            if (!validInventoryAnalysisSessionId(sessionId)) {
+                return sendJson(res, 400, { message: 'Invalid inventory analysis session.' });
+            }
+            const data = await retryFailedInventoryAnalysisItems(sessionId, userId!);
+            return sendJson(res, 202, { data });
+        }
+
+        // tiếp nhận và quét tồn kho theo phạm vi
         if (method === 'POST' && url.pathname === '/internal/agent/scan-inventory') {
             const body = await readJsonBody<{ input?: ScanInventoryInput }>(req);
             const data = await agentService.scanInventory(body.input || {}, userId!);
@@ -261,6 +340,11 @@ export const startServer = () => {
 
     server.listen(AGENT_PORT, AGENT_HOST, () => {
         console.log('[agent-service] listening on configured interface');
+        void recoverScanOnStartup().catch(err => console.warn('[ScanRecovery] startup', err instanceof Error ? err.message : 'FAILED'));
+        void recoverInventoryAnalysisOnStartup().catch(err => console.warn('[InventoryAnalysis] startup', err instanceof Error ? err.message : 'FAILED'));
+        const stop = startPurchaseScanWorker((actorId, request, execution) => agentService.scanInventory({ ...request, triggerType: 'MANUAL_ADMIN_SCAN', sourceType: 'AI_PURCHASE_PROPOSAL', createPendingPurchaseRequests: true }, actorId, execution));
+        const stopAnalysis = startInventoryAnalysisWorker((request, handle) => runInventoryAnalysisSession(request, handle));
+        server.once('close', () => { stop(); stopAnalysis(); });
     });
 
     return server;

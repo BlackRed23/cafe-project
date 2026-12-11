@@ -7,7 +7,8 @@ import { TOOL_SELECTION_VERSION, type ToolSelectionInput } from '../../tools/sel
 import { executeActReadStep } from '../execution/act-read-step';
 import { executeAndObserveActRead } from '../evaluation/act-observation-handoff';
 import { digestObservation } from '../evaluation/observation-handoff';
-import { handoffDurableObservationToAnomaly,
+import {
+    handoffDurableObservationToAnomaly,
     handoffDurableAnomalyToReplanning,
     type DurableObsAnmPorts, type DurableAnmRepPorts,
     type DurableAnomalyRecord, type DurableObservationRecord
@@ -283,10 +284,12 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
     constructor(private readonly repository: AgentRepository | null, private readonly readBusiness: Pick<BusinessPort, 'authorize' | 'toolRegistry'> & Partial<BusinessPort>, protected readonly llm: LLMProvider, allowlist: readonly ToolName[] = allowed, protected readonly clock = () => new Date(), private readonly readOnlyGraphExecution = false,
         private readonly sessionDSource?: Pick<DurableObsAnmPorts, 'loadPersistedSource' | 'anomalyAuthority'> &
             Pick<DurableAnmRepPorts, 'loadPersistedReplanInput' | 'replanAuthority'> &
-            { verifyFixedReadIdentity?: (scope: HandoffScope) => Promise<{
+        {
+            verifyFixedReadIdentity?: (scope: HandoffScope) => Promise<{
                 status: 'REP_NOT_APPLICABLE'; reason: 'FIXED_READ_IDENTITY_NO_VERIFIED_PLN';
                 graphId: string; actorId: string; executionId: string; sourceAttested: true;
-            }> },
+            }>
+        },
         // Reserved positional slot for existing callers of the retired scenario adapter.
         // Never retain or invoke the adapter.
         _retiredStocktakeScenarioSource?: unknown,
@@ -436,9 +439,11 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                 return { state: structuredClone(existing), claimed: true };
             }
             if (request.mode === 'RESUME') throw new Error('INVALID_GRAPH_RESUME');
-            s.graphRuns[graphId] = { requestId: request.requestId, actorId: request.actorId,
+            s.graphRuns[graphId] = {
+                requestId: request.requestId, actorId: request.actorId,
                 inputHash, status: 'RUNNING', trace: [], startedAt: this.clock().toISOString(),
-                updatedAt: this.clock().toISOString(), leaseOwner: invocationId, leaseUntil: leaseUntil() };
+                updatedAt: this.clock().toISOString(), leaseOwner: invocationId, leaseUntil: leaseUntil()
+            };
             return null;
         });
         const resultFromStored = async (): Promise<AgentGraphResult> => {
@@ -453,7 +458,8 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
             const storedD4Plan = storedD4Events.reverse().find(e => e.d4Plan)?.d4Plan;
             const storedD4Recommendation = storedD4Events.find(e => e.d4Recommendation)?.d4Recommendation;
             const storedD4Scenario = storedD4Events.find(e => e.d4ThresholdScenario)?.d4ThresholdScenario;
-            return { graphId, requestId: saved.requestId, actorId: saved.actorId, status: saved.status,
+            return {
+                graphId, requestId: saved.requestId, actorId: saved.actorId, status: saved.status,
                 source: 'LANGGRAPH_STATEGRAPH', trace: structuredClone(saved.trace),
                 classifications: [], toolResults: [], ...(execution ? { execution } : {}),
                 ...(storedScenario ? { scenarioAnalysis: structuredClone(storedScenario) } : {}),
@@ -462,7 +468,8 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                 ...(storedD4Scenario ? { d4ThresholdScenario: structuredClone(storedD4Scenario) } : {}),
                 ...(saved.approvalBoundary ? { approvalBoundary: structuredClone(saved.approvalBoundary) } : {}),
                 ...(saved.purchaseProposal ? { proposalReference: structuredClone(saved.purchaseProposal) } : {}),
-                ...(saved.purchaseRequestId ? { purchaseRequestId: saved.purchaseRequestId } : {}) };
+                ...(saved.purchaseRequestId ? { purchaseRequestId: saved.purchaseRequestId } : {})
+            };
         };
         // A duplicate PLAN cannot create a second execution, including when the
         // first attempt has not reached its final node. RESUME is a separate action.
@@ -496,8 +503,10 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
             authorize: (actor, permission) => this.business.authorize(actor, permission),
             inventory: actor => this.business.inventory(actor),
             recommendations: (actor, inventory) => this.business.recommendInventory(actor, inventory) as Promise<import('../planning/replenishment').StockRecommendation[]>,
-            ...(this.business.perceiveInventory ? { perceive: (actor: string, rows: import('../planning/replenishment').InventoryRow[]) =>
-                this.business.perceiveInventory!(actor, rows) } : {}),
+            ...(this.business.perceiveInventory ? {
+                perceive: (actor: string, rows: import('../planning/replenishment').InventoryRow[]) =>
+                    this.business.perceiveInventory!(actor, rows)
+            } : {}),
             ...(request.d4Intelligence && this.d4ContextSource
                 ? { d4Context: this.d4ContextSource } : {}),
             ...(request.purchaseFlow && this.readBusiness.createD4Proposal &&
@@ -517,82 +526,103 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                     proposalReview: this.readBusiness.inspectProposal
                 } : {}),
             ...((request.inventoryObservationOnly || request.d4Intelligence || request.productIds?.length) && this.readOnlyGraphExecution &&
+                // xây dựng promt để giới hạn công cụ gọi llm và xác nhận kết quả
                 process.env.AGENT_GRAPH_LLM_READ_PLANNER === 'YES' && this.llm.planDynamic
-                ? { selectD4LlmRead: async (actor: string,
-                    steps: import('../planning/d4-purchasing-intelligence').D4PlanStep[],
-                    objective: string): Promise<{ tool: string;
-                        proof?: NonNullable<import('./agent-langgraph').AgentGraphEvent['nativeSelection']> }> => {
-                    await this.business.authorize(actor, 'agent.run');
-                    await this.business.authorize(actor, 'inventory.read');
-                    if (!steps.length || steps.length > 10 ||
-                        steps.some(step => step.dependsOn.length > 0 ||
-                            TOOL_CONTRACTS[step.tool]?.category === 'WRITE')) {
-                        throw new Error('LLM_READ_SELECTION_DENIED');
-                    }
-                    const allowed = [] as { name: DynamicToolName; purpose: string }[];
-                    for (const step of steps) {
-                        const contract = TOOL_CONTRACTS[step.tool];
-                        if (!contract || contract.status !== 'IMPLEMENTED' ||
-                            !['READ', 'CALCULATION'].includes(contract.category) ||
-                            !contract.input.safeParse(step.input).success) {
+                ? {
+                    selectD4LlmRead: async (actor: string,
+                        steps: import('../planning/d4-purchasing-intelligence').D4PlanStep[],
+                        objective: string): Promise<{
+                            tool: string;
+                            proof?: NonNullable<import('./agent-langgraph').AgentGraphEvent['nativeSelection']>
+                        }> => {
+                        await this.business.authorize(actor, 'agent.run');
+                        await this.business.authorize(actor, 'inventory.read');
+                        if (!steps.length || steps.length > 10 ||
+                            steps.some(step => step.dependsOn.length > 0 ||
+                                TOOL_CONTRACTS[step.tool]?.category === 'WRITE')) {
                             throw new Error('LLM_READ_SELECTION_DENIED');
                         }
-                        await this.business.authorize(actor, contract.permission);
-                        allowed.push({ name: step.tool as DynamicToolName, purpose: contract.purpose });
+                        const allowed = [] as { name: DynamicToolName; purpose: string; boundInput: unknown }[];
+                        for (const step of steps) {
+                            const contract = TOOL_CONTRACTS[step.tool];
+                            if (!contract || contract.status !== 'IMPLEMENTED' ||
+                                !['READ', 'CALCULATION'].includes(contract.category) ||
+                                !contract.input.safeParse(step.input).success) {
+                                throw new Error('LLM_READ_SELECTION_DENIED');
+                            }
+                            await this.business.authorize(actor, contract.permission);
+                            if (allowed.some(tool => tool.name === step.tool)) throw new Error('LLM_READ_SELECTION_DENIED');
+                            allowed.push({ name: step.tool as DynamicToolName, purpose: contract.purpose, boundInput: structuredClone(step.input) });
+                        }
+                        if (!objective || objective.length > 500) throw new Error('LLM_READ_SELECTION_DENIED');
+                        const prompt = objective + ' Select exactly ONE available READ or CALCULATION tool. ' +
+                            'Use only the verified input for the chosen tool; never invent IDs or extra fields. ' +
+                            'This is analysis only: no purchase, approval, or writes. Verified tool inputs: ' +
+                            JSON.stringify(steps.map(step => ({ tool: step.tool, input: step.input })));
+                        let diagnostic: import('../../integrations/llm/native-tool-planner').NativePlannerDiagnostic | undefined;
+
+                        console.info('[AgentLLM]', JSON.stringify({
+                            graphId, requestId: request.requestId,
+                            status: 'START', candidates: allowed.map(tool => tool.name)
+                        }));
+                        const proposal = await this.llm.planDynamic!(prompt, allowed,
+                            {
+                                toolChoicePolicy: 'REQUIRES_TOOL', onDiagnostic: event => {
+                                    diagnostic = event;
+                                    console.info('[AgentLLM]', JSON.stringify({
+                                        graphId, requestId: request.requestId,
+                                        providerRequestId: event.requestId, status: event.validationStatus,
+                                        httpStatus: event.httpStatus, errorCode: event.errorCode, selectedTool: event.selectedTool,
+                                        toolCallsCount: event.toolCallsCount, durationMs: event.durationMs,
+                                        argumentsValidation: event.argumentsValidation,
+                                        dynamicPlanValidation: event.dynamicPlanValidation
+                                    }));
+                                }
+                            });
+                        validateDynamicPlan(proposal);
+                        if (proposal.steps.length !== 1 || proposal.steps[0]!.dependsOn.length !== 0 ||
+                            !steps.some(step => step.tool === proposal.steps[0]!.tool &&
+                                isDeepStrictEqual(step.input, proposal.steps[0]!.input))) {
+                            throw new Error('LLM_READ_SELECTION_DENIED');
+                        }
+
+                        if (!diagnostic) return { tool: proposal.steps[0]!.tool };
+                        if (diagnostic.httpStatus !== 200 ||
+                            diagnostic.finishReason !== 'tool_calls' || diagnostic.toolCallsCount !== 1 ||
+                            diagnostic.argumentsValidation !== 'PASS' ||
+                            diagnostic.dynamicPlanValidation !== 'PASS' ||
+                            diagnostic.validationStatus !== 'PASS' ||
+                            diagnostic.selectedTool !== proposal.steps[0]!.tool ||
+                            !diagnostic.model || diagnostic.model.length > 120 ||
+                            !diagnostic.nativeToolCallId || diagnostic.nativeToolCallId.length > 120 ||
+                            !/^[\w-]+$/.test(diagnostic.nativeToolCallId)) {
+                            throw new Error('LLM_READ_SELECTION_DENIED');
+                        }
+                        return {
+                            tool: proposal.steps[0]!.tool, proof: {
+                                requestId: diagnostic.requestId, model: diagnostic.model,
+                                httpStatus: diagnostic.httpStatus, finishReason: diagnostic.finishReason,
+                                toolCallsCount: diagnostic.toolCallsCount,
+                                toolsExposed: allowed.map(tool => tool.name),
+                                nativeToolCallId: diagnostic.nativeToolCallId,
+                                validatedArguments: Object.fromEntries(Object.entries(proposal.steps[0]!.input as Record<string, string>)
+                                    .filter(([, value]) => typeof value === 'string')),
+                                argumentsValidation: 'PASS'
+                            }
+                        };
                     }
-                    if (!objective || objective.length > 500) throw new Error('LLM_READ_SELECTION_DENIED');
-                    const prompt = objective + ' Select exactly ONE available READ or CALCULATION tool. ' +
-                        'Do not invent business IDs or quantities; use exactly one listed tool input unchanged. ' +
-                        'This is analysis only: no purchase, approval, or writes. Allowed verified inputs: ' +
-                        JSON.stringify(steps.map(step => ({ tool: step.tool, input: step.input })));
-                    let diagnostic: import('../../integrations/llm/native-tool-planner').NativePlannerDiagnostic | undefined;
-                    console.info('[AgentLLM]', JSON.stringify({ graphId, requestId: request.requestId,
-                        status: 'START', candidates: allowed.map(tool => tool.name) }));
-                    const proposal = await this.llm.planDynamic!(prompt, allowed,
-                        { toolChoicePolicy: 'REQUIRES_TOOL', onDiagnostic: event => {
-                            diagnostic = event;
-                            console.info('[AgentLLM]', JSON.stringify({ graphId, requestId: request.requestId,
-                                providerRequestId: event.requestId, status: event.validationStatus,
-                                httpStatus: event.httpStatus, errorCode: event.errorCode, selectedTool: event.selectedTool,
-                                toolCallsCount: event.toolCallsCount, durationMs: event.durationMs,
-                                argumentsValidation: event.argumentsValidation,
-                                dynamicPlanValidation: event.dynamicPlanValidation }));
-                        } });
-                    validateDynamicPlan(proposal);
-                    if (proposal.steps.length !== 1 || proposal.steps[0]!.dependsOn.length !== 0 ||
-                        !steps.some(step => step.tool === proposal.steps[0]!.tool &&
-                            isDeepStrictEqual(step.input, proposal.steps[0]!.input))) {
-                        throw new Error('LLM_READ_SELECTION_DENIED');
-                    }
-                    if (!diagnostic) return { tool: proposal.steps[0]!.tool };
-                    if (diagnostic.httpStatus !== 200 ||
-                        diagnostic.finishReason !== 'tool_calls' || diagnostic.toolCallsCount !== 1 ||
-                        diagnostic.argumentsValidation !== 'PASS' ||
-                        diagnostic.dynamicPlanValidation !== 'PASS' ||
-                        diagnostic.validationStatus !== 'PASS' ||
-                        diagnostic.selectedTool !== proposal.steps[0]!.tool ||
-                        !diagnostic.model || diagnostic.model.length > 120 ||
-                        !diagnostic.nativeToolCallId || diagnostic.nativeToolCallId.length > 120 ||
-                        !/^[\w-]+$/.test(diagnostic.nativeToolCallId)) {
-                        throw new Error('LLM_READ_SELECTION_DENIED');
-                    }
-                    return { tool: proposal.steps[0]!.tool, proof: {
-                        requestId: diagnostic.requestId, model: diagnostic.model,
-                        httpStatus: diagnostic.httpStatus, finishReason: diagnostic.finishReason,
-                        toolCallsCount: diagnostic.toolCallsCount,
-                        toolsExposed: allowed.map(tool => tool.name),
-                        nativeToolCallId: diagnostic.nativeToolCallId,
-                        validatedArguments: Object.fromEntries(Object.entries(proposal.steps[0]!.input as Record<string, string>)
-                            .filter(([, value]) => typeof value === 'string')),
-                        argumentsValidation: 'PASS' } };
-                } } : {}),
+                } : {}),
             ...(request.d4Intelligence && this.readBusiness.toolRegistry
                 ? { registryCapabilities: () => this.readBusiness.toolRegistry!.capabilities() } : {}),
-            ...(this.business.demandRisk ? { risk: (actor: string, rows: import('../planning/replenishment').InventoryRow[]) =>
-                this.business.demandRisk!(actor, rows) } : {}),
-            ...(this.business.inspectProposal ? { proposalReview: (actor: string,
-                reference: import('../../integrations/backend/proposal-review').ProposalReviewReference) =>
-                this.business.inspectProposal!(actor, reference) } : {}),
+            ...(this.business.demandRisk ? {
+                risk: (actor: string, rows: import('../planning/replenishment').InventoryRow[]) =>
+                    this.business.demandRisk!(actor, rows)
+            } : {}),
+            ...(this.business.inspectProposal ? {
+                proposalReview: (actor: string,
+                    reference: import('../../integrations/backend/proposal-review').ProposalReviewReference) =>
+                    this.business.inspectProposal!(actor, reference)
+            } : {}),
             createReadIdentity: async input => {
                 if (!input.jointReview || !this.readOnlyGraphExecution ||
                     !this.readBusiness.inspectProposal || !this.readBusiness.demandRisk ||
@@ -652,160 +682,162 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
             },
             ...(this.readOnlyGraphExecution &&
                 process.env.AGENT_ACT_READ_EXECUTION === 'YES' && this.readBusiness.toolRegistry
-                ? { executeActRead: async (step: import('../execution/act-read-step').ActReadStep,
-                    trusted?: { expectedRowVersion?: number }) => {
-                    const events: import('./agent-langgraph').AgentGraphEvent[] = [];
-                    const savedLedger = await this.store.atomic(s => {
-                        const run = s.graphRuns?.[graphId] as
-                            (NonNullable<AgentState['graphRuns']>[string] & { observationLedger?: ObservationLedger }) | undefined;
-                        if (!run || run.inputHash !== inputHash ||
-                            run.leaseOwner !== invocationId || run.actorId !== step.actorId ||
-                            step.runId !== graphId || !/^act-[1-8]$/.test(step.stepId)) {
-                            throw new Error('INVALID_GRAPH_CHECKPOINT');
-                        }
-                        // A crashed Graph must never re-dispatch a read with an
-                        // already journaled ACT attempt in the SAME cycle.
-                        if (run.trace.some(e => e.node === 'act_executor' && e.stepId === step.stepId &&
-                            ((e as typeof e & { actCycle?: number }).actCycle ?? 0) === (run.actCycle ?? 0))) {
-                            throw new Error('INVALID_ACT_REPLAY');
-                        }
-                        return structuredClone(run.observationLedger ?? {});
-                    });
-                    const sourceVersion = this.readBusiness.actSourceVersion &&
-                        typeof (step.input as { ingredientId?: unknown } | null)?.ingredientId === 'string'
-                        ? () => this.readBusiness.actSourceVersion!(
-                            step.actorId, (step.input as { ingredientId: string }).ingredientId)
-                        : undefined;
-                    const boundary: import('../execution/act-read-step').ActReadBoundary = {
-                        registry: this.readBusiness.toolRegistry!,
-                        authorize: (actor, permission) => this.business.authorize(actor, permission),
-                        ...(sourceVersion ? { sourceVersion } : {}),
-                        now: () => this.clock(),
-                        checkpoint: async event => {
-                            const run = await this.store.atomic(s => s.graphRuns?.[graphId]);
+                ? {
+                    executeActRead: async (step: import('../execution/act-read-step').ActReadStep,
+                        trusted?: { expectedRowVersion?: number }) => {
+                        const events: import('./agent-langgraph').AgentGraphEvent[] = [];
+                        const savedLedger = await this.store.atomic(s => {
+                            const run = s.graphRuns?.[graphId] as
+                                (NonNullable<AgentState['graphRuns']>[string] & { observationLedger?: ObservationLedger }) | undefined;
                             if (!run || run.inputHash !== inputHash ||
-                                run.leaseOwner !== invocationId || run.actorId !== event.actorId) {
+                                run.leaseOwner !== invocationId || run.actorId !== step.actorId ||
+                                step.runId !== graphId || !/^act-[1-8]$/.test(step.stepId)) {
                                 throw new Error('INVALID_GRAPH_CHECKPOINT');
                             }
-                            const item: import('./agent-langgraph').AgentGraphEvent = {
-                                node: 'act_executor', edge: 'allowlisted_tools',
-                                status: 'ACT_' + event.status, at: event.at,
-                                tool: event.tool, stepId: event.stepId,
-                                attempt: event.attempt, actorId: event.actorId,
-                                actCycle: run.actCycle ?? 0,
-                                ...(event.code ? { code: event.code } : {}),
+                            // A crashed Graph must never re-dispatch a read with an
+                            // already journaled ACT attempt in the SAME cycle.
+                            if (run.trace.some(e => e.node === 'act_executor' && e.stepId === step.stepId &&
+                                ((e as typeof e & { actCycle?: number }).actCycle ?? 0) === (run.actCycle ?? 0))) {
+                                throw new Error('INVALID_ACT_REPLAY');
+                            }
+                            return structuredClone(run.observationLedger ?? {});
+                        });
+                        const sourceVersion = this.readBusiness.actSourceVersion &&
+                            typeof (step.input as { ingredientId?: unknown } | null)?.ingredientId === 'string'
+                            ? () => this.readBusiness.actSourceVersion!(
+                                step.actorId, (step.input as { ingredientId: string }).ingredientId)
+                            : undefined;
+                        const boundary: import('../execution/act-read-step').ActReadBoundary = {
+                            registry: this.readBusiness.toolRegistry!,
+                            authorize: (actor, permission) => this.business.authorize(actor, permission),
+                            ...(sourceVersion ? { sourceVersion } : {}),
+                            now: () => this.clock(),
+                            checkpoint: async event => {
+                                const run = await this.store.atomic(s => s.graphRuns?.[graphId]);
+                                if (!run || run.inputHash !== inputHash ||
+                                    run.leaseOwner !== invocationId || run.actorId !== event.actorId) {
+                                    throw new Error('INVALID_GRAPH_CHECKPOINT');
+                                }
+                                const item: import('./agent-langgraph').AgentGraphEvent = {
+                                    node: 'act_executor', edge: 'allowlisted_tools',
+                                    status: 'ACT_' + event.status, at: event.at,
+                                    tool: event.tool, stepId: event.stepId,
+                                    attempt: event.attempt, actorId: event.actorId,
+                                    actCycle: run.actCycle ?? 0,
+                                    ...(event.code ? { code: event.code } : {}),
+                                    ...(run.executionId ? { executionId: run.executionId } : {})
+                                };
+                                if (this.store.recordActEvent) {
+                                    await this.store.recordActEvent({
+                                        graphId, inputHash, invocationId,
+                                        actorId: event.actorId, requestId: request.requestId,
+                                        executionId: run.executionId,
+                                        toolIndex: Number(event.stepId.slice(4)) - 1,
+                                        event: item
+                                    });
+                                } else {
+                                    await this.store.atomic(s => {
+                                        const locked = s.graphRuns?.[graphId];
+                                        if (!locked || locked.inputHash !== inputHash ||
+                                            locked.leaseOwner !== invocationId) throw new Error('INVALID_GRAPH_CHECKPOINT');
+                                        locked.trace.push(structuredClone(item));
+                                        locked.updatedAt = event.at;
+                                    });
+                                }
+                                events.push(item);
+                            }
+                        };
+                        const catalog = Object.prototype.hasOwnProperty.call(TOOL_CONTRACTS, step.tool)
+                            ? TOOL_CONTRACTS[step.tool as keyof typeof TOOL_CONTRACTS] : undefined;
+                        // Preserve ACT's durable policy HOLD for invalid catalog versions;
+                        // OBS only accepts a contract-verified READ invocation.
+                        if (!catalog || catalog.category !== 'READ' || catalog.status !== 'IMPLEMENTED' ||
+                            (step.version && step.version !== catalog.version)) {
+                            return { result: await executeActReadStep(step, boundary), events };
+                        }
+                        const handoff = await executeAndObserveActRead(step, boundary, {
+                            runId: graphId, stepId: step.stepId, actorId: request.actorId,
+                            toolName: step.tool, completedDependencies: step.completedDependencies,
+                            ...(trusted?.expectedRowVersion !== undefined
+                                ? { expectedRowVersion: trusted.expectedRowVersion } : {})
+                        }, savedLedger);
+                        const observed = handoff.observation;
+                        const proposal = observed.stateUpdateProposal;
+                        const proof: import('./agent-langgraph').AgentGraphObservation = {
+                            runId: graphId, stepId: step.stepId, actorId: request.actorId,
+                            toolName: step.tool, attempt: proposal.attemptNumber,
+                            status: observed.observationStatus, quality: observed.dataQuality,
+                            verifiedForBusiness: proposal.verifiedForBusiness,
+                            traceId: observed.auditTraceId,
+                            ...(observed.errorCode ? { code: observed.errorCode } : {})
+                        };
+                        // This transaction is the OBS apply gate. The ACT terminal
+                        // checkpoint must already exist; only sanitized OBS proof and
+                        // replay ledger enter the same durable Graph repository.
+                        const obsEvent = await this.store.atomic(s => {
+                            const run = s.graphRuns?.[graphId] as
+                                (NonNullable<AgentState['graphRuns']>[string] & { observationLedger?: ObservationLedger }) | undefined;
+                            if (!run || run.inputHash !== inputHash || run.leaseOwner !== invocationId ||
+                                run.actorId !== request.actorId || !s.permissions[request.actorId]?.includes('agent.run') ||
+                                run.observationLedger?.[`${graphId}:${step.stepId}`]) {
+                                throw new Error('INVALID_GRAPH_CHECKPOINT');
+                            }
+                            const terminal = run.trace.filter(e => e.node === 'act_executor' &&
+                                e.stepId === step.stepId && e.actorId === step.actorId &&
+                                ((e as typeof e & { actCycle?: number }).actCycle ?? 0) === (run.actCycle ?? 0))
+                                .at(-1);
+                            if (!terminal || terminal.at !== handoff.terminalEvent.at ||
+                                terminal.attempt !== proof.attempt ||
+                                terminal.status !== (handoff.actResult.status === 'SUCCEEDED' ? 'ACT_SUCCEEDED' : 'ACT_HELD')) {
+                                throw new Error('INVALID_GRAPH_CHECKPOINT');
+                            }
+                            const entry: import('./agent-langgraph').AgentGraphEvent = {
+                                node: 'observation', edge: 'observation_validation',
+                                status: `OBS_${proof.status}`, at: this.clock().toISOString(),
+                                tool: proof.toolName, stepId: proof.stepId,
+                                attempt: proof.attempt, actorId: proof.actorId,
+                                observationTraceId: proof.traceId,
+                                ...(proof.code ? { code: proof.code } : {}),
                                 ...(run.executionId ? { executionId: run.executionId } : {})
                             };
-                            if (this.store.recordActEvent) {
-                                await this.store.recordActEvent({
-                                    graphId, inputHash, invocationId,
-                                    actorId: event.actorId, requestId: request.requestId,
-                                    executionId: run.executionId,
-                                    toolIndex: Number(event.stepId.slice(4)) - 1,
-                                    event: item
-                                });
-                            } else {
-                                await this.store.atomic(s => {
-                                    const locked = s.graphRuns?.[graphId];
-                                    if (!locked || locked.inputHash !== inputHash ||
-                                        locked.leaseOwner !== invocationId) throw new Error('INVALID_GRAPH_CHECKPOINT');
-                                    locked.trace.push(structuredClone(item));
-                                    locked.updatedAt = event.at;
-                                });
+                            run.observationLedger = structuredClone(handoff.ledger);
+                            // A full OBS decision is committed privately only for
+                            // registered inventory READ contracts; no raw Registry
+                            // failure, prompt, JWT or supplier information is stored.
+                            // D2 independently verifies source facts later.
+                            if (sessionDEnabled && (step.tool === 'getIngredientAvailability' ||
+                                step.tool === 'getIngredientBatches') &&
+                                observed.observationStatus === 'SUCCESS' &&
+                                observed.dataQuality === 'VERIFIED_SCHEMA' &&
+                                observed.stateUpdateProposal.verifiedForBusiness) {
+                                const bytes = Buffer.byteLength(JSON.stringify(observed), 'utf8');
+                                if (bytes > 65536) throw new Error('INVALID_GRAPH_CHECKPOINT');
+                                const journal = run as SessionDStoredRun;
+                                journal.sessionDObservations ??= {};
+                                const key = `${run.actCycle ?? 0}:${step.stepId}`;
+                                if (journal.sessionDObservations[key]) throw new Error('INVALID_ACT_REPLAY');
+                                const obsRecord: DurableObservationRecord = {
+                                    graphId, runId: graphId, actorId: request.actorId,
+                                    invocationId: step.stepId, toolName: step.tool,
+                                    observationId: observed.auditTraceId,
+                                    observationAuditTraceId: observed.auditTraceId,
+                                    terminalCheckpointId: 'act-' + createHash('sha256')
+                                        .update(JSON.stringify([graphId, step.stepId, terminal.at, terminal.status,
+                                            terminal.attempt])).digest('hex').slice(0, 32),
+                                    terminalAt: terminal.at, recordedAt: entry.at,
+                                    persistedObservationDigest: digestObservation(observed),
+                                    decision: structuredClone(observed)
+                                };
+                                journal.sessionDObservations[key] = obsRecord;
                             }
-                            events.push(item);
-                        }
-                    };
-                    const catalog = Object.prototype.hasOwnProperty.call(TOOL_CONTRACTS, step.tool)
-                        ? TOOL_CONTRACTS[step.tool as keyof typeof TOOL_CONTRACTS] : undefined;
-                    // Preserve ACT's durable policy HOLD for invalid catalog versions;
-                    // OBS only accepts a contract-verified READ invocation.
-                    if (!catalog || catalog.category !== 'READ' || catalog.status !== 'IMPLEMENTED' ||
-                        (step.version && step.version !== catalog.version)) {
-                        return { result: await executeActReadStep(step, boundary), events };
+                            run.trace.push(structuredClone(entry));
+                            run.updatedAt = entry.at;
+                            return entry;
+                        });
+                        events.push(obsEvent);
+                        return { result: handoff.actResult, events, observation: proof };
                     }
-                    const handoff = await executeAndObserveActRead(step, boundary, {
-                        runId: graphId, stepId: step.stepId, actorId: request.actorId,
-                        toolName: step.tool, completedDependencies: step.completedDependencies,
-                        ...(trusted?.expectedRowVersion !== undefined
-                            ? { expectedRowVersion: trusted.expectedRowVersion } : {})
-                    }, savedLedger);
-                    const observed = handoff.observation;
-                    const proposal = observed.stateUpdateProposal;
-                    const proof: import('./agent-langgraph').AgentGraphObservation = {
-                        runId: graphId, stepId: step.stepId, actorId: request.actorId,
-                        toolName: step.tool, attempt: proposal.attemptNumber,
-                        status: observed.observationStatus, quality: observed.dataQuality,
-                        verifiedForBusiness: proposal.verifiedForBusiness,
-                        traceId: observed.auditTraceId,
-                        ...(observed.errorCode ? { code: observed.errorCode } : {})
-                    };
-                    // This transaction is the OBS apply gate. The ACT terminal
-                    // checkpoint must already exist; only sanitized OBS proof and
-                    // replay ledger enter the same durable Graph repository.
-                    const obsEvent = await this.store.atomic(s => {
-                        const run = s.graphRuns?.[graphId] as
-                            (NonNullable<AgentState['graphRuns']>[string] & { observationLedger?: ObservationLedger }) | undefined;
-                        if (!run || run.inputHash !== inputHash || run.leaseOwner !== invocationId ||
-                            run.actorId !== request.actorId || !s.permissions[request.actorId]?.includes('agent.run') ||
-                            run.observationLedger?.[`${graphId}:${step.stepId}`]) {
-                            throw new Error('INVALID_GRAPH_CHECKPOINT');
-                        }
-                        const terminal = run.trace.filter(e => e.node === 'act_executor' &&
-                            e.stepId === step.stepId && e.actorId === step.actorId &&
-                            ((e as typeof e & { actCycle?: number }).actCycle ?? 0) === (run.actCycle ?? 0))
-                            .at(-1);
-                        if (!terminal || terminal.at !== handoff.terminalEvent.at ||
-                            terminal.attempt !== proof.attempt ||
-                            terminal.status !== (handoff.actResult.status === 'SUCCEEDED' ? 'ACT_SUCCEEDED' : 'ACT_HELD')) {
-                            throw new Error('INVALID_GRAPH_CHECKPOINT');
-                        }
-                        const entry: import('./agent-langgraph').AgentGraphEvent = {
-                            node: 'observation', edge: 'observation_validation',
-                            status: `OBS_${proof.status}`, at: this.clock().toISOString(),
-                            tool: proof.toolName, stepId: proof.stepId,
-                            attempt: proof.attempt, actorId: proof.actorId,
-                            observationTraceId: proof.traceId,
-                            ...(proof.code ? { code: proof.code } : {}),
-                            ...(run.executionId ? { executionId: run.executionId } : {})
-                        };
-                        run.observationLedger = structuredClone(handoff.ledger);
-                        // A full OBS decision is committed privately only for
-                        // registered inventory READ contracts; no raw Registry
-                        // failure, prompt, JWT or supplier information is stored.
-                        // D2 independently verifies source facts later.
-                        if (sessionDEnabled && (step.tool === 'getIngredientAvailability' ||
-                            step.tool === 'getIngredientBatches') &&
-                            observed.observationStatus === 'SUCCESS' &&
-                            observed.dataQuality === 'VERIFIED_SCHEMA' &&
-                            observed.stateUpdateProposal.verifiedForBusiness) {
-                            const bytes = Buffer.byteLength(JSON.stringify(observed), 'utf8');
-                            if (bytes > 65536) throw new Error('INVALID_GRAPH_CHECKPOINT');
-                            const journal = run as SessionDStoredRun;
-                            journal.sessionDObservations ??= {};
-                            const key = `${run.actCycle ?? 0}:${step.stepId}`;
-                            if (journal.sessionDObservations[key]) throw new Error('INVALID_ACT_REPLAY');
-                            const obsRecord: DurableObservationRecord = {
-                                graphId, runId: graphId, actorId: request.actorId,
-                                invocationId: step.stepId, toolName: step.tool,
-                                observationId: observed.auditTraceId,
-                                observationAuditTraceId: observed.auditTraceId,
-                                terminalCheckpointId: 'act-' + createHash('sha256')
-                                    .update(JSON.stringify([graphId, step.stepId, terminal.at, terminal.status,
-                                        terminal.attempt])).digest('hex').slice(0, 32),
-                                terminalAt: terminal.at, recordedAt: entry.at,
-                                persistedObservationDigest: digestObservation(observed),
-                                decision: structuredClone(observed)
-                            };
-                            journal.sessionDObservations[key] = obsRecord;
-                        }
-                        run.trace.push(structuredClone(entry));
-                        run.updatedAt = entry.at;
-                        return entry;
-                    });
-                    events.push(obsEvent);
-                    return { result: handoff.actResult, events, observation: proof };
-                } } : {}),
+                } : {}),
             ...(sessionDEnabled ? {
                 ...(this.sessionDSource?.verifyFixedReadIdentity ? {
                     sessionDNoPlanProof: async (scope: HandoffScope) => {
@@ -832,14 +864,16 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                             if (!provider) throw new Error('ANM_SOURCE_UNVERIFIED');
                             return provider.loadPersistedSource(scoped);
                         },
-                        anomalyAuthority: { verify: async input => {
-                            await checkSessionDScope({
-                                graphId, runId: input.runId, actorId: input.actorId,
-                                invocationId: scope.invocationId, toolName: scope.toolName
-                            });
-                            if (!provider) throw new Error('ANM_SOURCE_UNVERIFIED');
-                            return provider.anomalyAuthority.verify(input);
-                        } }
+                        anomalyAuthority: {
+                            verify: async input => {
+                                await checkSessionDScope({
+                                    graphId, runId: input.runId, actorId: input.actorId,
+                                    invocationId: scope.invocationId, toolName: scope.toolName
+                                });
+                                if (!provider) throw new Error('ANM_SOURCE_UNVERIFIED');
+                                return provider.anomalyAuthority.verify(input);
+                            }
+                        }
                     }, this.sessionDSource?.verifyFixedReadIdentity ? undefined : this.clock());
                     if (handoff.status !== 'READY' || !handoff.analysis ||
                         !handoff.analysis.sourceVerified || !handoff.observationId) {
@@ -927,14 +961,16 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                                 verifiedAt: evaluationAt.toISOString()
                             };
                         },
-                        replanAuthority: { verify: async input => {
-                            await checkSessionDScope({
-                                graphId: input.graphId, runId: input.runId, actorId: input.actorId,
-                                invocationId: scope.invocationId, toolName: scope.toolName
-                            });
-                            if (!provider) throw new Error('REP_SOURCE_UNVERIFIED');
-                            return provider.replanAuthority.verify(input);
-                        } }
+                        replanAuthority: {
+                            verify: async input => {
+                                await checkSessionDScope({
+                                    graphId: input.graphId, runId: input.runId, actorId: input.actorId,
+                                    invocationId: scope.invocationId, toolName: scope.toolName
+                                });
+                                if (!provider) throw new Error('REP_SOURCE_UNVERIFIED');
+                                return provider.replanAuthority.verify(input);
+                            }
+                        }
                     }, evaluationAt);
                     if (handoff.status !== 'READY' || !handoff.decision ||
                         !handoff.proposedLedger) return handoff;
@@ -973,29 +1009,31 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                     return handoff;
                 }
             } : {}),
-            ...(this.readBusiness.toolRegistry ? { selectRead: async (actor: string, name: string,
-                rawInput: unknown, hasTrustedPerception: boolean) => {
-                const objectiveByTool: Record<string, ToolSelectionInput['objective']> = {
-                    getIngredientAvailability: 'INVENTORY', getIngredientBatches: 'EXPIRY',
-                    getSalesHistory: 'CONSUMPTION', getStocktakeStatus: 'STOCKTAKE',
-                    getInboundPurchaseOrder: 'INBOUND', findIngredientSuppliers: 'SUPPLIER',
-                    calculateReorderQuantity: 'REORDER'
-                };
-                const known = Object.prototype.hasOwnProperty.call(TOOL_CONTRACTS, name);
-                const contract = known ? TOOL_CONTRACTS[name as keyof typeof TOOL_CONTRACTS] : undefined;
-                const checked = contract?.input.safeParse(rawInput);
-                if (known && !checked?.success) throw new Error('INVALID_TOOL_INPUT');
-                // No raw model-provided arguments can bypass the strict selector.
-                const inputs = checked?.success ? checked.data : {};
-                return selectToolForTask({
-                    version: TOOL_SELECTION_VERSION, actorId: actor,
-                    objective: objectiveByTool[name] ?? 'EXPLICIT',
-                    dataQuality: hasTrustedPerception ? 'VERIFIED' : 'PARTIAL',
-                    requiredInformation: [], availableInformation: [],
-                    dependencyIds: [], completedDependencyIds: [],
-                    inputs, requestedTool: name, previousOutcome: 'NOT_RUN', recoveryCount: 0
-                }, this.readBusiness.toolRegistry!, (id, permission) => this.readBusiness.authorize(id, permission));
-            } } : {}),
+            ...(this.readBusiness.toolRegistry ? {
+                selectRead: async (actor: string, name: string,
+                    rawInput: unknown, hasTrustedPerception: boolean) => {
+                    const objectiveByTool: Record<string, ToolSelectionInput['objective']> = {
+                        getIngredientAvailability: 'INVENTORY', getIngredientBatches: 'EXPIRY',
+                        getSalesHistory: 'CONSUMPTION', getStocktakeStatus: 'STOCKTAKE',
+                        getInboundPurchaseOrder: 'INBOUND', findIngredientSuppliers: 'SUPPLIER',
+                        calculateReorderQuantity: 'REORDER'
+                    };
+                    const known = Object.prototype.hasOwnProperty.call(TOOL_CONTRACTS, name);
+                    const contract = known ? TOOL_CONTRACTS[name as keyof typeof TOOL_CONTRACTS] : undefined;
+                    const checked = contract?.input.safeParse(rawInput);
+                    if (known && !checked?.success) throw new Error('INVALID_TOOL_INPUT');
+                    // No raw model-provided arguments can bypass the strict selector.
+                    const inputs = checked?.success ? checked.data : {};
+                    return selectToolForTask({
+                        version: TOOL_SELECTION_VERSION, actorId: actor,
+                        objective: objectiveByTool[name] ?? 'EXPLICIT',
+                        dataQuality: hasTrustedPerception ? 'VERIFIED' : 'PARTIAL',
+                        requiredInformation: [], availableInformation: [],
+                        dependencyIds: [], completedDependencyIds: [],
+                        inputs, requestedTool: name, previousOutcome: 'NOT_RUN', recoveryCount: 0
+                    }, this.readBusiness.toolRegistry!, (id, permission) => this.readBusiness.authorize(id, permission));
+                }
+            } : {}),
             checkpoint: async (event, execution) => {
                 await this.store.atomic(s => {
                     const run = s.graphRuns?.[graphId];
@@ -1021,19 +1059,22 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                     run.updatedAt = this.clock().toISOString();
                 });
                 if (this.readOnlyGraphExecution && (request.inventoryObservationOnly || request.d4Intelligence || request.productIds?.length)) {
-                    console.info('[AgentGraph]', JSON.stringify({ graphId, requestId: request.requestId,
+                    console.info('[AgentGraph]', JSON.stringify({
+                        graphId, requestId: request.requestId,
                         node: event.node, next: event.edge, status: event.status, code: event.code,
                         tool: event.tool, attempt: event.d4Step?.attempt ?? event.attempt,
                         durationMs: event.d4Step?.evidence.durationMs,
                         plannedTools: event.d4Plan?.steps.map(step => step.tool),
                         decision: event.d4Recommendation?.status,
                         reasons: event.d4Recommendation?.reasons,
-                        recordedAt: event.at }));
+                        recordedAt: event.at
+                    }));
                 }
             }
         });
         try {
-            const snapshot = await graph.invoke({ graphId, request, status: 'RUNNING',
+            const snapshot = await graph.invoke({
+                graphId, request, status: 'RUNNING',
                 ...(prior?.state.purchaseProposal ?
                     { proposalReference: structuredClone(prior.state.purchaseProposal) } : {})
             }, { recursionLimit: 35 });
@@ -1063,11 +1104,13 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                 }
                 // A RESUME invokes only the next graph nodes; the permanent
                 // checkpoint is the full SAME-execution trace across invocations.
-                return { ...result, trace: structuredClone(durable.trace),
+                return {
+                    ...result, trace: structuredClone(durable.trace),
                     ...(durable.purchaseProposal ?
                         { proposalReference: structuredClone(durable.purchaseProposal) } : {}),
                     ...(durable.purchaseRequestId ?
-                        { purchaseRequestId: durable.purchaseRequestId } : {}) };
+                        { purchaseRequestId: durable.purchaseRequestId } : {})
+                };
             }
             return result;
         } catch {
@@ -1082,14 +1125,18 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                     if (!run || run.inputHash !== inputHash || run.leaseOwner !== invocationId) return;
                     const now = this.clock().toISOString();
                     run.status = 'HELD_POLICY';
-                    run.trace.push({ node: 'graph_failure', edge: 'audit', status: 'INVOCATION_HELD',
-                        code: 'UNVERIFIED_GRAPH_EXECUTION', at: now });
+                    run.trace.push({
+                        node: 'graph_failure', edge: 'audit', status: 'INVOCATION_HELD',
+                        code: 'UNVERIFIED_GRAPH_EXECUTION', at: now
+                    });
                     if (request.proposalReview) {
-                        run.approvalBoundary = { ...request.proposalReview,
+                        run.approvalBoundary = {
+                            ...request.proposalReview,
                             backendStatus: 'BACKEND_UNVERIFIED', observedAt: now, httpStatus: null,
                             approved: false, rejected: false, purchaseRequestPresent: false,
                             decisionActorId: null, decisionAt: null, rejectionReasonHash: null,
-                            writesPerformed: false };
+                            writesPerformed: false
+                        };
                     }
                     run.updatedAt = now;
                     delete run.leaseOwner;
@@ -1113,8 +1160,8 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
         return this.readBusiness.toolRegistry.dispatch(actorId, name, input, version, () => this.readBusiness.authorize(actorId, 'agent.run'));
     }
     async planDynamicTools(
-    actorId: string,
-    plan: DynamicToolPlan
+        actorId: string,
+        plan: DynamicToolPlan
     ): Promise<DynamicToolPlan> {
         await this.readBusiness.authorize(actorId, 'agent.run');
 
@@ -1141,9 +1188,9 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
         return structuredClone(plan);
     }
     async generateDynamicPlan(
-    actorId: string,
-    prompt: string,
-    context: { toolChoicePolicy: import('../../integrations/llm/native-tool-planner').ToolChoicePolicy } = { toolChoicePolicy: 'REQUIRES_TOOL' }
+        actorId: string,
+        prompt: string,
+        context: { toolChoicePolicy: import('../../integrations/llm/native-tool-planner').ToolChoicePolicy } = { toolChoicePolicy: 'REQUIRES_TOOL' }
     ): Promise<DynamicToolPlan> {
         if (
             typeof prompt !== 'string' ||
@@ -1202,8 +1249,8 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
     }
 
     async executeDynamicTools(
-    actorId: string,
-    plan: DynamicToolPlan
+        actorId: string,
+        plan: DynamicToolPlan
     ) {
         // Kiểm tra quyền, Tool Contracts và handler trước khi chạy.
         const validatedPlan = await this.planDynamicTools(actorId, plan);
@@ -1378,92 +1425,92 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
     async execute(id: string, actorId: string): Promise<Execution> {
         const perform = (business: BusinessPort, onCommit?: (publish: () => void) => void,
             onFinish?: (finish: () => void) => void) => this.store.atomic(async s => {
-            await business.authorize(actorId, 'agent.run');
-            permit(s, actorId, 'agent.run'); const e = s.executions[id];
-            if (!e || e.actorId !== actorId) throw new Error('FORBIDDEN');
-            if (e.status === 'SUCCEEDED') return e;
-            if (e.status === 'FAILED' || e.status === 'CANCELLED') throw new Error('EXECUTION_TERMINAL');
-            validatePlan(e.plan, this.allowlist);
-            if (isReplenishment(e.plan)) return this.executeReplenishment(s, business, e, e.plan);
-            if (e.hash !== digest(e.plan, e.versions, e.revision)) throw new Error('PLAN_CHANGED');
-            const resumeIndex = e.result.length;
-            const recovering = e.status === 'UNKNOWN' && e.plan[resumeIndex]?.tool === 'purchase.create';
-            let approval: Approval | undefined;
-            if (!recovering) {
-                const needsApproval = e.plan.slice(resumeIndex).some(p => TOOL_REGISTRY[p.tool].approval);
-                if (needsApproval) {
-                    approval = Object.values(s.approvals).find(a => a.executionId === id && a.hash === e.hash &&
-                        !a.revoked && Date.parse(a.expiresAt) > this.clock().getTime() &&
-                        s.permissions[a.approverId]?.includes('agent.approve'));
-                    if (!approval) throw new Error('APPROVAL_REQUIRED');
-                    try { await business.authorize(approval.approverId, 'agent.approve'); } catch { throw new Error('APPROVAL_REQUIRED'); }
+                await business.authorize(actorId, 'agent.run');
+                permit(s, actorId, 'agent.run'); const e = s.executions[id];
+                if (!e || e.actorId !== actorId) throw new Error('FORBIDDEN');
+                if (e.status === 'SUCCEEDED') return e;
+                if (e.status === 'FAILED' || e.status === 'CANCELLED') throw new Error('EXECUTION_TERMINAL');
+                validatePlan(e.plan, this.allowlist);
+                if (isReplenishment(e.plan)) return this.executeReplenishment(s, business, e, e.plan);
+                if (e.hash !== digest(e.plan, e.versions, e.revision)) throw new Error('PLAN_CHANGED');
+                const resumeIndex = e.result.length;
+                const recovering = e.status === 'UNKNOWN' && e.plan[resumeIndex]?.tool === 'purchase.create';
+                let approval: Approval | undefined;
+                if (!recovering) {
+                    const needsApproval = e.plan.slice(resumeIndex).some(p => TOOL_REGISTRY[p.tool].approval);
+                    if (needsApproval) {
+                        approval = Object.values(s.approvals).find(a => a.executionId === id && a.hash === e.hash &&
+                            !a.revoked && Date.parse(a.expiresAt) > this.clock().getTime() &&
+                            s.permissions[a.approverId]?.includes('agent.approve'));
+                        if (!approval) throw new Error('APPROVAL_REQUIRED');
+                        try { await business.authorize(approval.approverId, 'agent.approve'); } catch { throw new Error('APPROVAL_REQUIRED'); }
+                    }
+                    if (e.status !== 'UNKNOWN' || needsApproval) {
+                        const versions = await business.sourceVersions(actorId, e.plan.filter(step => step.tool === 'purchase.create').map(step => step.input!));
+                        if (digest(e.plan, versions, e.revision) !== e.hash) throw new Error('STALE_PROPOSAL');
+                    }
                 }
-                if (e.status !== 'UNKNOWN' || needsApproval) {
-                    const versions = await business.sourceVersions(actorId, e.plan.filter(step => step.tool === 'purchase.create').map(step => step.input!));
-                    if (digest(e.plan, versions, e.revision) !== e.hash) throw new Error('STALE_PROPOSAL');
-                }
-            }
-            e.status = 'RUNNING';
-            for (let index = e.result.length; index < e.plan.length; index++) {
-                const step = e.plan[index]!; const cost = TOOL_REGISTRY[step.tool].cost;
-                if (e.spent + e.reserved + (e.reserved ? 0 : cost) > e.budget) { e.status = 'FAILED'; break; }
-                if (!e.reserved) e.reserved = cost;
-                const recoveringPurchase = recovering && index === resumeIndex;
-                const priorCall = recoveringPurchase
-                    ? Object.values(s.toolCalls).find(c => c.executionId === id && c.index === index &&
-                        c.tool === step.tool && c.status === 'UNKNOWN' && c.authorization?.approvalId &&
-                        isDeepStrictEqual(c.input, step.input))
-                    : undefined;
-                if (recoveringPurchase && !priorCall) { e.status = 'UNKNOWN'; return e; }
-                const call: AgentState['toolCalls'][string] = priorCall ?? {
-                    id: `tool-call-${++s.sequence}`, executionId: id, index, tool: step.tool,
-                    input: step.input, status: 'PENDING_AUTHORIZATION', result: null,
-                };
-                const callId = call.id;
-                s.toolCalls[callId] = call;
-                try {
-                    const { permission } = TOOL_REGISTRY[step.tool];
-                    await business.authorize(actorId, permission);
-                    if (!recoveringPurchase) {
-                        if (step.tool === 'purchase.create' && !(Date.parse(approval!.expiresAt) > this.clock().getTime())) {
-                            e.reserved = 0;
-                            e.status = 'AWAITING_APPROVAL';
-                            this.recordStep(s, call, 'PENDING_AUTHORIZATION', 'APPROVAL_EXPIRED');
-                            return e;
+                e.status = 'RUNNING';
+                for (let index = e.result.length; index < e.plan.length; index++) {
+                    const step = e.plan[index]!; const cost = TOOL_REGISTRY[step.tool].cost;
+                    if (e.spent + e.reserved + (e.reserved ? 0 : cost) > e.budget) { e.status = 'FAILED'; break; }
+                    if (!e.reserved) e.reserved = cost;
+                    const recoveringPurchase = recovering && index === resumeIndex;
+                    const priorCall = recoveringPurchase
+                        ? Object.values(s.toolCalls).find(c => c.executionId === id && c.index === index &&
+                            c.tool === step.tool && c.status === 'UNKNOWN' && c.authorization?.approvalId &&
+                            isDeepStrictEqual(c.input, step.input))
+                        : undefined;
+                    if (recoveringPurchase && !priorCall) { e.status = 'UNKNOWN'; return e; }
+                    const call: AgentState['toolCalls'][string] = priorCall ?? {
+                        id: `tool-call-${++s.sequence}`, executionId: id, index, tool: step.tool,
+                        input: step.input, status: 'PENDING_AUTHORIZATION', result: null,
+                    };
+                    const callId = call.id;
+                    s.toolCalls[callId] = call;
+                    try {
+                        const { permission } = TOOL_REGISTRY[step.tool];
+                        await business.authorize(actorId, permission);
+                        if (!recoveringPurchase) {
+                            if (step.tool === 'purchase.create' && !(Date.parse(approval!.expiresAt) > this.clock().getTime())) {
+                                e.reserved = 0;
+                                e.status = 'AWAITING_APPROVAL';
+                                this.recordStep(s, call, 'PENDING_AUTHORIZATION', 'APPROVAL_EXPIRED');
+                                return e;
+                            }
+                            call.authorization = approval && step.tool === 'purchase.create' ? { permission, approvalId: approval.id } : { permission };
+                            if (approval && step.tool === 'purchase.create') approval.consumed = true;
+                            call.status = 'DISPATCHED';
+                            s.audit.push({ executionId: id, tool: step.tool, status: 'DISPATCHED' });
                         }
-                        call.authorization = approval && step.tool === 'purchase.create' ? { permission, approvalId: approval.id } : { permission };
-                        if (approval && step.tool === 'purchase.create') approval.consumed = true;
-                        call.status = 'DISPATCHED';
-                        s.audit.push({ executionId: id, tool: step.tool, status: 'DISPATCHED' });
+                        let result: unknown;
+                        if (step.tool === 'purchase.create') {
+                            const original = { actorId, key: `${id}:${index}`, scope: 'agent.purchase', versions: e.versions };
+                            // Earlier snapshots used this same deterministic command without storing it.
+                            if (call.purchaseCommand && !isDeepStrictEqual(call.purchaseCommand, original)) throw new Error('VERIFICATION_FAILED');
+                            const command = call.purchaseCommand ??= structuredClone(original);
+                            const returned = recoveringPurchase ? undefined : await business.createPurchase(command, step.input!);
+                            const response = await this.verifyPurchaseReceipt(business, command, step.input!, call, returned, recoveringPurchase);
+                            if (Number.isInteger(response.status) && response.status >= 400 && response.status <= 599) { e.spent += e.reserved; e.reserved = 0; e.status = 'FAILED'; call.status = 'REJECTED'; call.result = response.body; s.evaluations.push({ id: `evaluation-${++s.sequence}`, executionId: id, toolCallId: callId, passed: false, code: 'BUSINESS_REJECTED' }); e.outcome = { verified: false, evaluationIds: s.evaluations.filter(v => v.executionId === id).map(v => v.id) }; s.audit.push({ executionId: id, tool: step.tool, status: 'REJECTED' }); return e; }
+                            if (response.status !== 200) throw new Error('VERIFICATION_FAILED');
+                            result = response.body;
+                        } else {
+                            result = step.tool === 'inventory.read' ? await business.inventory(actorId) : await business.recommendInventory(actorId);
+                        }
+                        if (!verifiedResult(step, result)) throw new Error('VERIFICATION_FAILED');
+                        call.verifiedAt = this.clock().toISOString();
+                        call.result = result; call.status = 'VERIFIED'; s.evaluations.push({ id: `evaluation-${++s.sequence}`, executionId: id, toolCallId: callId, passed: true, code: 'RESULT_VERIFIED' });
+                        e.result.push(result); e.spent += e.reserved; e.reserved = 0;
+                        s.audit.push({ executionId: id, tool: step.tool, status: 'VERIFIED' });
+                    } catch { e.status = 'UNKNOWN'; call.status = 'UNKNOWN'; s.evaluations.push({ id: `evaluation-${++s.sequence}`, executionId: id, toolCallId: callId, passed: false, code: 'RESULT_UNVERIFIED' }); e.outcome = { verified: false, evaluationIds: s.evaluations.filter(v => v.executionId === id).map(v => v.id) }; s.audit.push({ executionId: id, tool: step.tool, status: 'UNKNOWN' }); return e; }
+                    if (recoveringPurchase && e.result.length < e.plan.length) {
+                        e.status = e.plan.slice(e.result.length).some(p => TOOL_REGISTRY[p.tool].approval) ? 'AWAITING_APPROVAL' : 'PLANNED';
+                        return this.finishOutcome(s, business, e);
                     }
-                    let result: unknown;
-                    if (step.tool === 'purchase.create') {
-                        const original = { actorId, key: `${id}:${index}`, scope: 'agent.purchase', versions: e.versions };
-                        // Earlier snapshots used this same deterministic command without storing it.
-                        if (call.purchaseCommand && !isDeepStrictEqual(call.purchaseCommand, original)) throw new Error('VERIFICATION_FAILED');
-                        const command = call.purchaseCommand ??= structuredClone(original);
-                        const returned = recoveringPurchase ? undefined : await business.createPurchase(command, step.input!);
-                        const response = await this.verifyPurchaseReceipt(business, command, step.input!, call, returned, recoveringPurchase);
-                        if (Number.isInteger(response.status) && response.status >= 400 && response.status <= 599) { e.spent += e.reserved; e.reserved = 0; e.status = 'FAILED'; call.status = 'REJECTED'; call.result = response.body; s.evaluations.push({ id: `evaluation-${++s.sequence}`, executionId: id, toolCallId: callId, passed: false, code: 'BUSINESS_REJECTED' }); e.outcome = { verified: false, evaluationIds: s.evaluations.filter(v => v.executionId === id).map(v => v.id) }; s.audit.push({ executionId: id, tool: step.tool, status: 'REJECTED' }); return e; }
-                        if (response.status !== 200) throw new Error('VERIFICATION_FAILED');
-                        result = response.body;
-                    } else {
-                        result = step.tool === 'inventory.read' ? await business.inventory(actorId) : await business.recommendInventory(actorId);
-                    }
-                    if (!verifiedResult(step, result)) throw new Error('VERIFICATION_FAILED');
-                    call.verifiedAt = this.clock().toISOString();
-                    call.result = result; call.status = 'VERIFIED'; s.evaluations.push({ id: `evaluation-${++s.sequence}`, executionId: id, toolCallId: callId, passed: true, code: 'RESULT_VERIFIED' });
-                    e.result.push(result); e.spent += e.reserved; e.reserved = 0;
-                    s.audit.push({ executionId: id, tool: step.tool, status: 'VERIFIED' });
-                } catch { e.status = 'UNKNOWN'; call.status = 'UNKNOWN'; s.evaluations.push({ id: `evaluation-${++s.sequence}`, executionId: id, toolCallId: callId, passed: false, code: 'RESULT_UNVERIFIED' }); e.outcome = { verified: false, evaluationIds: s.evaluations.filter(v => v.executionId === id).map(v => v.id) }; s.audit.push({ executionId: id, tool: step.tool, status: 'UNKNOWN' }); return e; }
-                if (recoveringPurchase && e.result.length < e.plan.length) {
-                    e.status = e.plan.slice(e.result.length).some(p => TOOL_REGISTRY[p.tool].approval) ? 'AWAITING_APPROVAL' : 'PLANNED';
-                    return this.finishOutcome(s, business, e);
                 }
-            }
-            if (e.result.length === e.plan.length) e.status = 'SUCCEEDED';
-            return this.finishOutcome(s, business, e);
-        }, onCommit, onFinish);
+                if (e.result.length === e.plan.length) e.status = 'SUCCEEDED';
+                return this.finishOutcome(s, business, e);
+            }, onCommit, onFinish);
         // Only an explicitly constructed READ-only graph (both legacy allowlist
         // and authoritative BusinessPort tools) may use a standalone PG checkpoint
         // transaction. No purchase or cross-database business write is possible.

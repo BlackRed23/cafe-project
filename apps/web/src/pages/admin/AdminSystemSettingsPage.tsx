@@ -1,10 +1,12 @@
 import { isAxiosError } from "axios";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { systemSettingsApi, type SystemSetting } from "../../api/systemSettings.api";
 import { Button } from "../../components/common/Button";
 import { Loading } from "../../components/common/Loading";
 import { Bot, Save, Settings, Store } from "lucide-react";
 import { useToast } from "../../contexts/ToastContext";
+import { PurchaseOrderEmailAccountPanel } from "../../features/email-account/PurchaseOrderEmailAccountPanel";
+import type { EmailAccountStatus } from "../../types/emailAccount.types";
 
 type SettingField = {
   key: string;
@@ -18,7 +20,7 @@ type SettingField = {
 
 type SettingSection = {
   title: string;
-  description: string;
+  description?: string;
   icon: React.ComponentType<{ size?: number; className?: string }>;
   fields: SettingField[];
 };
@@ -26,44 +28,38 @@ type SettingSection = {
 const SECTIONS: SettingSection[] = [
   {
     title: "Cài đặt AI Agent",
-    description: "Điều chỉnh trạng thái hoạt động và nội dung nền cho AI Agent.",
     icon: Bot,
     fields: [
       { key: "ai.enabled", label: "Bật AI Agent", type: "boolean" },
-      { key: "ai.slogan", label: "Mô tả ngắn AI Agent", placeholder: "Ví dụ: Trợ lý AI quản lý tồn kho thông minh", helper: "Mô tả ngắn hiển thị ở giao diện AI Agent." },
-      { key: "ai.scanCron", label: "Thời gian quét tồn kho tự động hằng ngày", helper: "Chọn thời điểm hệ thống tự quét tồn kho mỗi ngày. Sau khi đổi cần restart Agent worker để áp dụng lịch mới.", type: "time" },
+      { key: "ai.slogan", label: "Mô tả ngắn AI Agent", placeholder: "Ví dụ: Trợ lý AI quản lý tồn kho thông minh" },
+      { key: "ai.scanCron", label: "Thời gian quét tồn kho tự động hằng ngày", type: "time" },
       { key: "ai.promptPrefix", label: "Prompt nền cho AI Agent", placeholder: "Ví dụ: Hãy giải thích ngắn gọn, bám sát dữ liệu tồn kho và không tự suy đoán ngoài dữ liệu hệ thống.", multiline: true },
     ],
   },
   {
     title: "Cài đặt tồn kho",
-    description: "Thiết lập các thông số mặc định dùng cho quản lý và cảnh báo tồn kho.",
     icon: Settings,
     fields: [
       {
         key: "inventory.defaultMinThreshold",
         label: "Ngưỡng tồn kho mặc định",
-        helper: "Mức tồn kho tối thiểu mặc định dùng khi tạo tồn kho mới. Sản phẩm đã có ngưỡng riêng sẽ không bị ghi đè.",
         type: "number",
       },
       {
         key: "inventory.reorderPlanningPeriod",
         label: "Chu kỳ lập kế hoạch nhập hàng",
-        helper: "Chọn và lưu chính sách của cửa hàng để AI Agent có căn cứ xác minh nhu cầu bổ sung. Đây không phải quyền tự động mua hàng.",
         type: "select",
         options: [{ value: "WEEKLY", label: "Hằng tuần (7 ngày)" }, { value: "MONTHLY", label: "Hằng tháng (30 ngày)" }, { value: "CUSTOM", label: "Tùy chỉnh" }],
       },
       {
         key: "inventory.reorderPlanningCustomDays",
         label: "Số ngày lập kế hoạch tùy chỉnh",
-        helper: "Chỉ áp dụng khi chọn chu kỳ tùy chỉnh, từ 1 đến 90 ngày.",
         type: "number",
       },
     ],
   },
   {
     title: "Thông tin cửa hàng",
-    description: "Thông tin liên hệ hiển thị và sử dụng trong vận hành cửa hàng.",
     icon: Store,
     fields: [
       { key: "store.name", label: "Tên cửa hàng" },
@@ -99,12 +95,41 @@ export const AdminSystemSettingsPage: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [unsavedPolicyKeys, setUnsavedPolicyKeys] = useState<string[]>([]);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [emailAccountManaged, setEmailAccountManaged] = useState(false);
+
+  const handleEmailAccountStatus = useCallback((accountStatus: EmailAccountStatus) => {
+    setEmailAccountManaged(accountStatus.mode === "DYNAMIC_ACCOUNT");
+    if (accountStatus.activeAccount?.email) {
+      const syncedEmail = accountStatus.activeAccount.email;
+      setValues((prev) => ({ ...prev, "store.email": syncedEmail }));
+      setInitialValues((prev) => ({ ...prev, "store.email": syncedEmail }));
+    }
+  }, []);
+
+  const handleEmailAccountActivated = useCallback((newEmail: string) => {
+    setEmailAccountManaged(true);
+    setValues((prev) => ({ ...prev, "store.email": newEmail }));
+    setInitialValues((prev) => ({ ...prev, "store.email": newEmail }));
+    setFieldErrors((prev) => {
+      if (!("store.email" in prev)) return prev;
+      const next = { ...prev };
+      delete next["store.email"];
+      return next;
+    });
+    window.dispatchEvent(
+      new CustomEvent("system-settings-updated", {
+        detail: { key: "store.email", value: newEmail },
+      })
+    );
+  }, []);
 
   const changedKeys = useMemo(
     () => ALL_KEYS.filter((key) =>
+      !(key === "store.email" && emailAccountManaged) &&
       (key !== "inventory.reorderPlanningCustomDays" || values["inventory.reorderPlanningPeriod"] === "CUSTOM") &&
       (values[key] !== initialValues[key] || unsavedPolicyKeys.includes(key))),
-    [values, initialValues, unsavedPolicyKeys]
+    [values, initialValues, unsavedPolicyKeys, emailAccountManaged]
   );
 
 
@@ -130,15 +155,32 @@ export const AdminSystemSettingsPage: React.FC = () => {
 
   const handleChange = (key: string, value: string) => {
     setValues((prev) => ({ ...prev, [key]: value }));
+    setFieldErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   };
 
   const validateSetting = (key: string, value: string): string | null => {
     if (key === "inventory.reorderPlanningPeriod" && !["WEEKLY", "MONTHLY", "CUSTOM"].includes(value)) return "Vui lòng chọn chu kỳ lập kế hoạch hợp lệ.";
     if (key === "inventory.reorderPlanningCustomDays" && (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 90)) return "Số ngày phải là số nguyên từ 1 đến 90.";
-    if (key === "store.email" && value.trim()) {
-      const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!EMAIL_REGEX.test(value.trim())) {
-        return "Email cửa hàng không hợp lệ.";
+    if (key === "store.email") {
+      if (Array.from(value).some((char) => char.charCodeAt(0) <= 31 || char.charCodeAt(0) === 127)) {
+        return "Email cửa hàng chứa ký tự điều khiển không hợp lệ.";
+      }
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return "Email cửa hàng không được để trống.";
+      }
+      const EMAIL_REGEX = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+      if (trimmed.length > 254 || !EMAIL_REGEX.test(trimmed)) {
+        return "Email cửa hàng không đúng định dạng.";
+      }
+      const domain = trimmed.split("@").pop()?.toLowerCase() ?? "";
+      if (/(?:^|\.)(?:invalid|test|example|localhost)$/.test(domain) || /(?:^|\.)example\.(?:com|net|org)$/.test(domain)) {
+        return "Không được sử dụng địa chỉ email mẫu làm email gửi của cửa hàng.";
       }
     }
     if (key === "store.phone" && value.trim()) {
@@ -167,6 +209,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
       case "store.name":
         return "Đã cập nhật tên cửa hàng. Giao diện admin và email sẽ sử dụng tên mới.";
       case "store.email":
+        return "Đã cập nhật email cửa hàng.";
       case "store.phone":
         return "Đã cập nhật thông tin liên hệ cửa hàng.";
       case "ai.enabled":
@@ -186,6 +229,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
     const err = validateSetting(key, values[key] ?? "");
     const fieldLabel = SECTIONS.flatMap(s => s.fields).find(f => f.key === key)?.label || key;
     if (err) {
+      setFieldErrors((prev) => ({ ...prev, [key]: err }));
       toast.error(`Không thể lưu cài đặt: ${fieldLabel}`, err);
       return;
     }
@@ -197,6 +241,12 @@ export const AdminSystemSettingsPage: React.FC = () => {
       const updatedLocalValue = key === "ai.scanCron" ? cronToTime(updated.value) : updated.value;
       setValues((prev) => ({ ...prev, [key]: updatedLocalValue }));
       setInitialValues((prev) => ({ ...prev, [key]: updatedLocalValue }));
+      setFieldErrors((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       if (updated.updatedAt) setUnsavedPolicyKeys(prev => prev.filter(item => item !== key));
       toast.success(getSuccessMessage(key, updated.value, fieldLabel));
 
@@ -209,7 +259,9 @@ export const AdminSystemSettingsPage: React.FC = () => {
         })
       );
     } catch (error) {
-      toast.error(`Không thể lưu cài đặt: ${fieldLabel}`, (isAxiosError<{ message?: string }>(error) ? error.response : undefined)?.data?.message || "Lỗi hệ thống.");
+      const message = (isAxiosError<{ message?: string }>(error) ? error.response : undefined)?.data?.message || "Lỗi hệ thống.";
+      setFieldErrors((prev) => ({ ...prev, [key]: message }));
+      toast.error(`Không thể lưu cài đặt: ${fieldLabel}`, message);
     } finally {
       setSavingKey(null);
     }
@@ -221,43 +273,84 @@ export const AdminSystemSettingsPage: React.FC = () => {
       return;
     }
 
+    const validationErrors: Record<string, string> = {};
     for (const key of changedKeys) {
       const err = validateSetting(key, values[key] ?? "");
       if (err) {
-        toast.error("Một số cài đặt chưa được lưu. Vui lòng kiểm tra lại.", err);
-        return;
+        validationErrors[key] = err;
       }
+    }
+    if (Object.keys(validationErrors).length > 0) {
+      setFieldErrors((prev) => ({ ...prev, ...validationErrors }));
+      toast.error("Một số cài đặt chưa được lưu. Vui lòng kiểm tra lại.", Object.values(validationErrors)[0]);
+      return;
     }
 
     try {
       setSavingKey("ALL");
-      const updatedSettings = await Promise.all(
-        changedKeys.map((key) => {
+      const results = await Promise.allSettled(
+        changedKeys.map(async (key) => {
           const valueToSave = key === "ai.scanCron" ? timeToCron(values[key] ?? "00:05") : (values[key] ?? "");
-          return systemSettingsApi.updateSetting(key, valueToSave);
+          const setting = await systemSettingsApi.updateSetting(key, valueToSave);
+          return { key, setting };
         })
       );
-      const updatedValues = updatedSettings.reduce<Record<string, string>>((acc, setting) => {
-        acc[setting.key] = setting.key === "ai.scanCron" ? cronToTime(setting.value) : setting.value;
-        return acc;
-      }, {});
-      setValues((prev) => ({ ...prev, ...updatedValues }));
-      setInitialValues((prev) => ({ ...prev, ...updatedValues }));
-      setUnsavedPolicyKeys(prev => prev.filter(key => !updatedSettings.some(setting => setting.key === key && setting.updatedAt)));
-      toast.success("Đã lưu tất cả cài đặt hệ thống.");
 
-      updatedSettings.forEach((setting) => {
-        window.dispatchEvent(
-          new CustomEvent("system-settings-updated", {
-            detail: {
-              key: setting.key,
-              value: setting.value,
-            },
-          })
-        );
+      const updatedSettings: SystemSetting[] = [];
+      const failedItems: Array<{ key: string; label: string; message: string }> = [];
+      const allFields = SECTIONS.flatMap((section) => section.fields);
+
+      results.forEach((result, index) => {
+        const key = changedKeys[index];
+        if (result.status === "fulfilled") {
+          updatedSettings.push(result.value.setting);
+        } else {
+          const label = allFields.find((field) => field.key === key)?.label || key;
+          const message = (isAxiosError<{ message?: string }>(result.reason) ? result.reason.response : undefined)?.data?.message || "Lỗi hệ thống.";
+          failedItems.push({ key, label, message });
+        }
       });
-    } catch (error) {
-      toast.error("Một số cài đặt chưa được lưu. Vui lòng kiểm tra lại.", (isAxiosError<{ message?: string }>(error) ? error.response : undefined)?.data?.message || "Lỗi hệ thống.");
+
+      if (updatedSettings.length > 0) {
+        const updatedValues = updatedSettings.reduce<Record<string, string>>((acc, setting) => {
+          acc[setting.key] = setting.key === "ai.scanCron" ? cronToTime(setting.value) : setting.value;
+          return acc;
+        }, {});
+        setValues((prev) => ({ ...prev, ...updatedValues }));
+        setInitialValues((prev) => ({ ...prev, ...updatedValues }));
+        setUnsavedPolicyKeys((prev) => prev.filter((key) => !updatedSettings.some((setting) => setting.key === key && setting.updatedAt)));
+        updatedSettings.forEach((setting) => {
+          window.dispatchEvent(
+            new CustomEvent("system-settings-updated", {
+              detail: {
+                key: setting.key,
+                value: setting.value,
+              },
+            })
+          );
+        });
+      }
+
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        updatedSettings.forEach((setting) => {
+          delete next[setting.key];
+        });
+        failedItems.forEach((item) => {
+          next[item.key] = item.message;
+        });
+        return next;
+      });
+
+      if (failedItems.length === 0) {
+        toast.success("Đã lưu tất cả cài đặt hệ thống.");
+      } else if (updatedSettings.length > 0) {
+        const summary = failedItems.map((item) => `${item.label}: ${item.message}`).join(" ");
+        toast.warning(`Đã lưu ${updatedSettings.length}/${changedKeys.length} cài đặt. Một số mục chưa được lưu.`, summary);
+      } else {
+        const summary = failedItems.map((item) => `${item.label}: ${item.message}`).join(" ");
+        toast.error("Không thể lưu cài đặt hệ thống.", summary);
+      }
     } finally {
       setSavingKey(null);
     }
@@ -279,9 +372,6 @@ export const AdminSystemSettingsPage: React.FC = () => {
             Quản trị hệ thống
           </p>
           <h1 className="mt-1 text-2xl font-black text-[var(--admin-ink)]">Cài đặt hệ thống</h1>
-          <p className="mt-1 text-sm text-[var(--admin-muted)]">
-            Quản lý các giá trị cấu hình đang được backend sử dụng.
-          </p>
         </div>
         <Button
           onClick={handleSaveAll}
@@ -304,7 +394,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
               </div>
               <div>
                 <h2 className="text-base font-bold text-slate-900">{section.title}</h2>
-                <p className="mt-0.5 text-sm text-slate-500">{section.description}</p>
+                {section.description && <p className="mt-0.5 text-sm text-slate-500">{section.description}</p>}
               </div>
             </div>
 
@@ -320,6 +410,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
                       </label>
                       {unsavedPolicyKeys.includes(field.key) && <p className="mt-1 text-xs text-amber-700">Đang dùng giá trị mặc định; chưa lưu chính sách của cửa hàng.</p>}
                       {field.helper && <p className="mt-1 text-xs text-slate-500">{field.helper}</p>}
+                      {fieldErrors[field.key] && <p role="alert" className="mt-1 text-xs font-medium text-rose-600">{fieldErrors[field.key]}</p>}
                     </div>
 
                     {field.multiline ? (
@@ -375,21 +466,39 @@ export const AdminSystemSettingsPage: React.FC = () => {
                         maxLength={5000}
                         className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-800 shadow-sm outline-none transition focus:border-amber-700 focus:ring-4 focus:ring-amber-700/10 disabled:bg-slate-50"
                         placeholder={field.placeholder || "Nhập giá trị cài đặt..."}
-                        disabled={!!savingKey || (field.key === "inventory.reorderPlanningCustomDays" && values["inventory.reorderPlanningPeriod"] !== "CUSTOM")}
+                        disabled={
+                          !!savingKey ||
+                          (field.key === "store.email" && emailAccountManaged) ||
+                          (field.key === "inventory.reorderPlanningCustomDays" && values["inventory.reorderPlanningPeriod"] !== "CUSTOM")
+                        }
                       />
                     )}
 
-                    <Button
-                      type="button"
-                      variant={isChanged ? "primary" : "outline"}
-                      size="sm"
-                      isLoading={isSaving}
-                      disabled={!isChanged || !!savingKey || (field.key === "inventory.reorderPlanningCustomDays" && values["inventory.reorderPlanningPeriod"] !== "CUSTOM")}
-                      onClick={() => handleSave(field.key)}
-                      className="w-full lg:w-auto"
-                    >
-                      {isSaving ? "Đang lưu..." : "Lưu"}
-                    </Button>
+                    {field.key === "store.email" && emailAccountManaged ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          document.getElementById("po-email-account-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                        }}
+                        className="w-full lg:w-auto"
+                      >
+                        Đổi tài khoản email
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant={isChanged ? "primary" : "outline"}
+                        size="sm"
+                        isLoading={isSaving}
+                        disabled={!isChanged || !!savingKey || (field.key === "inventory.reorderPlanningCustomDays" && values["inventory.reorderPlanningPeriod"] !== "CUSTOM")}
+                        onClick={() => handleSave(field.key)}
+                        className="w-full lg:w-auto"
+                      >
+                        {isSaving ? "Đang lưu..." : "Lưu"}
+                      </Button>
+                    )}
                   </div>
                 );
               })}
@@ -397,6 +506,12 @@ export const AdminSystemSettingsPage: React.FC = () => {
           </section>
         );
       })}
+
+      <PurchaseOrderEmailAccountPanel
+        sectionId="po-email-account-panel"
+        onStatusLoaded={handleEmailAccountStatus}
+        onAccountActivated={handleEmailAccountActivated}
+      />
     </div>
   );
 };

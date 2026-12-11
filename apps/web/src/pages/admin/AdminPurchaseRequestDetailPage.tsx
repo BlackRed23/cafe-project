@@ -8,7 +8,7 @@ import { purchaseRequestsApi } from "../../api/purchaseRequests.api";
 import { purchasingApi } from "../../api/purchasing.api";
 import { agentWorkspaceApi } from "../../api/agentWorkspace.api";
 import type { WorkflowRunEvidence } from "../../features/agent/agentWorkspace.types";
-import { WorkflowEvidenceDetail } from "./AdminAgentWorkspacePage";
+import { WorkflowEvidenceDetail } from "../../features/agent/WorkflowEvidenceDetail";
 import { suppliersApi } from "../../api/suppliers.api";
 import type { PurchaseRequest } from "../../types/purchaseRequest.types";
 import type { PurchasingOrder, PurchasingOrderSummary, PurchasingOrderPreview, PurchasingOrderEmailPreview, PurchasingReceipt } from "../../types/purchasing.types";
@@ -511,6 +511,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
             }`}>
               {pr.status === "COMPLETED" ? "Hoàn thành" : 
                pr.status === "RECEIVED" ? "Đã nhận hàng" : 
+               pr.status === "MERGED" ? "Đã tổng hợp" :
                pr.status === "REJECTED" || (pr.status as string) === "CANCELLED" ? "Đã huỷ/Từ chối" :
                pr.status === "SENT" ? ((pr.items?.[0]?.quantityReceived || 0) > 0 ? "Đã nhận một phần" : "Đã gửi email") : 
                pr.status === "APPROVED" ? "Đã duyệt" : 
@@ -527,6 +528,8 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
           </div>
         </div>
 
+        {pr.mergedRequestId && <p className="rounded-lg border p-3 text-sm">PR nguồn đã được tổng hợp. <Link className="underline font-semibold" to={`/admin/purchase-requests/${pr.mergedRequestId}`}>Xem chứng từ tổng hợp</Link></p>}
+        {!!pr.sourceRequestIds?.length && <div className="rounded-lg border p-3 text-sm"><p className="font-semibold">PR nguồn</p>{pr.sourceRequestIds.map(id => <Link className="block underline" key={id} to={`/admin/purchase-requests/${id}`}>#{id.slice(-8).toUpperCase()}</Link>)}</div>}
         {isPendingDelete && (
           <div className="flex items-start gap-2 rounded-lg bg-rose-50 border border-rose-200 px-4 py-3 text-sm font-medium text-rose-700 w-full mb-4">
             <AlertTriangle size={18} className="shrink-0 mt-0.5" />
@@ -767,7 +770,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
             {aiEvidence?.prId !== id ? <p>Đang tải bằng chứng đã lưu…</p> :
               aiEvidence?.run ? <div className="agent-workspace"><WorkflowEvidenceDetail run={aiEvidence.run} /></div> :
               <div className="space-y-3"><p>{aiEvidence?.error ? "Không tải được bằng chứng hoặc không có quyền truy cập." : "Chưa có phiên phân tích trong 30 bản ghi gần nhất liên kết với yêu cầu nhập hàng này."}</p>
-                <Link to="/admin/agent"><Button variant="outline">Xem kết quả tại Giám sát AI Agent</Button></Link></div>}
+                <Link to="/admin/agent-logs?tab=trace"><Button variant="outline">Xem kết quả tại Nhật ký AI Agent</Button></Link></div>}
           </Modal>
         </div>
 
@@ -1385,6 +1388,7 @@ function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onSta
   const [supplierUpdateConfirmed, setSupplierUpdateConfirmed] = useState(false);
   const [savingRecipient, setSavingRecipient] = useState(false);
   const [uncertain, setUncertain] = useState(false);
+  const [stalePreview, setStalePreview] = useState(false);
   const [error, setError] = useState("");
   const epoch = useRef(0);
   const sendLock = useRef(false);
@@ -1395,6 +1399,7 @@ function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onSta
     setConfirmed(false);
     setEditingRecipient(false);
     setSupplierUpdateConfirmed(false);
+    setStalePreview(false);
     setError("");
     try {
       const result = await purchasingApi.getEmailPreview(orderId);
@@ -1415,7 +1420,7 @@ function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onSta
     return () => { cancel(); epoch.current++; };
   }, [load]);
   const send = async () => {
-    if (!preview?.canSend || !confirmed || uncertain || sendLock.current || loading || editingRecipient || saveLock.current) return;
+    if (!preview?.canSend || !confirmed || uncertain || stalePreview || sendLock.current || loading || editingRecipient || saveLock.current) return;
     sendLock.current = true;
     setSending(true);
     setError("");
@@ -1431,10 +1436,15 @@ function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onSta
       }
       await load();
     } catch (failure) {
-      const status = (failure as { response?: { status?: number } })?.response?.status;
+      const response = (failure as { response?: { status?: number; data?: { code?: string; message?: string } } })?.response;
+      const status = response?.status;
+      const code = response?.data?.code;
       if (!status || status >= 500 || status === 408) {
         setUncertain(true);
         setError("Chưa xác nhận được kết quả gửi email. Hãy kiểm tra lại trạng thái, không gửi lần nữa.");
+      } else if (code === "PO_EMAIL_PREVIEW_STALE") {
+        setStalePreview(true);
+        setError(getErrorMessage(failure) || "Nội dung hoặc địa chỉ người gửi email đã thay đổi. Hãy tải lại bản xem trước và xác nhận lại trước khi gửi.");
       } else {
         const message = getErrorMessage(failure);
         await load();
@@ -1496,11 +1506,16 @@ function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onSta
     SUBMISSION_RESERVED: "Đang chờ xác nhận kết quả gửi",
     UNKNOWN: "Chưa xác định được kết quả gửi",
   }[preview.emailState]) : "Chưa tải trạng thái email";
-  const canSend = !!preview?.canSend && !loading && !sending && !uncertain && !editingRecipient && !savingRecipient;
+  const isHistoricalEmail = !!preview && preview.emailState !== "NOT_SENT";
+  const senderDisplay = preview?.from ?? (isHistoricalEmail ? "Chưa có dữ liệu lịch sử" : "Chưa có email cửa hàng hợp lệ");
+  const replyToDisplay = preview?.replyTo ?? (isHistoricalEmail ? "Chưa có dữ liệu lịch sử" : "Chưa có email cửa hàng hợp lệ");
+  const canSend = !!preview?.canSend && !loading && !sending && !uncertain && !stalePreview && !editingRecipient && !savingRecipient;
   return <div className="space-y-3">
     <EmailField label="Trạng thái email đơn mua" value={loading ? "Đang tải..." : statusLabel} />
     {preview && <>
+      <EmailField label="Người gửi" value={senderDisplay} />
       <EmailField label="Người nhận" value={preview.to || "Chưa có email nhà cung cấp"} />
+      <EmailField label="Phản hồi về" value={replyToDisplay} />
       {preview.lastAttemptAt && <EmailField label="Lần gửi gần nhất" value={formatDate(preview.lastAttemptAt)} />}
       {preview.blockedReason && <p role="status" className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-3 text-xs leading-relaxed">{preview.blockedReason}</p>}
     </>}
@@ -1517,6 +1532,8 @@ function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onSta
           <section className="min-w-0 space-y-4 rounded-lg border border-[var(--admin-line)] p-4">
           <h3 className="font-semibold">Nội dung đặt hàng</h3>
           <EmailField label="Đơn mua" value={preview.code} />
+          <EmailField label="Người gửi" value={senderDisplay} />
+          <EmailField label="Phản hồi về" value={replyToDisplay} />
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <EmailField label="Người nhận" value={preview.to || "Chưa có địa chỉ email hợp lệ"} />
@@ -1557,10 +1574,13 @@ function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onSta
           </section>
           <section className="min-w-0 space-y-4 rounded-lg border border-[var(--admin-line)] p-4">
           <h3 className="font-semibold">Kiểm tra và gửi email</h3>
+          <EmailField label="Người gửi" value={senderDisplay} />
+          <EmailField label="Phản hồi về" value={replyToDisplay} />
           <EmailField label="Người nhận đã lưu" value={preview.to || "Chưa có email nhà cung cấp"} />
           <EmailField label="Trạng thái" value={statusLabel} />
           <EmailField label="Dịch vụ gửi email" value={preview.smtpEnabled ? "Đã bật chức năng gửi" : "Chưa bật chức năng gửi"} />
           {preview.blockedReason && <p className="rounded-lg border border-[var(--admin-line)] p-3">{preview.blockedReason}</p>}
+          {stalePreview && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">Bản xem trước đã cũ do cấu hình email cửa hàng hoặc nội dung đơn mua vừa thay đổi. Nhấn &quot;Tải lại bản xem trước&quot; và xác nhận lại trước khi gửi.</p>}
           {canSend && <p className="text-sm font-semibold">Đủ điều kiện gửi. Xác nhận nội dung để tiếp tục.</p>}
           {canSend && <label className="flex items-start gap-2"><input type="checkbox" className="mt-1 accent-[var(--admin-primary)]" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> Tôi đã kiểm tra địa chỉ email, mặt hàng, số lượng và giá trị đơn mua. Xác nhận gửi email thật tới nhà cung cấp.</label>}
           </section>
@@ -1569,7 +1589,7 @@ function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onSta
         {error && <p role="alert" className="text-rose-600">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--admin-line)] pt-3">
           <Button type="button" variant="outline" disabled={sending || savingRecipient} onClick={() => { setOpen(false); setEditingRecipient(false); }}>Đóng</Button>
-          <Button type="button" variant="outline" disabled={sending || loading || savingRecipient || editingRecipient} onClick={() => void load()}>Kiểm tra lại</Button>
+          <Button type="button" variant={stalePreview ? "primary" : "outline"} disabled={sending || loading || savingRecipient || editingRecipient} onClick={() => void load()}>{stalePreview ? "Tải lại bản xem trước" : "Kiểm tra lại"}</Button>
           <Button type="button" isLoading={sending} disabled={!canSend || !confirmed} onClick={() => void send()}>Gửi email</Button>
         </div>
         <p className="text-xs text-[var(--admin-muted)]">Gửi email không phải xác nhận giao hàng và không làm tăng tồn kho.</p>

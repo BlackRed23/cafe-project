@@ -149,6 +149,27 @@ const generateUniqueIngredientSku = async (name: string, ignoreId?: string): Pro
     }
 };
 
+const ensureIngredientCategory = async (
+    categoryId: string | null | undefined,
+    tx?: Prisma.TransactionClient
+): Promise<string | null> => {
+    const trimmed = categoryId?.trim();
+    if (!trimmed) return null;
+
+    const category = await ingredientRepository.findCategoryById(trimmed, tx);
+    if (!category) {
+        throw new HttpError(404, 'Không tìm thấy danh mục nguyên liệu.');
+    }
+    if (category.kind !== 'INGREDIENT') {
+        throw new HttpError(
+            400,
+            'Nguyên liệu chỉ được gán vào danh mục nguyên liệu (INGREDIENT), không thể gán vào danh mục sản phẩm.'
+        );
+    }
+
+    return category.id;
+};
+
 export const ingredientService = {
     async calculateReorderQuantity(input: { ingredientId: string; supplierId?: string }, now = new Date()) {
         const from = new Date(now.getTime() - 30 * 86400000);
@@ -193,11 +214,13 @@ export const ingredientService = {
             throw new HttpError(409, 'Mã SKU nguyên liệu đã tồn tại.');
         }
 
+        const validatedCategoryId = await ensureIngredientCategory(input.categoryId);
+
         const created = await prisma.ingredient.create({
             data: {
                 sku,
                 name: input.name.trim(),
-                categoryId: input.categoryId || null,
+                categoryId: validatedCategoryId,
                 baseUnit: input.baseUnit.trim(),
                 costPerBaseUnit: roundCost4(toDecimal(input.costPerBaseUnit ?? 0)),
                 minThreshold: roundQty3(toDecimal(input.minThreshold ?? 0)),
@@ -249,12 +272,17 @@ export const ingredientService = {
                 input.costPerBaseUnit !== undefined &&
                 !roundCost4(toDecimal(input.costPerBaseUnit)).equals(toDecimal(existing.costPerBaseUnit));
 
+            const validatedCategoryId =
+                input.categoryId !== undefined
+                    ? await ensureIngredientCategory(input.categoryId, tx)
+                    : undefined;
+
             const updated = await tx.ingredient.update({
                 where: { id },
                 data: {
                     ...(input.sku !== undefined ? { sku: input.sku.trim() } : {}),
                     ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-                    ...(input.categoryId !== undefined ? { categoryId: input.categoryId || null } : {}),
+                    ...(validatedCategoryId !== undefined ? { categoryId: validatedCategoryId } : {}),
                     ...(input.baseUnit !== undefined ? { baseUnit: input.baseUnit.trim() } : {}),
                     ...(input.costPerBaseUnit !== undefined
                         ? { costPerBaseUnit: roundCost4(toDecimal(input.costPerBaseUnit)) }

@@ -51,14 +51,17 @@ export const ProductListPage: React.FC = () => {
       setError(null);
       const [productsData, categoriesData] = await Promise.all([
         productsApi.getProducts(),
-        categoriesApi.getCategories()
+        categoriesApi.getStorefrontCategories()
       ]);
       setProducts(productsData);
 
-      setCategories([
+      const nextCategories = [
         { id: "all", name: "Tất cả" },
         ...categoriesData.map(c => ({ id: c.id, name: c.name }))
-      ]);
+      ];
+      setCategories(nextCategories);
+      const validCategoryIds = new Set(nextCategories.map(c => c.id));
+      setSelectedCategory((prev) => (validCategoryIds.has(prev) ? prev : "all"));
     } catch {
       setError("Không thể tải dữ liệu. Vui lòng kiểm tra lại kết nối.");
     } finally {

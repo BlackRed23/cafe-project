@@ -25,6 +25,9 @@ import { createHash } from 'node:crypto';
 import { verifyAndLockAutomaticNeed, lockProductPurchaseSource, ensureNoProductPurchaseInProgress, type VerifiedPurchaseNeed } from './purchase-need.guard';
 
 export const purchaseInclude = {
+    aggregationMember: { include: { aggregation: { select: { mergedRequestId: true, requestId: true,
+        reason: true, members: { select: { purchaseRequestId: true } } } } } },
+    aggregationResult: { include: { members: { select: { purchaseRequestId: true } } } },
     supplier: { include: { products: true, ingredients: true } },
     requester: { select: { id: true, name: true, email: true } },
     approver: { select: { id: true, name: true, email: true } },
@@ -432,6 +435,21 @@ export const purchaseRepository = {
                                 // are captured via PurchaseInvoiceReconciliation.
                             }
                         });
+                        // Allocate the same accepted quantity to source demand only;
+                        // stock and ledger are written once, below, for the merged PR.
+                        const sources = await tx.purchaseRequestItem.findMany({
+                            where: { mergedIntoItemId: requestItem.id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
+                        });
+                        if (sources.length) {
+                            let unallocated = receivedPrQty;
+                            for (const source of sources) {
+                                const allocated = Math.min(unallocated, Math.max(0, source.quantity - source.quantityReceived));
+                                if (allocated > 0) await tx.purchaseRequestItem.update({ where: { id: source.id },
+                                    data: { quantityReceived: { increment: allocated } } });
+                                unallocated -= allocated;
+                            }
+                            if (unallocated !== 0) throw new HttpError(409, 'Không thể phân bổ số lượng nhận về các PR nguồn.');
+                        }
 
                         // Luồng Nguyên liệu mới (Ingredient)
                         if (requestItem.ingredientId && requestItem.ingredient) {

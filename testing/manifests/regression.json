@@ -7182,7 +7182,7 @@
     },
     {
       "file": "apps/agent/tests/perception-graph-safety.test.cjs",
-      "sha256": "8f66b9d8525bb7d6b6765f9520e6c5f6f832b53d4151688efc558379da982cbe",
+      "sha256": "973122be0b15310929253cbd47bce407c3fe9ca280edd9f9a7c3bb55d4da1cfa",
       "tiers": [
         "core",
         "module",
@@ -8786,7 +8786,7 @@
     },
     {
       "file": "apps/agent/tests/security-tool-boundaries.test.cjs",
-      "sha256": "5801997270f8950c345a010ad8eb7d7a1944ab48f7f818f51b4bf4f7e4d10ae1",
+      "sha256": "2d8c0cb4c20f6835d0d96fc5fafb640293f18ee613f15642add8e213344a5c77",
       "tiers": [
         "core",
         "module",
@@ -9774,7 +9774,7 @@
     },
     {
       "file": "apps/web/tests/agent-workspace.test.cjs",
-      "sha256": "50b306e650ff3c86192c7d4b11ea4f15cb88ecc1d8089edea575086d18d031eb",
+      "sha256": "691cf563bc935fe689f9882257326d59d4524cead0d559a68612dd0d61a7769d",
       "tiers": [
         "module",
         "full"
@@ -9818,7 +9818,7 @@
         {
           "id": "2b79a4baf15267d7",
           "title": "UI-09/responsiveness: new page is discoverable in existing navigation, has responsive and reduced-motion rules",
-          "line": 155
+          "line": 213
         }
       ],
       "declarations": [
@@ -9853,7 +9853,7 @@
           "dynamic": false
         },
         {
-          "line": 155,
+          "line": 213,
           "title": "UI-09/responsiveness: new page is discoverable in existing navigation, has responsive and reduced-motion rules",
           "dynamic": false
         }

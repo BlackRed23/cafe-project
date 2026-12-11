@@ -9,6 +9,16 @@ import { Loading } from "../../components/common/Loading";
 import { getErrorMessage } from "../../api/client";
 import { useAuth } from "../../contexts/AuthContext";
 
+const normalizeCategorySearch = (value: string): string =>
+  value
+    .normalize("NFC")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d");
+
 export const AdminCategoriesPage: React.FC = () => {
   const { isStaff } = useAuth();
   const [categories, setCategories] = useState<Category[]>([]);
@@ -41,10 +51,10 @@ export const AdminCategoriesPage: React.FC = () => {
     try {
       setIsLoading(true);
       setError(null);
-      const data = await categoriesApi.getCategories();
+      const data = await categoriesApi.getCategories({ kind: "PRODUCT" });
       setCategories(data);
-    } catch {
-      setError("Không thể tải danh sách danh mục.");
+    } catch (err) {
+      setError(getErrorMessage(err));
     } finally {
       setIsLoading(false);
     }
@@ -79,29 +89,35 @@ export const AdminCategoriesPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!formData.name.trim()) {
+    const normalizedName = formData.name.normalize("NFC").trim().replace(/\s+/g, " ");
+    if (!normalizedName) {
       showToast("Tên danh mục không được để trống.", "error");
       return;
     }
 
-    const payload = {
-      name: formData.name.trim(),
-      description: formData.description.trim() || undefined,
-    };
+    const trimmedDescription = formData.description.normalize("NFC").trim();
+    const normalizedDescription = trimmedDescription === "" ? null : trimmedDescription;
 
     try {
       setIsSubmitting(true);
       if (editingCategory) {
-        await categoriesApi.updateCategory(editingCategory.id, payload);
+        await categoriesApi.updateCategory(editingCategory.id, {
+          name: normalizedName,
+          description: normalizedDescription,
+        });
         showToast("Cập nhật danh mục thành công.", "success");
       } else {
-        await categoriesApi.createCategory(payload);
+        await categoriesApi.createCategory({
+          name: normalizedName,
+          kind: "PRODUCT",
+          description: normalizedDescription,
+        });
         showToast("Đã thêm danh mục mới thành công.", "success");
       }
       handleCloseModal();
       fetchCategories();
     } catch (err) {
-      showToast(getErrorMessage(err) || "Không thể lưu danh mục.", "error");
+      showToast(getErrorMessage(err), "error");
     } finally {
       setIsSubmitting(false);
     }
@@ -127,17 +143,16 @@ export const AdminCategoriesPage: React.FC = () => {
       handleCloseDeleteModal();
       fetchCategories();
     } catch (err) {
-      const errorMsg = getErrorMessage(err);
-      const isGenericError = errorMsg === "Đã có lỗi xảy ra." || errorMsg === "Đã có lỗi xảy ra. Vui lòng thử lại.";
-      showToast(isGenericError ? "Không thể xoá danh mục vì vẫn còn sản phẩm thuộc danh mục này. Hãy chuyển sản phẩm sang danh mục khác trước." : errorMsg, "error");
+      showToast(getErrorMessage(err), "error");
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const filteredCategories = categories.filter(
-    (c) => c.name.toLowerCase().includes(search.toLowerCase())
-  );
+  const normalizedSearch = normalizeCategorySearch(search);
+  const filteredCategories = normalizedSearch
+    ? categories.filter((c) => normalizeCategorySearch(c.name).includes(normalizedSearch))
+    : categories;
 
   if (isLoading) return <Loading message="Đang tải danh sách danh mục..." />;
 

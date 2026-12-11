@@ -22,6 +22,9 @@ export interface PurchasingOrderPreview {
 }
 export interface PurchasingOrderEmailPreview {
   orderId: string; code: string; status: string;
+  accountId?: string | null; configurationVersion?: number | null; provider?: string | null;
+  from: string | null; replyTo: string | null;
+  senderVerificationStatus: 'VERIFIED_DYNAMIC_ACCOUNT' | 'VERIFIED_CONFIGURED_IDENTITY' | 'UNVERIFIED' | 'HISTORICAL_SNAPSHOT' | 'HISTORICAL_MISSING';
   to: string; subject: string; body: string; previewHash: string;
   canSend: boolean; smtpEnabled: boolean; blockedReason: string | null;
   canEditRecipient: boolean; supplierEmail: string; recipientRevision: string;

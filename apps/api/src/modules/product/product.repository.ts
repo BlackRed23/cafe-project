@@ -76,21 +76,31 @@ export const assertProductCanSell = async (
     tx: Prisma.TransactionClient, productId: string, requiresRecipe: boolean | null
 ): Promise<void> => {
     if (requiresRecipe === null) throw new HttpError(409, 'Review requiresRecipe before enabling sales.', 'PRODUCT_CLASSIFICATION_REQUIRED');
+    if (requiresRecipe === false) return;
     const recipes = await tx.recipe.findMany({
         where: { productId, isActive: true },
         include: { ingredients: { include: { ingredient: true } } }
     });
     const now = new Date();
-    if (requiresRecipe && recipes.length === 0) {
+    if (recipes.length === 0) {
         throw new HttpError(409, 'Sản phẩm pha chế cần có một công thức đang hoạt động trước khi bật bán.', 'PRODUCT_RECIPE_REQUIRED');
     }
     if (recipes.length > 1 || recipes.some(recipe =>
-        !recipe.ingredients.length || (requiresRecipe && !recipe.ingredients.some(item => !item.isOptional)) || !recipe.yieldQuantity.gt(0) || recipe.effectiveFrom > now ||
+        !recipe.ingredients.length || !recipe.ingredients.some(item => !item.isOptional) || !recipe.yieldQuantity.gt(0) || recipe.effectiveFrom > now ||
         (recipe.effectiveTo !== null && recipe.effectiveTo <= now) ||
         recipe.ingredients.some(item => !item.quantityBase.gt(0) ||
             !item.ingredient.isActive || item.ingredient.deletedAt !== null))) {
         throw new HttpError(409, 'Công thức đang hoạt động không hợp lệ hoặc có nguyên liệu không khả dụng.', 'PRODUCT_RECIPE_INVALID');
     }
+};
+
+const resolveNextRequiresRecipe = (
+    currentValue: boolean | null,
+    input: Prisma.ProductUncheckedUpdateInput['requiresRecipe']
+): boolean | null => {
+    if (input === undefined) return currentValue;
+    if (input === null || typeof input === 'boolean') return input;
+    return input.set !== undefined ? input.set : currentValue;
 };
 
 const productInclude = {
@@ -171,8 +181,67 @@ export const productRepository = {
 
     async update(id: string, data: Prisma.ProductUncheckedUpdateInput, expectedUpdatedAt?: Date, actorId?: string): Promise<ProductRecord> {
         return prisma.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM "Product" WHERE id = ${id} FOR UPDATE`;
             const current = await tx.product.findUnique({ where: { id } });
             if (!current) throw new HttpError(404, 'Product not found.');
+
+            const nextRequiresRecipe = resolveNextRequiresRecipe(current.requiresRecipe, data.requiresRecipe);
+            if (nextRequiresRecipe !== current.requiresRecipe) {
+                if (current.requiresRecipe !== null && nextRequiresRecipe === null) {
+                    throw new HttpError(409, 'Không thể chuyển sản phẩm đã phân loại về trạng thái chưa phân loại.', 'PRODUCT_CLASSIFICATION_LOCKED');
+                }
+                if (current.requiresRecipe === true && nextRequiresRecipe === false) {
+                    const [activeRecipeCount, openRecipeOrderCount] = await Promise.all([
+                        tx.recipe.count({ where: { productId: id, isActive: true } }),
+                        tx.orderItem.count({
+                            where: {
+                                productId: id,
+                                recipeId: { not: null },
+                                order: { status: { notIn: ['COMPLETED', 'CANCELLED'] } }
+                            }
+                        })
+                    ]);
+                    if (activeRecipeCount > 0) {
+                        throw new HttpError(409, 'Không thể chuyển sang sản phẩm đóng gói khi vẫn còn công thức đang kích hoạt.', 'PRODUCT_RECLASSIFY_BLOCKED');
+                    }
+                    if (openRecipeOrderCount > 0) {
+                        throw new HttpError(409, 'Không thể chuyển sang sản phẩm đóng gói khi còn đơn hàng chưa hoàn tất đang tham chiếu công thức của sản phẩm này.', 'PRODUCT_RECLASSIFY_BLOCKED');
+                    }
+                }
+                if (current.requiresRecipe === false && nextRequiresRecipe === true) {
+                    await tx.$queryRaw`SELECT id FROM "Inventory" WHERE "productId" = ${id} FOR UPDATE`;
+                    const [inventory, openPrCount, openPoCount] = await Promise.all([
+                        tx.inventory.findUnique({
+                            where: { productId: id },
+                            select: {
+                                id: true,
+                                quantity: true,
+                                reservedStock: true,
+                                batches: { where: { quantity: { gt: 0 } }, select: { id: true }, take: 1 }
+                            }
+                        }),
+                        tx.purchaseRequestItem.count({
+                            where: {
+                                OR: [{ productId: id }, { inventory: { productId: id } }],
+                                request: { status: { in: ['PENDING', 'APPROVED', 'SENT'] } }
+                            }
+                        }),
+                        tx.purchaseOrderItem.count({
+                            where: {
+                                requestItem: { OR: [{ productId: id }, { inventory: { productId: id } }] },
+                                purchaseOrder: { status: { notIn: ['COMPLETED', 'CANCELLED', 'REJECTED', 'RECEIVED'] } }
+                            }
+                        })
+                    ]);
+                    if (inventory && (inventory.quantity > 0 || inventory.reservedStock > 0 || inventory.batches.length > 0)) {
+                        throw new HttpError(409, 'Không thể chuyển sang sản phẩm pha chế khi kho thành phẩm vẫn còn tồn vật lý, tồn giữ chỗ hoặc lô hàng còn tồn.', 'PRODUCT_RECLASSIFY_BLOCKED');
+                    }
+                    if (openPrCount > 0 || openPoCount > 0) {
+                        throw new HttpError(409, 'Không thể chuyển sang sản phẩm pha chế khi đang có yêu cầu mua hàng (PR) hoặc đơn mua hàng (PO) mở cho sản phẩm này.', 'PRODUCT_RECLASSIFY_BLOCKED');
+                    }
+                }
+            }
+
             const version = expectedUpdatedAt ?? current.updatedAt;
             const result = await tx.product.updateMany({
                 where: { id, updatedAt: version },
@@ -259,5 +328,12 @@ export const productRepository = {
         });
 
         return Boolean(category);
+    },
+
+    async findCategoryById(categoryId: string): Promise<Pick<Category, 'id' | 'kind'> | null> {
+        return prisma.category.findUnique({
+            where: { id: categoryId },
+            select: { id: true, kind: true }
+        });
     }
 };

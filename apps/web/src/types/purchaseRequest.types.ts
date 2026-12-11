@@ -4,7 +4,8 @@ export type PurchaseRequestStatus =
   | "SENT"
   | "RECEIVED"
   | "COMPLETED"
-  | "REJECTED";
+  | "REJECTED"
+  | "MERGED";
 
 export type PurchaseRequestPaymentStatus = "UNPAID" | "PAID";
 
@@ -42,6 +43,9 @@ export interface PurchaseRequest {
   id: string;
   requestNumber?: string;
   status: PurchaseRequestStatus;
+  mergedRequestId?: string | null;
+  sourceRequestIds?: string[];
+  legacyAggregation?: { requestId: string; reason: string; purchaseRequestIds: string[] } | null;
   reason?: string;
   aiReason?: string;
   ai_reason?: string;

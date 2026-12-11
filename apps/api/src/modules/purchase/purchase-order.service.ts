@@ -10,7 +10,7 @@ import type {
     PoCreateInput, PoDispatchInput, PoEmailSendInput, PoEmailRecipientInput, PoDecisionInput, PoCancelInput,
     PoSelectSupplierInput, PoReceiptInput, PoDiscrepancyInput, PoReturnInput, PoInvoiceInput,
     PurchasingHoldInput, PurchasingAssignInput, PoOverdeliveryAmendmentInput,
-    PoShelfLifeRuleInput, PoCancelResolutionInput, PurchasingAggregationInput
+    PoShelfLifeRuleInput, PoCancelResolutionInput, PurchasingAggregationInput, PoConsolidateInput
 } from './purchase-order.validator';
 
 type DB = Prisma.TransactionClient;
@@ -108,15 +108,38 @@ const orderEmailPreview = async (tx: DB, po: OrderDetail) => {
     const reservedDetails = reserved?.details;
     const snapshot = reservedDetails && typeof reservedDetails === 'object' && !Array.isArray(reservedDetails)
         ? (reservedDetails as Prisma.JsonObject).emailSnapshot : null;
-    const sentContent = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) &&
-        typeof snapshot.to === 'string' && typeof snapshot.subject === 'string' && typeof snapshot.body === 'string'
-        ? { to: snapshot.to, subject: snapshot.subject, body: snapshot.body } : null;
+    const snapshotObj = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)
+        ? (snapshot as Prisma.JsonObject) : null;
+    const sentContent = snapshotObj &&
+        typeof snapshotObj.to === 'string' && typeof snapshotObj.subject === 'string' && typeof snapshotObj.body === 'string'
+        ? {
+            accountId: typeof snapshotObj.accountId === 'string' && snapshotObj.accountId.trim() ? snapshotObj.accountId : null,
+            configurationVersion: typeof snapshotObj.configurationVersion === 'number' ? snapshotObj.configurationVersion : null,
+            provider: typeof snapshotObj.provider === 'string' && snapshotObj.provider.trim() ? snapshotObj.provider : null,
+            from: typeof snapshotObj.from === 'string' && snapshotObj.from.trim() ? snapshotObj.from : null,
+            replyTo: typeof snapshotObj.replyTo === 'string' && snapshotObj.replyTo.trim() ? snapshotObj.replyTo : null,
+            to: snapshotObj.to,
+            subject: snapshotObj.subject,
+            body: snapshotObj.body
+        } : null;
+    const sender = attempt ? null : await emailService.resolvePurchaseOrderSender(tx);
+    const accountId = attempt ? (sentContent?.accountId ?? null) : (sender?.accountId ?? null);
+    const configurationVersion = attempt ? (sentContent?.configurationVersion ?? null) : (sender?.configurationVersion ?? null);
+    const provider = attempt ? (sentContent?.provider ?? null) : (sender?.provider ?? null);
+    const storeName = sender?.storeName ?? '';
+    const from = attempt ? (sentContent?.from ?? null) : (sender?.from ?? null);
+    const replyTo = attempt ? (sentContent?.replyTo ?? null) : (sender?.replyTo ?? null);
+    const senderVerificationStatus = attempt
+        ? (sentContent?.from ? 'HISTORICAL_SNAPSHOT' as const : 'HISTORICAL_MISSING' as const)
+        : (sender?.verificationStatus ?? 'UNVERIFIED' as const);
     const to = sentContent?.to ?? po.recipientEmail?.trim() ?? '';
     const subject = sentContent?.subject ?? draft?.subject ?? defaultSubject;
     const body = sentContent?.body ?? draft?.body ?? defaultBody;
     const contentSource = sentContent ? 'SEND_SNAPSHOT' as const : attempt ? 'LEGACY_PREVIEW' as const :
         draft ? 'DRAFT' as const : 'TEMPLATE' as const;
-    const previewHash = hash({ orderId: po.id, to, subject, body });
+    const previewHash = hash({
+        orderId: po.id, accountId, configurationVersion, provider, from, replyTo, to, subject, body
+    });
     const emailState = !attempt ? 'NOT_SENT' : attempt.providerStatus === 'SMTP_ACCEPTED' ? 'SMTP_ACCEPTED' :
         attempt.providerStatus === 'SUBMISSION_RESERVED' ? 'SUBMISSION_RESERVED' : 'UNKNOWN';
     const editableOrder = po.status === 'CREATED' && po.dispatchAttempts.length === 0 &&
@@ -175,11 +198,16 @@ const orderEmailPreview = async (tx: DB, po: OrderDetail) => {
         }
         if (!blockedReason && !emailEnabled())
             blockedReason = 'Hệ thống chưa bật chức năng gửi email đặt hàng thật. Liên hệ quản trị viên để bật gửi email PO.';
-        if (!blockedReason && (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS))
+        if (!blockedReason && sender && !sender.ok)
+            blockedReason = sender.blockedReason;
+        if (!blockedReason && sender?.mode !== 'DYNAMIC_ACCOUNT' && (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS))
             blockedReason = 'Hệ thống chưa cấu hình đầy đủ dịch vụ gửi email. Liên hệ quản trị viên kiểm tra cấu hình.';
     }
     const canSend = blockedReason === null;
-    return { orderId: po.id, code: po.code, status: po.status, to, subject, body, previewHash,
+    return { orderId: po.id, code: po.code, status: po.status,
+        accountId, configurationVersion, provider, storeName,
+        from, replyTo, senderVerificationStatus,
+        to, subject, body, previewHash,
         blockedReason, emailState, lastAttemptAt: attempt?.createdAt ?? null,
         smtpEnabled: emailEnabled(), canSend, canEditRecipient,
         supplierEmail: po.supplier.email ?? '', recipientRevision: recipientRevision(po),
@@ -259,6 +287,9 @@ const prepareOrder = async (tx: DB, r: Awaited<ReturnType<typeof demand>>) => {
         if (remaining <= 0) throw new HttpError(409, 'Yêu cầu không còn số lượng cần đặt cho một hoặc nhiều mặt hàng.', 'PO_NO_REMAINING_QUANTITY');
         if (item.ingredientId) {
             const mapping = supplier.ingredients.find(m => m.ingredientId === item.ingredientId)!;
+            if (item.aggregationUnit && (remaining < mapping.minOrderQuantity ||
+                !item.unitPrice?.eq(mapping.pricePerBaseUnit.mul(mapping.conversionQuantity).toDecimalPlaces(2))))
+                throw new HttpError(409, 'Giá hoặc MOQ nguyên liệu tổng hợp đã thay đổi; cần xem xét lại yêu cầu.');
             const ingredient = await tx.ingredient.findUniqueOrThrow({ where: { id: item.ingredientId }, select: { name: true, baseUnit: true } });
             return { purchaseRequestItemId: item.id, ingredientId: item.ingredientId,
                 quantityOrdered: remaining, unit: mapping.purchaseUnit,
@@ -317,6 +348,12 @@ const prepareOrder = async (tx: DB, r: Awaited<ReturnType<typeof demand>>) => {
             conversionToBase: new Prisma.Decimal(factor), unitPrice: packPrice,
             name: product.name, baseUnit: inventory.unit, productId: product.id, inventoryId: inventory.id };
     }));
+    for (const item of poItems) {
+        const source = r.items.find(row => row.id === item.purchaseRequestItemId)!;
+        if (source.aggregationUnit && (source.aggregationUnit !== item.unit ||
+            !source.aggregationConversionToBase?.eq(item.conversionToBase)))
+            throw new HttpError(409, 'Quy cách của PR tổng hợp đã thay đổi; cần xem xét lại yêu cầu.', 'PO_AGGREGATION_CONVERSION_CHANGED');
+    }
     const previewItems = poItems.map(item => ({
         purchaseRequestItemId: item.purchaseRequestItemId, name: item.name,
         ingredientId: item.ingredientId, productId: item.productId, inventoryId: item.inventoryId,
@@ -512,7 +549,6 @@ export const purchaseOrderService = {
     async sendEmail(id: string, input: PoEmailSendInput, actor: Actor) {
         onlyAdmin(actor);
         if (!emailEnabled()) throw new HttpError(409, 'Hệ thống chưa bật chức năng gửi email đặt hàng thật.', 'BLOCKED_POLICY');
-        const smtp = await emailService.getSmtpConfig();
         const prepared = await orderTransaction(id, async (tx, po) => {
             const old = await tx.purchaseDispatchAttempt.findUnique({ where: { requestId: input.requestId } });
             if (old) {
@@ -523,10 +559,14 @@ export const purchaseOrderService = {
                 return { order: po, attempt: old, preview: null, replayed: true };
             }
             const preview = await orderEmailPreview(tx, po);
-            if (!preview.canSend)
+            if (!preview.canSend || !preview.from || !preview.replyTo)
                 throw new HttpError(409, preview.blockedReason || 'Đơn mua chưa đủ điều kiện gửi email.');
             if (preview.previewHash !== input.previewHash)
-                throw new HttpError(409, 'Nội dung email đã thay đổi. Hãy xem lại email trước khi gửi.');
+                throw new HttpError(409, 'Tài khoản gửi email hoặc nội dung đã thay đổi. Hãy tải lại bản xem trước trước khi gửi.', 'PO_EMAIL_PREVIEW_STALE');
+            const transport = await emailService.resolveDispatchTransport(tx, {
+                accountId: preview.accountId,
+                configurationVersion: preview.configurationVersion
+            });
             const attempt = await tx.purchaseDispatchAttempt.create({ data: {
                 requestId: input.requestId, purchaseOrderId: id,
                 attemptNumber: po.dispatchAttempts.length + 1, dispatchIdentity: preview.previewHash,
@@ -535,25 +575,37 @@ export const purchaseOrderService = {
             } });
             await event(tx, id, input.requestId, 'SMTP_SUBMISSION_RESERVED', actor, input,
                 { previewHash: preview.previewHash, attemptId: attempt.id,
-                    emailSnapshot: { to: preview.to, subject: preview.subject, body: preview.body },
+                    emailSnapshot: {
+                        accountId: preview.accountId,
+                        configurationVersion: preview.configurationVersion,
+                        provider: preview.provider,
+                        from: preview.from,
+                        replyTo: preview.replyTo,
+                        to: preview.to,
+                        subject: preview.subject,
+                        body: preview.body
+                    },
                     externalDeliveryVerified: false });
             await tx.purchaseOrder.update({ where: { id }, data: { status: 'DISPATCH_UNKNOWN' } });
-            return { order: await detail(tx, id), attempt, preview, replayed: false };
+            return { order: await detail(tx, id), attempt, preview, transport, replayed: false };
         });
-        if (prepared.replayed || !prepared.preview) return { order: prepared.order, replayed: true,
+        if (prepared.replayed || !prepared.preview || !prepared.transport) return { order: prepared.order, replayed: true,
             externalDelivery: prepared.attempt.providerStatus === 'SMTP_ACCEPTED'
                 ? 'SMTP_ACCEPTED_NOT_DELIVERY_VERIFIED' : 'SUBMISSION_UNKNOWN' };
         const preview = prepared.preview;
+        const smtpTransport = prepared.transport;
         let accepted = false;
         let providerReference: string | null = null;
         try {
             const transporter = nodemailer.createTransport({
-                host: smtp.host, port: smtp.port, secure: smtp.port === 465,
-                auth: { user: smtp.user, pass: smtp.pass },
+                ...smtpTransport,
                 connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 20000
             });
+            const fromAddress = preview.storeName
+                ? { name: preview.storeName, address: preview.replyTo! }
+                : preview.replyTo!;
             const response = await transporter.sendMail({
-                from: smtp.from, to: preview.to, subject: preview.subject, text: preview.body
+                from: fromAddress, replyTo: preview.replyTo!, to: preview.to, subject: preview.subject, text: preview.body
             });
             accepted = response.accepted.some(recipient => String(recipient).toLowerCase() === preview.to.toLowerCase()) &&
                 response.rejected.length === 0;
@@ -620,6 +672,209 @@ export const purchaseOrderService = {
                 { supplierId: supplier.id, purchaseRequestId: r.id, currency: input.currency,
                     approvedBy: r.approvedBy!, approvedAt: r.approvedAt!.toISOString(), items: previewItems });
             return { order: await detail(tx, po.id), replayed: false };
+        }, { timeout: 20000 });
+    },
+
+    async consolidateApprovedRequestsToOrder(input: PoConsolidateInput, actor: Actor) {
+        onlyAdmin(actor);
+        const ids = [...new Set(input.purchaseRequestIds)].sort();
+        if (ids.length < 2 || ids.length !== input.purchaseRequestIds.length) {
+            throw new HttpError(400, 'Cần ít nhất hai Purchase Request nguồn khác nhau.', 'PO_CONSOLIDATE_MIN_REQUESTS');
+        }
+        return prisma.$transaction(async tx => {
+            const replay = await tx.purchaseOrderEvent.findUnique({ where: { requestId: input.requestId } });
+            if (replay) {
+                if (replay.type !== 'CONSOLIDATED_CREATED' || replay.actorId !== actor.id ||
+                    replay.payloadHash !== hash(input)) {
+                    throw new HttpError(409, 'requestId đã dùng cho nội dung khác.', 'PO_IDEMPOTENCY_CONFLICT');
+                }
+                return { order: await detail(tx, replay.purchaseOrderId), replayed: true, sourcePurchaseRequestIds: ids };
+            }
+            for (const id of ids) await lockRequest(tx, id);
+            const requests = await tx.purchaseRequest.findMany({
+                where: { id: { in: ids } },
+                include: {
+                    items: { include: { purchaseOrderItems: { select: { id: true } } } },
+                    purchaseOrders: { select: { id: true, code: true } }
+                }
+            });
+            if (requests.length !== ids.length) {
+                throw new HttpError(404, 'Không tìm thấy một hoặc nhiều yêu cầu nhập hàng.', 'PO_REQUEST_NOT_FOUND');
+            }
+            if (requests.some(r => r.status !== 'APPROVED' || !r.approvedBy || !r.approvedAt)) {
+                throw new HttpError(409, 'Chỉ được gộp các Purchase Request đã được ADMIN duyệt (APPROVED).', 'PO_REQUEST_NOT_APPROVED');
+            }
+            const priorConsolidated = await tx.purchaseOrderEvent.findMany({
+                where: { type: 'CONSOLIDATED_CREATED' },
+                select: { purchaseOrderId: true, details: true }
+            });
+            const consolidatedPrIds = new Set(
+                priorConsolidated.flatMap(ev => {
+                    const details = ev.details as { sourcePurchaseRequestIds?: unknown } | null;
+                    return Array.isArray(details?.sourcePurchaseRequestIds) ? details.sourcePurchaseRequestIds.filter((x): x is string => typeof x === 'string') : [];
+                })
+            );
+            if (requests.some(r => r.purchaseOrders.length > 0 || r.items.some(i => i.purchaseOrderItems.length > 0) || consolidatedPrIds.has(r.id))) {
+                throw new HttpError(409, 'Một hoặc nhiều Purchase Request đã thuộc đơn mua (PO) khác.', 'PO_ALREADY_EXISTS');
+            }
+            const supplierId = requests[0]!.supplierId;
+            if (!supplierId) {
+                throw new HttpError(409, 'Yêu cầu nhập hàng chưa được gán nhà cung cấp.', 'PO_SUPPLIER_MISSING');
+            }
+            if (requests.some(r => r.supplierId !== supplierId)) {
+                throw new HttpError(409, 'Các Purchase Request phải có cùng nhà cung cấp mới được gộp thành 1 PO.', 'PO_SUPPLIER_MISMATCH');
+            }
+            const ingredientIds = [...new Set(requests.flatMap(r => r.items.flatMap(i => i.ingredientId ? [i.ingredientId] : [])))];
+            const supplier = await eligibleSupplier(tx, supplierId, ingredientIds);
+
+            type ConsolidatedBucket = {
+                key: string;
+                ingredientId: string | null;
+                productId: string | null;
+                inventoryId: string | null;
+                primaryItemId: string;
+                sourceItemIds: string[];
+                sourceRequestIds: string[];
+                totalRemaining: number;
+                unitPrice: Prisma.Decimal;
+            };
+            const buckets = new Map<string, ConsolidatedBucket>();
+            for (const req of requests) {
+                if (!req.items.length) {
+                    throw new HttpError(409, 'Yêu cầu nhập hàng chưa có mặt hàng.', 'PO_ITEMS_MISSING');
+                }
+                for (const item of req.items) {
+                    const remaining = item.quantity - item.quantityReceived;
+                    if (remaining <= 0) {
+                        throw new HttpError(409, 'Yêu cầu không còn số lượng cần đặt cho một hoặc nhiều mặt hàng.', 'PO_NO_REMAINING_QUANTITY');
+                    }
+                    if (!item.ingredientId && !item.productId && !item.inventoryId) {
+                        throw new HttpError(409, 'Yêu cầu có dòng hàng chưa xác định được nguyên liệu hoặc sản phẩm.', 'PO_ITEM_REFERENCE_MISSING');
+                    }
+                    if (!item.unitPrice?.gt(0)) {
+                        throw new HttpError(409, 'Thiếu đơn giá hợp lệ trong yêu cầu nguồn.', 'PO_PRICE_INVALID');
+                    }
+                    const key = item.ingredientId ? `ingredient:${item.ingredientId}` : `inventory:${item.inventoryId ?? item.productId}`;
+                    const existing = buckets.get(key);
+                    if (existing) {
+                        if (!existing.unitPrice.eq(item.unitPrice)) {
+                            throw new HttpError(409, 'Mặt hàng trùng giữa các PR có đơn giá khác nhau; không thể tự gộp.', 'PO_PRICE_CONFLICT');
+                        }
+                        existing.totalRemaining += remaining;
+                        existing.sourceItemIds.push(item.id);
+                        if (!existing.sourceRequestIds.includes(req.id)) existing.sourceRequestIds.push(req.id);
+                    } else {
+                        buckets.set(key, {
+                            key,
+                            ingredientId: item.ingredientId,
+                            productId: item.productId,
+                            inventoryId: item.inventoryId,
+                            primaryItemId: item.id,
+                            sourceItemIds: [item.id],
+                            sourceRequestIds: [req.id],
+                            totalRemaining: remaining,
+                            unitPrice: item.unitPrice
+                        });
+                    }
+                }
+            }
+
+            const poItems = await Promise.all([...buckets.values()].map(async bucket => {
+                if (bucket.ingredientId) {
+                    const mapping = supplier.ingredients.find(m => m.ingredientId === bucket.ingredientId)!;
+                    const ingredient = await tx.ingredient.findUniqueOrThrow({ where: { id: bucket.ingredientId }, select: { name: true, baseUnit: true } });
+                    const quantityOrdered = Math.max(bucket.totalRemaining, mapping.minOrderQuantity);
+                    return {
+                        purchaseRequestItemId: bucket.primaryItemId,
+                        ingredientId: bucket.ingredientId,
+                        quantityOrdered,
+                        unit: mapping.purchaseUnit,
+                        conversionToBase: mapping.conversionQuantity,
+                        unitPrice: bucket.unitPrice,
+                        name: ingredient.name,
+                        baseUnit: ingredient.baseUnit,
+                        productId: null as string | null,
+                        inventoryId: null as string | null,
+                        sourceItemIds: bucket.sourceItemIds,
+                        sourceRequestIds: bucket.sourceRequestIds
+                    };
+                }
+                const inventory = bucket.inventoryId ? await tx.inventory.findUnique({
+                    where: { id: bucket.inventoryId },
+                    include: { product: { select: { id: true, name: true, isActive: true, requiresRecipe: true, deletedAt: true, pendingDeleteUntil: true } } }
+                }) : null;
+                if (!inventory || (bucket.productId && bucket.productId !== inventory.productId)) {
+                    throw new HttpError(409, 'Dòng sản phẩm chưa có liên kết kho đúng với yêu cầu đã duyệt.', 'PO_PRODUCT_INVENTORY_INVALID');
+                }
+                const product = inventory.product;
+                const prefix = supplier.name + ' — ' + product.name + ': ';
+                if (!product.isActive || product.requiresRecipe || product.deletedAt || product.pendingDeleteUntil) {
+                    throw new HttpError(409, prefix + 'sản phẩm đóng gói không còn hoạt động hoặc đang chờ xóa.', 'PO_PRODUCT_UNAVAILABLE');
+                }
+                const mapping = await tx.supplierProduct.findUnique({
+                    where: { supplierId_productId: { supplierId: supplier.id, productId: product.id } }
+                });
+                if (!mapping || !mapping.purchaseUnit?.trim() || !mapping.conversionQuantity || mapping.conversionQuantity <= 0 || !mapping.minOrderQuantity || mapping.minOrderQuantity <= 0) {
+                    throw new HttpError(409, prefix + 'thiếu thông tin quy cách hoặc MOQ từ nhà cung cấp.', 'PO_SUPPLIER_LINK_MISSING');
+                }
+                const factor = mapping.conversionQuantity;
+                const minQty = Math.max(bucket.totalRemaining, mapping.minOrderQuantity);
+                const roundedUnits = Math.ceil(minQty / factor) * factor;
+                const packPrice = bucket.unitPrice.mul(factor);
+                return {
+                    purchaseRequestItemId: bucket.primaryItemId,
+                    ingredientId: null as string | null,
+                    quantityOrdered: roundedUnits / factor,
+                    unit: mapping.purchaseUnit.trim(),
+                    conversionToBase: new Prisma.Decimal(factor),
+                    unitPrice: packPrice,
+                    name: product.name,
+                    baseUnit: inventory.unit,
+                    productId: product.id,
+                    inventoryId: inventory.id,
+                    sourceItemIds: bucket.sourceItemIds,
+                    sourceRequestIds: bucket.sourceRequestIds
+                };
+            }));
+
+            const po = await tx.purchaseOrder.create({
+                data: {
+                    code: 'PO-' + randomUUID(),
+                    purchaseRequestId: requests[0]!.id,
+                    supplierId: supplier.id,
+                    supplierName: supplier.name,
+                    recipientEmail: supplier.email,
+                    currency: input.currency,
+                    createdById: actor.id,
+                    items: {
+                        create: poItems.map(({ name, baseUnit, productId, inventoryId, sourceItemIds, sourceRequestIds, ...item }) => {
+                            void name; void baseUnit; void productId; void inventoryId; void sourceItemIds; void sourceRequestIds;
+                            return { ...item, currency: input.currency };
+                        })
+                    }
+                }
+            });
+
+            await event(tx, po.id, input.requestId, 'CONSOLIDATED_CREATED', actor, input, {
+                supplierId: supplier.id,
+                primaryPurchaseRequestId: requests[0]!.id,
+                sourcePurchaseRequestIds: ids,
+                reason: input.reason ?? 'ADMIN gộp nhiều PR đã duyệt cùng nhà cung cấp thành 1 PO.',
+                currency: input.currency,
+                items: poItems.map(item => ({
+                    purchaseRequestItemId: item.purchaseRequestItemId,
+                    sourceItemIds: item.sourceItemIds,
+                    sourceRequestIds: item.sourceRequestIds,
+                    name: item.name,
+                    ingredientId: item.ingredientId,
+                    productId: item.productId,
+                    quantityOrdered: item.quantityOrdered,
+                    unit: item.unit,
+                    unitPrice: item.unitPrice.toFixed(2)
+                }))
+            });
+
+            return { order: await detail(tx, po.id), replayed: false, sourcePurchaseRequestIds: ids };
         }, { timeout: 20000 });
     },
 
@@ -908,6 +1163,7 @@ export const purchaseOrderService = {
         if (ids.length < 2 || ids.length !== input.purchaseRequestIds.length)
             throw new HttpError(400, 'Cần ít nhất hai Purchase Request nguồn khác nhau.');
         return prisma.$transaction(async tx => {
+            for (const id of ids) await lockRequest(tx, id);
             const existing = await tx.purchaseDemandAggregation.findUnique({
                 where: { requestId: input.requestId }, include: { members: true }
             });
@@ -915,34 +1171,97 @@ export const purchaseOrderService = {
                 if (existing.approvedById !== actor.id || existing.reason !== input.reason ||
                     existing.members.map(m => m.purchaseRequestId).sort().join('|') !== ids.join('|'))
                     throw new HttpError(409, 'requestId đã dùng cho một nhóm khác.');
-                return { aggregation: existing, replayed: true, fulfillment: 'BLOCKED_POLICY' };
+                if (existing.mergedRequestId)
+                    return { aggregation: existing, replayed: true, purchaseRequestId: existing.mergedRequestId,
+                        fulfillment: 'PENDING_APPROVAL' };
             }
-            for (const id of ids) await lockRequest(tx, id);
             const requests = await tx.purchaseRequest.findMany({
-                where: { id: { in: ids } }, include: { items: true, aggregationMember: true }
+                where: { id: { in: ids } }, include: { items: true, aggregationMember: true, aggregationResult: true,
+                    agentProposal: true, purchaseOrders: { select: { id: true } } }
             });
             if (requests.length !== ids.length || requests.some(r =>
-                r.status !== 'PENDING' || !r.demandSourceKey || !r.demandHash ||
-                r.aggregationMember !== null))
+                r.status !== 'PENDING' || (r.aggregationMember !== null && r.aggregationMember.aggregationId !== existing?.id) || r.aggregationResult !== null ||
+                r.purchaseOrders.length || !r.items.length || r.items.some(i => i.quantityReceived !== 0)))
                 throw new HttpError(409, 'Chỉ nhóm các nguồn PENDING độc lập, chưa được nhóm trước đó.');
-            const ingredientSets = requests.map(r => new Set(r.items.flatMap(i =>
-                i.ingredientId ? [i.ingredientId] : [])));
-            if (!Array.from(ingredientSets[0]!).some(ingredient =>
-                ingredientSets.every(s => s.has(ingredient))))
-                throw new HttpError(409, 'Nhóm phải có ít nhất một nguyên liệu chung.');
+            if (existing && requests.some(r => r.aggregationMember?.aggregationId !== existing.id ||
+                r.aggregationMember.sourceHash !== r.demandHash || r.aggregationMember.sourceKey !== r.demandSourceKey))
+                throw new HttpError(409, 'PR nhóm cũ đã thay đổi; cần đối chiếu lại nguồn trước khi hợp nhất.');
+            const supplierId = requests[0]!.supplierId;
+            if (!supplierId || requests.some(r => r.supplierId !== supplierId))
+                throw new HttpError(409, 'Chỉ tổng hợp PR đã gán cùng một nhà cung cấp.');
+            const supplier = await eligibleSupplier(tx, supplierId,
+                [...new Set(requests.flatMap(r => r.items.flatMap(i => i.ingredientId ? [i.ingredientId] : [])))]);
+            const lines = new Map<string, { id: string; ingredientId: string | null; inventoryId: string | null;
+                productId: string | null; quantity: number; unitPrice: Prisma.Decimal; sourceIds: string[] }>();
+            for (const request of requests) for (const item of request.items) {
+                if (!item.unitPrice?.gt(0) || item.quantity <= 0 ||
+                    (!item.ingredientId && !item.inventoryId))
+                    throw new HttpError(409, 'PR nguồn thiếu số lượng, mặt hàng hoặc đơn giá hợp lệ.');
+                const key = item.ingredientId ? 'ingredient:' + item.ingredientId : 'inventory:' + item.inventoryId;
+                const line = lines.get(key);
+                if (line) {
+                    if (!line.unitPrice.eq(item.unitPrice) || line.productId !== item.productId)
+                        throw new HttpError(409, 'Mặt hàng trùng có đơn giá hoặc định danh khác nhau; cần đối chiếu PR nguồn.');
+                    line.quantity += item.quantity;
+                    line.sourceIds.push(item.id);
+                    if (line.quantity > 2147483647) throw new HttpError(409, 'Số lượng tổng hợp vượt giới hạn.');
+                } else {
+                    lines.set(key, { id: randomUUID(), ingredientId: item.ingredientId, inventoryId: item.inventoryId,
+                        productId: item.productId, quantity: item.quantity, unitPrice: item.unitPrice, sourceIds: [item.id] });
+                }
+                if (item.ingredientId && request.agentProposal) {
+                    const prior = request.agentProposal.snapshot as Record<string, unknown>;
+                    const mapping = supplier.ingredients.find(i => i.ingredientId === item.ingredientId)!;
+                    const factor = String(prior.unitsPerPack);
+                    if (prior.ingredientId !== item.ingredientId || prior.unit !== mapping.purchaseUnit ||
+                        !/^\d+(\.\d+)?$/.test(factor) || !mapping.conversionQuantity.eq(factor))
+                        throw new HttpError(409, 'Quy cách PR nguồn từ Agent chưa khớp với nhà cung cấp.');
+                }
+            }
             const snapshot = requests.map(r => ({
-                id: r.id, source: r.demandSourceKey!, hash: r.demandHash!,
-                items: r.items.map(i => ({ ingredientId: i.ingredientId, quantity: i.quantity }))
+                id: r.id, source: r.demandSourceKey, hash: r.demandHash,
+                items: r.items.map(i => ({ id: i.id, ingredientId: i.ingredientId, inventoryId: i.inventoryId,
+                    productId: i.productId, quantity: i.quantity, unitPrice: i.unitPrice }))
             })).sort((a,b) => a.id.localeCompare(b.id));
-            const aggregation = await tx.purchaseDemandAggregation.create({ data: {
+            const total = [...lines.values()].reduce((sum, line) => sum.add(line.unitPrice.mul(line.quantity)), zero);
+            if (total.gt('9999999999.99')) throw new HttpError(409, 'Giá trị PR tổng hợp vượt giới hạn.');
+            const merged = await tx.purchaseRequest.create({ data: {
+                requestNumber: 'PR-MERGED-' + randomUUID(), supplierId, status: 'PENDING',
+                requestedBy: actor.id, notes: input.reason, totalAmount: total,
+                demandSourceKey: 'aggregation:' + input.requestId, demandHash: hash(snapshot),
+                items: { create: [...lines.values()].map(({ sourceIds, ...line }) => {
+                    void sourceIds;
+                    return line;
+                }) }
+            } });
+            const prepared = await prepareOrder(tx, await demand(tx, merged.id));
+            for (const item of prepared.poItems) {
+                if (item.ingredientId) {
+                    const mapping = supplier.ingredients.find(i => i.ingredientId === item.ingredientId)!;
+                    if (item.quantityOrdered < mapping.minOrderQuantity ||
+                        !item.unitPrice.eq(mapping.pricePerBaseUnit.mul(mapping.conversionQuantity).toDecimalPlaces(2)))
+                        throw new HttpError(409, 'Số lượng hoặc đơn giá nguyên liệu tổng hợp không khớp điều kiện nhà cung cấp.');
+                }
+                await tx.purchaseRequestItem.update({ where: { id: item.purchaseRequestItemId },
+                    data: { aggregationUnit: item.unit, aggregationConversionToBase: item.conversionToBase } });
+            }
+            for (const line of lines.values()) await tx.purchaseRequestItem.updateMany({
+                where: { id: { in: line.sourceIds } }, data: { mergedIntoItemId: line.id }
+            });
+            const moved = await tx.purchaseRequest.updateMany({ where: { id: { in: ids }, status: 'PENDING' },
+                data: { status: 'MERGED' } });
+            if (moved.count !== ids.length) throw new HttpError(409, 'PR nguồn đã thay đổi đồng thời.');
+            const aggregation = existing ? await tx.purchaseDemandAggregation.update({
+                where: { id: existing.id }, data: { status: 'MERGED_PENDING_APPROVAL', mergedRequestId: merged.id,
+                    sourceHash: hash(snapshot) }, include: { members: true }
+            }) : await tx.purchaseDemandAggregation.create({ data: {
                 requestId: input.requestId, sourceHash: hash(snapshot), reason: input.reason,
-                approvedById: actor.id, status: 'ADMIN_GROUPING_APPROVED_PENDING_POLICY',
+                approvedById: actor.id, status: 'MERGED_PENDING_APPROVAL', mergedRequestId: merged.id,
                 members: { create: requests.map(r => ({
-                    purchaseRequestId: r.id, sourceKey: r.demandSourceKey!, sourceHash: r.demandHash!
+                    purchaseRequestId: r.id, sourceKey: r.demandSourceKey ?? r.id, sourceHash: r.demandHash ?? hash(snapshot.find(s => s.id === r.id))
                 })) }
             }, include: { members: true } });
-            return { aggregation, replayed: false, fulfillment: 'BLOCKED_POLICY',
-                groupedWithoutMerging: true };
+            return { aggregation, replayed: false, purchaseRequestId: merged.id, fulfillment: 'PENDING_APPROVAL' };
         }, { timeout: 20000 });
     },
 

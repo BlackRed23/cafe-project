@@ -31,6 +31,7 @@ const FILTER_OPTIONS = [
   { label: "Đã duyệt", value: "APPROVED" },
   { label: "Đã gửi mail", value: "SENT" },
   { label: "Đã từ chối", value: "REJECTED" },
+  { label: "Đã tổng hợp", value: "MERGED" },
 ];
 
 export const AdminPurchaseRequestsPage: React.FC = () => {
@@ -74,6 +75,45 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
   const waitingForSupplier = isStaff || (eligibilityIngredient === selectedProductId && eligibility?.status === 'NEEDS_SUPPLIER');
   const [note, setNote] = useState("");
   const toast = useToast();
+  const [mergeIds, setMergeIds] = useState<string[]>([]);
+  const [mergeReason, setMergeReason] = useState("");
+  const [mergeBusy, setMergeBusy] = useState(false);
+  type MergePayload = Parameters<typeof purchaseRequestsApi.aggregate>[0];
+  const [mergeIntent, setMergeIntent] = useState<MergePayload | null>(null);
+  const [legacyMerge, setLegacyMerge] = useState<MergePayload | null>(null);
+  const mergeLock = useRef(false);
+  const selectedRequests = purchaseRequests.filter(pr => mergeIds.includes(pr.id));
+  const mergeSupplier = selectedRequests[0]?.supplierId;
+  const mergePreview = selectedRequests.flatMap(pr => pr.items ?? []);
+  const mergeLines = [...mergePreview.reduce((map, item) => {
+    const key = `${item.ingredientId ?? item.inventoryId ?? item.id}:${item.unitPrice}`;
+    const previous = map.get(key);
+    map.set(key, { name: item.productName, quantity: (previous?.quantity ?? 0) + item.quantity,
+      unit: item.ingredientId ? item.purchaseUnit : item.inventoryUnit, price: item.unitPrice ?? 0 });
+    return map;
+  }, new Map<string, { name: string; quantity: number; unit?: string | null; price: number }>()).values()];
+  const submitMerge = async () => {
+    if (mergeLock.current || mergeBusy || mergeIds.length < 2 || !mergeReason.trim()) return;
+    if (!window.confirm("Tạo PR tổng hợp chờ duyệt? Các PR nguồn sẽ không thể đặt hàng riêng.")) return;
+    const payload = mergeIntent ?? legacyMerge ?? { requestId: crypto.randomUUID(), purchaseRequestIds: mergeIds, reason: mergeReason.trim() };
+    mergeLock.current = true;
+    setMergeIntent(payload);
+    setMergeBusy(true);
+    try {
+      const result = await purchaseRequestsApi.aggregate(payload);
+      if (!result.purchaseRequestId) throw new Error("Nhóm cũ chưa được hợp nhất.");
+      setMergeIntent(null);
+      setLegacyMerge(null);
+      setMergeIds([]);
+      setMergeReason("");
+      toast.success("Đã tạo PR tổng hợp chờ ADMIN duyệt.");
+      navigate(`/admin/purchase-requests/${result.purchaseRequestId}`);
+    } catch (err) {
+      const response = isAxiosError<{message?: string}>(err) ? err.response : undefined;
+      if (response?.status && response.status < 500 && response.status !== 408) setMergeIntent(null);
+      toast.error(response?.data?.message ?? "Chưa xác nhận kết quả tổng hợp. Thử lại với cùng yêu cầu.");
+    } finally { mergeLock.current = false; setMergeBusy(false); }
+  };
 
   const fetchPRs = async () => {
     try {
@@ -224,6 +264,17 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
   }
 
   const columns = [
+    ...(isAdmin ? [{
+      header: "Tổng hợp",
+      render: (pr: PurchaseRequest) => pr.status === "PENDING" && pr.legacyAggregation ?
+        <button type="button" className="text-xs underline" disabled={mergeBusy || !!mergeIntent || mergeIds.length > 0}
+          onClick={() => { const legacy = pr.legacyAggregation!; setLegacyMerge(legacy);
+            setMergeIds(legacy.purchaseRequestIds); setMergeReason(legacy.reason); }}>Hợp nhất nhóm cũ</button>
+        : pr.status === "PENDING" && pr.supplierId && !pr.sourceRequestIds?.length ?
+        <input type="checkbox" aria-label={`Chọn PR ${pr.requestNumber ?? pr.id}`} checked={mergeIds.includes(pr.id)}
+          disabled={mergeBusy || !!mergeIntent || !!legacyMerge || (!!mergeSupplier && pr.supplierId !== mergeSupplier)}
+          onChange={e => setMergeIds(old => e.target.checked ? [...old, pr.id] : old.filter(id => id !== pr.id))}/> : null
+    }] : []),
     {
       header: "Mã yêu cầu",
       render: (pr: PurchaseRequest) => (
@@ -300,7 +351,9 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
     },
     {
       header: "Trạng thái",
-      render: (pr: PurchaseRequest) => <Badge status={pr.status} />,
+      render: (pr: PurchaseRequest) => <div><Badge status={pr.status} />
+        {pr.mergedRequestId && <button type="button" className="block text-xs underline" onClick={() => navigate(`/admin/purchase-requests/${pr.mergedRequestId}`)}>Xem PR tổng hợp</button>}
+        {!!pr.sourceRequestIds?.length && <p className="text-xs">Tổng hợp từ {pr.sourceRequestIds.length} PR</p>}</div>,
     },
     {
       header: "Người lập phiếu",
@@ -350,6 +403,15 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-6">
+      {isAdmin && mergeIds.length > 0 && <section className="rounded-xl border p-4 space-y-3">
+        <h3 className="font-semibold">Tổng hợp {mergeIds.length} PR — {selectedRequests[0]?.supplier?.name}</h3>
+        <p className="text-sm">Xem trước nhu cầu; backend sẽ kiểm tra lại quy cách, giá và điều kiện mua.</p>
+        {mergeLines.map((line, index) => <p key={index} className="text-sm">{line.name}: {line.quantity} {line.unit} × {line.price.toLocaleString("vi-VN")} đ</p>)}
+        <p className="font-semibold">Tổng dự kiến: {mergeLines.reduce((sum, line) => sum + line.quantity * line.price, 0).toLocaleString("vi-VN")} đ</p>
+        <textarea className="w-full rounded-lg border p-2" placeholder="Lý do tổng hợp" value={mergeReason} disabled={mergeBusy || !!mergeIntent || !!legacyMerge} onChange={e => setMergeReason(e.target.value)}/>
+        <button type="button" className="rounded-lg border px-4 py-2" disabled={mergeBusy || !!mergeIntent} onClick={() => {setMergeIds([]);setLegacyMerge(null);setMergeReason("");}}>Bỏ chọn</button>
+        <button type="button" className="rounded-lg bg-amber-800 px-4 py-2 text-white disabled:opacity-50" disabled={mergeBusy || mergeIds.length < 2 || !mergeReason.trim()} onClick={() => void submitMerge()}>{mergeBusy ? "Đang xử lý..." : mergeIntent ? "Xác minh lại" : "Tạo PR tổng hợp"}</button>
+      </section>}
       {isAdmin && <div className="flex flex-wrap items-center gap-3">
         <button type="button" aria-pressed={!showAgent} className="rounded-xl border px-4 py-2 text-sm font-semibold" onClick={() => { setShowAgent(false); void fetchPRs(); }}>Yêu cầu nhập hàng</button>
         <button type="button" aria-pressed={showAgent} className="rounded-xl border px-4 py-2 text-sm font-semibold" onClick={() => { setShowAgent(true); setStatusFilter("ALL"); setSearch(""); }}>Đề xuất nhập hàng từ AI</button>

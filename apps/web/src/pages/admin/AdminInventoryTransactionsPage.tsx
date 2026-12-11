@@ -312,13 +312,6 @@ const LegacyAdminInventoryTransactionsPage: React.FC = () => {
         </div>
       </div>
 
-      {transactions.length > 0 && (
-        <p className="text-xs leading-relaxed text-[var(--admin-muted)]">
-          Các biến động nguyên liệu có cùng chứng từ bán hàng được hiển thị theo sản phẩm.
-          Mở mũi tên cạnh tên sản phẩm để xem từng nguyên liệu, lô và số lượng.
-          Giữ chỗ, hoàn trả giữ chỗ và tiêu hao thực tế là các nghiệp vụ riêng biệt.
-        </p>
-      )}
       {transactions.length === 0 ? (
         <EmptyState title="Lịch sử trống" description="Chưa ghi nhận giao dịch nhập xuất kho nào." />
       ) : (

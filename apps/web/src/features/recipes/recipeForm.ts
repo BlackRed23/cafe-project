@@ -1,10 +1,39 @@
 import type { Ingredient } from '../../types/ingredient.types';
-import type { CreateRecipePayload } from '../../types/recipe.types';
+import type { CreateRecipePayload, Recipe } from '../../types/recipe.types';
 
 export type RecipeDraft = Required<Pick<CreateRecipePayload, 'yieldQuantity' | 'laborCost' | 'overheadCost' | 'note' | 'ingredients'>>;
 
 export function recipeUnits(baseUnit: string): string[] {
   return baseUnit === 'g' ? ['g', 'kg'] : baseUnit === 'ml' ? ['ml', 'l'] : baseUnit ? [baseUnit] : [];
+}
+
+export function recipeVersionToDraft(recipe: Recipe, ingredients: Ingredient[] = []): RecipeDraft {
+  const mappedIngredients = recipe.ingredients.map(({ ingredientId, quantity, unit, baseUnit, isOptional, allowSubstitute, note }) => {
+    const matched = ingredients.find(item => item.id === ingredientId);
+    const effectiveBaseUnit = matched?.baseUnit ?? baseUnit ?? '';
+    const allowedUnits = recipeUnits(effectiveBaseUnit);
+    const resolvedUnit = allowedUnits.includes(unit)
+      ? unit
+      : (!unit && effectiveBaseUnit ? effectiveBaseUnit : unit);
+    return {
+      ingredientId,
+      quantity,
+      unit: resolvedUnit,
+      isOptional,
+      allowSubstitute,
+      note: note ?? undefined,
+    };
+  });
+
+  return {
+    yieldQuantity: recipe.yieldQuantity,
+    laborCost: recipe.laborCost,
+    overheadCost: recipe.overheadCost,
+    note: recipe.note ?? '',
+    ingredients: mappedIngredients.length > 0
+      ? mappedIngredients
+      : [{ ingredientId: '', quantity: NaN, unit: '' }],
+  };
 }
 
 export function normalizedQuantity(quantity: number, unit: string, baseUnit: string): number | null {
@@ -31,20 +60,32 @@ export function validateRecipe(draft: RecipeDraft, ingredients: Ingredient[]) {
 }
 
 export function recipeError(error: unknown): string {
-  const response = (error as { response?: { status?: number; data?: { message?: string } } })?.response;
+  const response = (error as {
+    response?: {
+      status?: number;
+      data?: {
+        message?: string;
+        errors?: Array<{ message?: string }>;
+      };
+    };
+  })?.response;
+  const backendMessage = response?.data?.message?.trim();
+  const validationDetail = response?.data?.errors?.find(item => item?.message?.trim())?.message?.trim();
+  const detailedMessage = backendMessage && validationDetail && !backendMessage.includes(validationDetail)
+    ? `${backendMessage}: ${validationDetail}`
+    : backendMessage || validationDetail;
+
   if (response?.status === 400) {
-    const message = response.data?.message?.toLowerCase() ?? '';
-    if (/unit|dimension|convert/.test(message)) return 'Đơn vị không hợp lệ hoặc khác chiều khối lượng/thể tích. Kiểm tra từng nguyên liệu.';
-    if (/quantity|positive/.test(message)) return 'Định lượng và sản lượng phải lớn hơn 0.';
-    if (/ingredient|empty|at least/.test(message)) return 'Công thức cần ít nhất một nguyên liệu hợp lệ.';
-    return 'Dữ liệu công thức chưa hợp lệ. Kiểm tra định lượng, đơn vị và chi phí.';
+    return detailedMessage || 'Dữ liệu công thức chưa hợp lệ. Kiểm tra định lượng, đơn vị và chi phí.';
+  }
+  if (response?.status === 409) {
+    return detailedMessage || 'Công thức xung đột với dữ liệu hiện tại. Kiểm tra trạng thái nguyên liệu và tải lại trước khi thử lại.';
   }
   const messages: Record<number, string> = {
     401: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
     403: 'Bạn không có quyền thực hiện thao tác này. Chỉ ADMIN được tạo và kích hoạt công thức.',
     404: 'Không tìm thấy sản phẩm, nguyên liệu hoặc phiên bản công thức. Vui lòng tải lại dữ liệu.',
-    409: 'Công thức xung đột với dữ liệu hiện tại. Kiểm tra trạng thái nguyên liệu và tải lại trước khi thử lại.',
     500: 'Máy chủ chưa thể xử lý công thức. Vui lòng thử lại sau.',
   };
-  return response?.status ? messages[response.status] ?? 'Không thể hoàn tất thao tác công thức. Vui lòng thử lại sau.' : 'Chưa nhận được xác nhận từ máy chủ. Nội dung nhập được giữ nguyên; tải lại danh sách phiên bản trước khi gửi lại.';
+  return response?.status ? messages[response.status] ?? detailedMessage ?? 'Không thể hoàn tất thao tác công thức. Vui lòng thử lại sau.' : 'Chưa nhận được xác nhận từ máy chủ. Nội dung nhập được giữ nguyên; tải lại danh sách phiên bản trước khi gửi lại.';
 }

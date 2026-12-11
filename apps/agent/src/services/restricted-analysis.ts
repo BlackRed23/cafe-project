@@ -8,6 +8,7 @@ import { AgentHttpError } from '../errors/http-error';
 import { withRestrictedReadIdentity, restrictedReadToken } from '../integrations/backend/restricted-read-identity';
 import { runPendingPurchaseGraph, pendingPurchaseReason, type PurchaseScanOutcome } from '../workflows/orchestration/pending-purchase-graph';
 import { runOptimizedPendingBatch, procurementKey, type ProcurementReadSource } from '../workflows/orchestration/optimized-purchase-batch';
+import { getScanConfig } from '../config/scan-config';
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/);
 export const businessEventSchema = z.strictObject({
@@ -203,7 +204,7 @@ export const runCommittedBusinessEvent = async (event: BusinessEvent) => {
 
 // DB prefilter only: the graph revalidates each selected item.
 export async function inventoryScanCandidates(scope: 'ALL' | 'INGREDIENT' | 'PRODUCT' = 'ALL',
-    includeNearThreshold = true) {
+    includeNearThreshold = getScanConfig().includeNearThreshold) {
     const now = new Date();
     const expiryCutoff = inventoryExpiryCutoff(now);
     const [ingredients, products, tracked, commitments] = await Promise.all([
@@ -247,11 +248,45 @@ export async function inventoryScanCandidates(scope: 'ALL' | 'INGREDIENT' | 'PRO
         .map(({ id, name, kind }) => ({ id, name, kind })), skippedSafe: targets.filter(row => row.priority === 4).length };
 }
 
-export const runScheduledReadOnlyAnalysis = async () => {
+export type ScanScopeFilter = 'ALL' | 'INGREDIENT' | 'PRODUCT';
+export type ScanCandidate = { id: string; kind: 'INGREDIENT' | 'PRODUCT' };
+export type ScanTargetIds = { ingredientIds?: readonly string[]; productIds?: readonly string[] };
+
+export const hasExplicitScanIds = (ids: ScanTargetIds) =>
+    Boolean(ids.ingredientIds?.length || ids.productIds?.length);
+
+/**
+ * Pure target selection. With any explicit ID, only exactly those IDs are
+ * scanned; a kind without IDs contributes 0 items. Without IDs, every
+ * in-scope candidate is kept. Candidate order is preserved, duplicates dropped.
+ */
+export function resolveScanTargets<T extends ScanCandidate>(
+    scope: ScanScopeFilter,
+    ids: ScanTargetIds,
+    candidates: readonly T[]
+): T[] {
+    const ingredientIds = new Set(ids.ingredientIds ?? []);
+    const productIds = new Set(ids.productIds ?? []);
+    const explicit = ingredientIds.size > 0 || productIds.size > 0;
+    const seen = new Set<string>();
+    return candidates.filter(candidate => {
+        if (scope !== 'ALL' && candidate.kind !== scope) return false;
+        if (explicit && !(candidate.kind === 'INGREDIENT' ? ingredientIds : productIds).has(candidate.id)) return false;
+        const key = candidate.kind + ':' + candidate.id;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+}
+
+export const runScheduledReadOnlyAnalysis = async (config = getScanConfig()) => {
     if (await agentRepository.getSettingValue('ai.enabled') === 'false') {
         return { status: 'DISABLED' as const, scans: [] };
     }
-    const { targets } = await inventoryScanCandidates('ALL', false);
+    if (!config.graphReadOnlyEnabled) {
+        return { status: 'GRAPH_DISABLED' as const, scans: [] };
+    }
+    const { targets } = await inventoryScanCandidates('ALL', config.includeNearThreshold);
     const low = targets.filter(row => row.kind === 'INGREDIENT').map(row => row.id);
     const lowProducts = targets.filter(row => row.kind === 'PRODUCT').map(row => row.id);
     if (!low.length && !lowProducts.length) return { status: 'NO_RISK' as const, scans: [] };

@@ -6,6 +6,7 @@ import {
     TOOL_SELECTION_VERSION, toolSelectionInputSchema, toolSelectionDecisionSchema,
     type ToolInformation, type ToolSelectionInput, type ToolSelectionDecision
 } from './tool-selection.schema';
+import { isToolAllowedForPurpose } from './inventory-analysis-allowlist';
 
 type ReadOnlyTool = Exclude<P1ToolName, 'createDraftPurchaseRequest'>;
 type ToolChoice = ReadOnlyTool | null;
@@ -115,6 +116,10 @@ export async function selectToolForTask(
     }
     const need = input.requiredInformation.length ? input.requiredInformation : [objectiveEvidence[input.objective]];
     if (!tool) return make('BLOCKED_CAPABILITY', 'REGISTRY_CAPABILITY_UNAVAILABLE', null, need);
+    // Server-enforced purpose allowlist: unconditionally blocks purchasing tools in inventory analysis scopes.
+    if (!isToolAllowedForPurpose(input.purpose, tool)) {
+        return make('DENIED', 'TOOL_NOT_ALLOWED');
+    }
     if (need.every(key => input.availableInformation.includes(key)) && input.previousOutcome === 'NOT_RUN' &&
         input.objective !== 'EXPLICIT') {
         return make('NO_TOOL_REQUIRED', 'INFORMATION_ALREADY_PRESENT');
@@ -151,7 +156,7 @@ export async function selectToolForTask(
     const alternatives: ReadOnlyTool[] = [];
     for (const info of need) {
         const candidate = infoToTool[info];
-        if (!candidate || candidate === tool || !registry.capabilities().some(c => c.name === candidate && c.bound)) continue;
+        if (!candidate || candidate === tool || !isToolAllowedForPurpose(input.purpose, candidate) || !registry.capabilities().some(c => c.name === candidate && c.bound)) continue;
         try {
             await authorize(input.actorId, TOOL_CONTRACTS[candidate].permission);
             alternatives.push(candidate);

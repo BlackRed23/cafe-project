@@ -26,6 +26,8 @@ const reasons: Record<string, string> = {
     AI_LN_DUPLICATE_VERIFIED_SHORTAGE: 'Đã có yêu cầu hoặc đơn mua đang xử lý; không tạo trùng.',
     AI_LN_SHORTAGE_SOURCE_REVIEW_REQUIRED: 'Cần đối chiếu tồn kho, kiểm kê và hàng đang về trước khi lập yêu cầu.',
     DRAFT_SOURCE_CHANGED: 'Tồn kho hoặc điều kiện cung cấp đã thay đổi; cần quét lại.',
+    SNAPSHOT_CHANGED: 'Dữ liệu tồn kho hoặc báo giá liên tục thay đổi khi xác nhận; đã tạm giữ để tránh lập PR sai số liệu.',
+    IDEMPOTENCY_CONFLICT: 'Khóa idempotency đã được dùng cho nội dung PR khác.',
     GRAPH_EVIDENCE_STALE: 'Bằng chứng phân tích đã hết thời hạn; cần quét lại.',
     DRAFT_AMOUNT_INVALID: 'Số lượng hoặc giá trị yêu cầu vượt giới hạn hợp lệ.',
     REQUEST_LIMIT_EXCEEDED: 'Quá nhiều yêu cầu đang xử lý để đối chiếu an toàn.',
@@ -85,8 +87,8 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
         itemId: plan.itemId, planHash: terms.planHash, actionGraphId });
     const inputHash = sha([actorId, source.graphId,
         [input.itemType, input.itemId, input.auditId, input.planHash, input.actionGraphId]]);
-    const store = new PostgresAgentRepository(prisma,
-        process.env.AGENT_GRAPH_PG_CHECKPOINT_KEY || 'agent.workflow.checkpoint.v1');
+    const store = await PostgresAgentRepository.forGraph(prisma,
+        process.env.AGENT_GRAPH_PG_CHECKPOINT_KEY || 'agent.workflow.checkpoint.v1', actionGraphId);
     const demandSourceKey = 'agent-draft:' + sha([source.graphId, plan.itemType, plan.itemId]);
     const trace = async (event: Omit<AgentGraphEvent, 'at'>) => {
         const entry: AgentGraphEvent = { ...event, at: new Date().toISOString() };

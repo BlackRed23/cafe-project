@@ -28,8 +28,16 @@ const eligibleBefore = (o: OrderRecord) => {
 const snapshot = async (tx: Tx, o: OrderRecord, input: Item, actor: string, source?: OrderRecord['items'][number]) => {
     await tx.$queryRaw`SELECT id FROM "Product" WHERE id = ${input.productId} FOR SHARE`;
     const product = await tx.product.findUnique({ where: { id: input.productId } });
-    if (!product || (!source && (!product.isActive || product.deletedAt || product.requiresRecipe !== true))) throw new HttpError(409, 'Replacement product unavailable or requires ingredient recipe.');
-    const recipes = await tx.recipe.findMany({ where: source ? { id: source.recipeId ?? '' } : { productId: product.id, isActive: true }, include: { ingredients: { include: { ingredient: true } } } });
+    if (source && !source.recipeId) {
+        throw new HttpError(400, 'Chỉ hỗ trợ pha lại đối với sản phẩm pha chế có công thức.');
+    }
+    if (!product || (!source && (!product.isActive || product.deletedAt))) {
+        throw new HttpError(409, 'Replacement product unavailable.');
+    }
+    if (!source && product.requiresRecipe !== true) {
+        throw new HttpError(400, 'Sản phẩm đóng gói hoặc chưa phân loại không được phép dùng cho thao tác thay thế pha chế.');
+    }
+    const recipes = await tx.recipe.findMany({ where: source ? { id: source.recipeId! } : { productId: product.id, isActive: true }, include: { ingredients: { include: { ingredient: true } } } });
     const recipe = recipes[0], now = new Date();
     if (recipes.length !== 1 || !recipe.ingredients.length || recipe.yieldQuantity.lte(0) ||
         (!source && (recipe.effectiveFrom > now || (recipe.effectiveTo && recipe.effectiveTo <= now))) ||

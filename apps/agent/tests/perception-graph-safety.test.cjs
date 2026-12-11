@@ -25,13 +25,13 @@ try {
     ({ Prisma } = require('@cafe-project/database'));
 } finally { if (previous) Module._extensions['.ts'] = previous; else delete Module._extensions['.ts']; }
 
-const now = new Date('2026-11-19T12:00:00.000Z');
+const now = new Date();
 const snapshot = { id: 'milk', ingredientId: 'milk', remaining: '10', reserved: '0', version: '3' };
 const source = { id: 'milk', baseUnit: 'ml', quantity: new Prisma.Decimal('10'),
     reserved: new Prisma.Decimal('0'), minThreshold: new Prisma.Decimal('20'),
     rowVersion: 2, movementCursor: 9n, batches: [
         { id: 'milk-lot', quantityRemaining: new Prisma.Decimal('10'), qualityStatus: 'AVAILABLE',
-            expirationDate: new Date('2026-12-19T00:00:00.000Z') }
+            expirationDate: new Date(now.getTime() + 30 * 86400_000) }
     ] };
 const evidence = overrides => ({
     codes: ['SPARSE_HISTORY_FALLBACK'],
@@ -53,8 +53,8 @@ async function run(options = {}) {
             reserved: 0, available: 10, active: true, rowVersion: options.toolVersion ?? 2 }),
         batches: async () => ({ ingredientId: 'milk', baseUnit: 'ml', batches: [
             { id: 'milk-lot', quantityRemaining: options.batchQuantity ?? 10,
-                expirationDate: '2026-12-19T00:00:00.000Z',
-                receivedAt: '2026-11-17T00:00:00.000Z' }
+                expirationDate: new Date(now.getTime() + 30 * 86400_000).toISOString(),
+                receivedAt: new Date(now.getTime() - 2 * 86400_000).toISOString() }
         ] })
     }, 'BACKEND');
     const business = {
@@ -73,6 +73,7 @@ async function run(options = {}) {
             sourceVersion: options.recommendationVersion ?? '3' }],
         ...(options.risk ? { demandRisk: async () => options.risk } : {}),
         sourceVersions: async () => ({}),
+        actSourceVersion: async (_actor, id) => (id === 'milk' ? '2:9' : undefined),
         purchaseReceipt: async () => { writes++; throw Error('FORBIDDEN'); },
         createPurchase: async () => { writes++; throw Error('FORBIDDEN'); },
         atomic: async () => { writes++; throw Error('FORBIDDEN'); }
@@ -80,7 +81,7 @@ async function run(options = {}) {
     const agent = new AgentWorkflow(repo, business, { plan: async () => {
         planned++; return [{ tool: 'inventory.read', input: null },
             { tool: 'inventory.recommend', input: null }];
-    } }, ['inventory.read', 'inventory.recommend'], () => now, true);
+    } }, ['inventory.read', 'inventory.recommend'], () => new Date(), true);
     const result = await agent.runLangGraph({
         actorId: 'admin', requestId: randomUUID(), prompt: 'read only PER context',
         mode: 'PLAN', budget: 2, readTools: [
@@ -139,7 +140,7 @@ test('PER-09: independently read registry version/lot quantity drift fail closed
         const x = await run(options);
         assert.equal(x.result.status, 'HELD_POLICY');
         assert.equal(x.writes, 0);
-        assert.ok(x.result.trace.some(e => e.code === 'STALE_CONTEXT'));
+        assert.ok(x.result.trace.some(e => ['STALE_CONTEXT', 'SOURCE_VERSION_CONFLICT', 'SOURCE_VERSION_UNVERIFIED'].includes(e.code)));
         assert.ok(!x.result.trace.some(e => e.node === 'backend_execution'));
     }
 });

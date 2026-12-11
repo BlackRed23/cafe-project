@@ -21,6 +21,10 @@ const requestStatus = (status: string) => ({
   RECEIVED: 'Đã nhận hàng', COMPLETED: 'Hoàn tất', REJECTED: 'Đã từ chối', CANCELLED: 'Đã hủy'
 }[status] ?? 'Xem trạng thái yêu cầu');
 function itemResult(item: Item) {
+  if (item.excluded) return {
+    label: 'Đã loại khỏi tổng hợp', tone: 'neutral',
+    reason: item.reason || 'Đã được ADMIN loại khỏi phiên tổng hợp.'
+  };
   if (!item.verified || !item.stock) return {
     label: 'Chưa kiểm tra được tồn kho', tone: 'warn',
     reason: knownAgentReasonText(item.reasonCode) || item.reason ||
@@ -45,6 +49,9 @@ function itemResult(item: Item) {
       'Phiên này chưa ghi nhận kết quả kiểm tra điều kiện nhập và lập yêu cầu.' };
 }
 
+const SESSION_STORAGE_KEY = 'cafe.agent.scanSessionId';
+const ACTIVE_PHASES = new Set(['QUEUED', 'RUNNING', 'AGGREGATING']);
+
 /** Same authenticated scan operation as the inventory page. No local PR creation. */
 export function AgentPurchaseScanPanel({ onComplete, fixedScope, compact = false, disabled = false, aiProposal = false }: { onComplete: () => void; fixedScope?: Scope; compact?: boolean; disabled?: boolean; aiProposal?: boolean }) {
   const [selectedScope, setScope] = useState<Scope>('INGREDIENT');
@@ -55,24 +62,65 @@ export function AgentPurchaseScanPanel({ onComplete, fixedScope, compact = false
   const [showAll, setShowAll] = useState(false);
   const [resultOpen, setResultOpen] = useState(false);
   const lock = useRef(false);
+  const sessionId = useRef<string | undefined>(aiProposal ? (window.sessionStorage.getItem(SESSION_STORAGE_KEY) || undefined) : undefined);
+  const notified = useRef<string | undefined>(undefined);
+  const completeRef = useRef(onComplete);
+  useEffect(() => { completeRef.current = onComplete; }, [onComplete]);
+  const [progress, setProgress] = useState<import('../../types/agentLog.types').PurchaseScanStatus['session']>(null);
   const [proposalStatus, setProposalStatus] = useState<{ running: boolean; until: number } | null>(null);
+  const [proposalStatusUnavailable, setProposalStatusUnavailable] = useState(false);
+  const [pollingActive, setPollingActive] = useState(aiProposal);
   const [now, setNow] = useState(Date.now);
   const remaining = Math.max(0, Math.ceil(((proposalStatus?.until ?? 0) - now) / 1000));
+  const hasCooldown = remaining > 0;
   const proposalDisabled = aiProposal && (!proposalStatus || proposalStatus.running || remaining > 0);
   useEffect(() => {
     if (!aiProposal) return;
     let live = true;
+    let refreshing = false;
     const refresh = async () => {
+      if (refreshing) return;
+      refreshing = true;
       try {
-        const status = await agentLogsApi.getAiPurchaseProposalStatus();
-        if (live) { setNow(Date.now()); setProposalStatus({ running: status.running, until: Date.now() + status.cooldownRemainingSeconds * 1000 }); }
-      } catch { if (live) setProposalStatus(null); }
+        const status = await agentLogsApi.getAiPurchaseProposalStatus(sessionId.current);
+        if (live) {
+          setNow(Date.now());
+          setProposalStatus({ running: status.running, until: Date.now() + status.cooldownRemainingSeconds * 1000 });
+          setProposalStatusUnavailable(false);
+          const session = status.session;
+          setProgress(session);
+          if (session && ACTIVE_PHASES.has(session.phase)) {
+            sessionId.current = session.id;
+            window.sessionStorage.setItem(SESSION_STORAGE_KEY, session.id);
+            setNotice('AI Agent đang xử lý phiên quét tồn kho.');
+            setPollingActive(true);
+          } else {
+            window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+            setPollingActive(false);
+            if (session) {
+              setResult(session.result ?? null);
+              setNotice(session.warning ?? '');
+              if (notified.current !== session.id) {
+                notified.current = session.id;
+                completeRef.current();
+                window.dispatchEvent(new CustomEvent('refresh-notifications'));
+                window.dispatchEvent(new CustomEvent('agent-logs-updated'));
+              }
+              sessionId.current = undefined;
+            }
+          }
+        }
+      } catch {
+        if (live) { setProposalStatus(null); setProposalStatusUnavailable(true); }
+      } finally {
+        refreshing = false;
+      }
     };
     void refresh();
-    const poll = window.setInterval(() => void refresh(), 5000);
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => { live = false; window.clearInterval(poll); window.clearInterval(timer); };
-  }, [aiProposal]);
+    const poll = pollingActive ? window.setInterval(() => void refresh(), 3000) : undefined;
+    const timer = (pollingActive || hasCooldown) ? window.setInterval(() => setNow(Date.now()), 1000) : undefined;
+    return () => { live = false; if (poll) window.clearInterval(poll); if (timer) window.clearInterval(timer); };
+  }, [aiProposal, pollingActive, hasCooldown]);
   const summary = result?.scanSummary;
   const items = summary?.items ?? [];
   const shortages = items.filter(item => item.verified && item.stock && Number(item.stock.shortage) > 0);
@@ -84,8 +132,18 @@ export function AgentPurchaseScanPanel({ onComplete, fixedScope, compact = false
     if (compact) setResultOpen(true);
     setBusy(true); setNotice(''); setResult(null); setShowAll(false);
     try {
-      const response = aiProposal ? await agentLogsApi.proposePurchases() : await agentLogsApi.scanInventory({
-        scope, createPendingPurchaseRequests: true, triggerType: 'MANUAL_ADMIN_SCAN'
+      if (aiProposal) {
+        const status = await agentLogsApi.proposePurchases();
+        sessionId.current = status.session?.id;
+        if (status.session?.id) window.sessionStorage.setItem(SESSION_STORAGE_KEY, status.session.id);
+        notified.current = undefined;
+        setProgress(status.session);
+        setProposalStatus({ running: status.running, until: Date.now() + status.cooldownRemainingSeconds * 1000 });
+        setPollingActive(true);
+        return;
+      }
+      const response = await agentLogsApi.scanInventory({
+        scope, inventoryObservationOnly: true, triggerType: 'MANUAL_ADMIN_SCAN'
       });
       setResult(response);
       if (response.cooldownRemainingSeconds) {
@@ -102,14 +160,49 @@ export function AgentPurchaseScanPanel({ onComplete, fixedScope, compact = false
       setNotice('Không nhận được kết quả quét từ hệ thống. Kiểm tra nhật ký và yêu cầu nhập đã lưu trước khi quét lại.');
     } finally {
       setBusy(false); lock.current = false;
-      onComplete();
+      if (!aiProposal) onComplete();
       window.dispatchEvent(new CustomEvent('refresh-notifications'));
       window.dispatchEvent(new CustomEvent('agent-logs-updated'));
     }
   };
+  const handleBlockedAction = async (action: 'retry' | 'exclude') => {
+    if (!progress?.id || busy) return;
+    setBusy(true); setNotice('');
+    try {
+      const status = action === 'retry'
+        ? await agentLogsApi.retryFailedPurchaseScan(progress.id)
+        : await agentLogsApi.excludeFailedPurchaseScan(progress.id);
+      sessionId.current = status.session?.id;
+      if (status.session?.id) window.sessionStorage.setItem(SESSION_STORAGE_KEY, status.session.id);
+      notified.current = undefined;
+      setResult(null);
+      setProgress(status.session);
+      setProposalStatus({ running: status.running, until: Date.now() + status.cooldownRemainingSeconds * 1000 });
+      setPollingActive(true);
+    } catch {
+      setNotice('Không thể thực hiện thao tác trên phiên quét. Vui lòng thử lại.');
+    } finally {
+      setBusy(false);
+    }
+  };
   const scanResults = <>
     {busy && <p className="agent-loading" role="status">Đang lọc tồn kho, ưu tiên mặt hàng hết hoặc sắp hết và đối chiếu yêu cầu nhập đang mở. Không bắt đầu lần quét khác.</p>}
+    {aiProposal && progress && <p role="status">Đã xử lý {progress.completed}/{progress.total ?? '...'} mặt hàng — xác minh {progress.verified}, lỗi {progress.failed}</p>}
+    {aiProposal && progress?.phase === 'BLOCKED' && !proposalStatus?.running && <div className="flex flex-wrap gap-2 mt-2">
+      <Button type="button" size="sm" disabled={busy} onClick={() => void handleBlockedAction('retry')}>Thử lại mặt hàng lỗi</Button>
+      <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void handleBlockedAction('exclude')}>Loại mặt hàng lỗi, tổng hợp phần còn lại</Button>
+    </div>}
     {notice && <p className="agent-warning" role="status">{notice}</p>}
+    {aiProposal && !summary && progress && progress.items.length > 0 && <div className="agent-table-scroll mt-3"><table className="agent-table agent-business-table">
+      <thead><tr><th>Mặt hàng</th><th>Trạng thái và lý do</th></tr></thead>
+      <tbody>{progress.items.map(item => {
+        const outcome = itemResult(item);
+        return <tr key={item.kind + item.id}>
+          <td><strong>{item.name}</strong><small>{item.kind === 'INGREDIENT' ? 'Nguyên liệu' : 'Sản phẩm đóng gói'}</small></td>
+          <td><span className="agent-status" data-tone={outcome.tone}>{outcome.label}</span><small>{outcome.reason}</small></td>
+        </tr>;
+      })}</tbody>
+    </table></div>}
     {summary && <div className="space-y-3 mt-4">
       <h3 className="agent-subheading">Kết quả lần quét: {scopeName(summary.scope)}</h3>
       <div className="agent-stat-grid">
@@ -165,7 +258,7 @@ export function AgentPurchaseScanPanel({ onComplete, fixedScope, compact = false
   </>;
   if (compact) return <>
     <Button type="button" size="sm" className="min-h-10 whitespace-nowrap"
-      aria-busy={busy} disabled={disabled || busy} onClick={() => void scan()}>
+      aria-busy={busy} disabled={disabled || busy || proposalDisabled} onClick={() => void scan()}>
       {busy ? 'Đang quét…' : 'Quét kho'}
     </Button>
     <Modal isOpen={resultOpen} onClose={() => setResultOpen(false)} title="Kết quả quét kho" size="xl">
@@ -185,7 +278,7 @@ export function AgentPurchaseScanPanel({ onComplete, fixedScope, compact = false
       <button type="button" className="agent-outline" disabled={busy || disabled || proposalDisabled} onClick={() => void scan()}>
         {busy ? <RefreshCw size={15}/> : <Sparkles size={15}/>} {busy ? 'Đang quét kho…' : aiProposal ? 'Bắt đầu đề xuất nhập hàng từ AI' : 'Quét kho và lập yêu cầu nhập'}
       </button>
-      {aiProposal && <span role="status" className="text-sm">{busy || proposalStatus?.running ? 'Đang phân tích; lần đề xuất tiếp theo cách khi kết thúc 5 phút.' : remaining > 0 ? `Có thể đề xuất lại sau ${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}` : !proposalStatus ? 'Đang kiểm tra trạng thái hệ thống…' : 'Sẵn sàng phân tích mặt hàng cần chú ý (giới hạn 5 phút sau mỗi lần quét)'}</span>}
+      {aiProposal && <span role="status" className="text-sm">{busy || proposalStatus?.running ? 'Đang phân tích; lần đề xuất tiếp theo cách khi kết thúc 5 phút.' : remaining > 0 ? `Có thể đề xuất lại sau ${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}` : proposalStatusUnavailable ? 'Không lấy được trạng thái Agent. Hệ thống đang tự động thử kết nối lại.' : !proposalStatus ? 'Đang kiểm tra trạng thái hệ thống…' : 'Sẵn sàng phân tích mặt hàng cần chú ý (giới hạn 5 phút sau mỗi lần quét)'}</span>}
     </div>
     {scanResults}
   </section>;

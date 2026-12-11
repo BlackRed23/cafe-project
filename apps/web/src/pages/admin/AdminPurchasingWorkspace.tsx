@@ -105,7 +105,13 @@ function PurchaseOrderHistory({order}:{order:PurchasingOrder}){
             {detailText(data.recipient)&&<p>Email người nhận: {String(data.recipient)}</p>}
             {detailText(data.subject)&&<p>Tiêu đề đã lưu: {String(data.subject)}</p>}
           </>}
-          {event.type==='SMTP_SUBMISSION_RESERVED'&&detailText(snapshot.to)&&<p>Gửi đến: {String(snapshot.to)}</p>}
+          {event.type==='SMTP_SUBMISSION_RESERVED'&&<>
+            <p>Người gửi: {detailText(snapshot.from)??'Chưa có dữ liệu lịch sử'}</p>
+            {detailText(snapshot.replyTo)&&<p>Phản hồi về: {String(snapshot.replyTo)}</p>}
+            {detailText(snapshot.to)&&<p>Người nhận: {String(snapshot.to)}</p>}
+            {detailText(snapshot.subject)&&<p>Tiêu đề: {String(snapshot.subject)}</p>}
+            {detailText(snapshot.provider)&&<p>Cấu hình gửi: {String(snapshot.provider)}{typeof snapshot.configurationVersion==='number'?` (v${snapshot.configurationVersion})`:''}</p>}
+          </>}
           {reason&&<p>Ghi chú: {reason}</p>}
           {reference&&<p>Thông tin phản hồi hoặc tài liệu đối chiếu: {reference}</p>}
           <details className="pur-history-technical"><summary>Thông tin đối chiếu kỹ thuật</summary>

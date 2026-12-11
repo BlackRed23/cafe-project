@@ -1,18 +1,22 @@
 [
   {
     "name": "Cà phê Máy (Espresso Bar)",
+    "kind": "PRODUCT",
     "description": "Các loại thức uống cà phê pha máy chuẩn Ý chiết xuất từ hạt Arabica Cầu Đất và Robusta Honey."
   },
   {
     "name": "Cà phê Truyền thống & Cold Brew",
+    "kind": "PRODUCT",
     "description": "Cà phê phin truyền thống đậm vị Việt Nam và cà phê ủ lạnh Cold Brew thanh mát."
   },
   {
     "name": "Trà & Matcha Pha Chế",
+    "kind": "PRODUCT",
     "description": "Các món Matcha Uji Nhật Bản, Trà sữa và thức uống pha chế từ bột trà cao cấp."
   },
   {
     "name": "Sô-cô-la & Đá Xay",
+    "kind": "PRODUCT",
     "description": "Thức uống Cacao nguyên chất, Mocha và kem béo pha chế tại quầy."
   }
 ]

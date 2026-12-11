@@ -28,6 +28,25 @@ const State = Annotation.Root({
 const held = (reason: string): ProcurementGraphResult =>
     ({ status: 'HELD', reason, requiresHumanApproval: true });
 
+function canonicalize(value: unknown): unknown {
+    if (value === null || value === undefined) return null;
+    if (value instanceof Date) return value.toISOString();
+    if (Array.isArray(value)) return value.map(canonicalize);
+    if (typeof value === 'object') {
+        const obj = value as Record<string, unknown>;
+        const sorted: Record<string, unknown> = {};
+        for (const key of Object.keys(obj).sort()) {
+            if (obj[key] !== undefined) sorted[key] = canonicalize(obj[key]);
+        }
+        return sorted;
+    }
+    return value;
+}
+
+export function computeSnapshotDigest(snapshot: unknown): string {
+    return createHash('sha256').update(JSON.stringify(canonicalize(snapshot))).digest('hex');
+}
+
 function snapshot(value: ProcurementSnapshot) {
     const parsed = procurementMilpInput.safeParse(value?.problem);
     if (!parsed.success || !/^[a-f0-9]{64}$/.test(value.sourceRevision))
@@ -38,9 +57,7 @@ function snapshot(value: ProcurementSnapshot) {
     // Ignore the read clock, but compare all source revisions and inputs.
     const { asOf, ...problem } = parsed.data;
     void asOf; // Exclude the clock from the source digest.
-    const digest = createHash('sha256').update(JSON.stringify({
-        revision: value.sourceRevision, ...problem
-    })).digest('hex');
+    const digest = computeSnapshotDigest({ revision: value.sourceRevision, ...problem });
     return { source: { sourceRevision: value.sourceRevision, problem: parsed.data }, digest };
 }
 

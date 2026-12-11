@@ -10,6 +10,7 @@ const statusMap: Record<string, string> = {
   SENT: "Đã gửi mail",
   RECEIVED: "Đã nhận",
   REJECTED: "Đã từ chối",
+  MERGED: "Đã tổng hợp",
   WARNING: "Cảnh báo ngưỡng",
   WARNING_STOCK: "Cảnh báo ngưỡng",
   AT_THRESHOLD: "Chạm ngưỡng",

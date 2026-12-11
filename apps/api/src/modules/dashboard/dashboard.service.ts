@@ -1,206 +1,144 @@
-import { InventoryTransactionType, OrderStatus, Prisma, PurchaseRequestStatus, prisma } from '@cafe-project/database';
+import {
+    InventoryTransactionType,
+    Prisma,
+    packagedStockBalance
+} from '@cafe-project/database';
 import { roundMoney2, toDecimal } from '../../common/ingredient-cost.utils';
+import { buildBusinessInsights } from './analytics/business-insight.analytics';
+import { detectDashboardAnomalies } from './analytics/data-quality.analytics';
+import {
+    buildDailyFinancialSeries,
+    buildFinanceAnalytics,
+    compareMetric,
+    computeFinancialPeriodSummary,
+    computeOrderItemRevenue,
+    isSaleOrderItem
+} from './analytics/financial.analytics';
+import { buildInventoryAnalytics } from './analytics/inventory.analytics';
+import { buildProductAnalytics } from './analytics/product.analytics';
+import {
+    buildTrendAnalytics,
+    computeDailyTrendsWithMovingAverages
+} from './analytics/trend.analytics';
+import { dashboardRepository } from './dashboard.repository';
+import type {
+    DatePeriodWindow,
+    FinanceAnalyticsResponse,
+    InsightsAnalyticsResponse,
+    InventoryAnalyticsResponse,
+    OverviewAnalyticsResponse,
+    ProductAnalyticsResponse,
+    ProductTypeFilter,
+    TrendAnalyticsResponse
+} from './dashboard.types';
+import {
+    DAY_MS,
+    parseDashboardAnalyticsQuery,
+    startOfTodayVnUtc
+} from './dashboard.validator';
 
 export const dashboardService = {
+    // =========================================================================
+    // LEGACY COMPATIBLE ENDPOINTS (PRESERVED + BUSINESS-STANDARDIZED)
+    // =========================================================================
+
     async getStaffSummary() {
-        const startOfToday = new Date();
-        startOfToday.setHours(0, 0, 0, 0);
+        const now = new Date();
+        const todayStartUtc = startOfTodayVnUtc(now);
 
-        const todayOrders = await prisma.order.count({
-            where: {
-                createdAt: {
-                    gte: startOfToday
-                }
+        const [todayCounts, catalogProducts, prCounts] = await Promise.all([
+            dashboardRepository.countOrdersByStatus(todayStartUtc),
+            dashboardRepository.findCatalogProducts(),
+            dashboardRepository.countPurchaseRequestsByStatus()
+        ]);
+
+        const activePackaged = catalogProducts.filter(
+            (p) => p.requiresRecipe === false && p.isActive && p.inventory
+        );
+
+        let lowStockCount = 0;
+        let outOfStockCount = 0;
+
+        for (const p of activePackaged) {
+            const inv = p.inventory!;
+            const bal = packagedStockBalance(inv, now);
+            if (bal.available <= 0) {
+                outOfStockCount++;
+            } else if (inv.minThreshold > 0 && bal.available <= inv.minThreshold) {
+                lowStockCount++;
             }
-        });
-
-        const inventories = await prisma.inventory.findMany();
-        const lowStockCount = inventories.filter((inv: { quantity: number; minThreshold: number }) => inv.quantity <= inv.minThreshold && inv.quantity > 0).length;
-        const outOfStockCount = inventories.filter((inv: { quantity: number }) => inv.quantity <= 0).length;
-
-        const prPendingReceive = await prisma.purchaseRequest.count({
-            where: { status: PurchaseRequestStatus.SENT }
-        });
+        }
 
         return {
             orders: {
-                today: todayOrders
+                today: todayCounts.total
             },
             inventory: {
                 lowStockCount,
                 outOfStockCount
             },
             purchaseRequests: {
-                pendingReceive: prPendingReceive
+                pendingReceive: prCounts.SENT
             }
         };
     },
 
     async getSummary() {
-        const startOfToday = new Date();
-        startOfToday.setHours(0, 0, 0, 0);
+        const now = new Date();
+        const todayStartUtc = startOfTodayVnUtc(now);
 
-        // 1. Products count
-        const totalProducts = await prisma.product.count();
+        const [
+            catalogProducts,
+            allOrderCounts,
+            todayOrderCounts,
+            prCounts,
+            totalSuppliers,
+            aiMetrics,
+            completedOrders
+        ] = await Promise.all([
+            dashboardRepository.findCatalogProducts(),
+            dashboardRepository.countOrdersByStatus(),
+            dashboardRepository.countOrdersByStatus(todayStartUtc),
+            dashboardRepository.countPurchaseRequestsByStatus(),
+            dashboardRepository.countSuppliers(),
+            dashboardRepository.findAiMetrics(todayStartUtc),
+            dashboardRepository.findAllCompletedOrdersForLegacySummary()
+        ]);
 
-        // 2. Inventory metrics
-        const inventories = await prisma.inventory.findMany();
-        const totalQuantity = inventories.reduce((sum: number, inv: { quantity: number }) => sum + inv.quantity, 0);
-        const lowStockCount = inventories.filter((inv: { quantity: number; minThreshold: number }) => inv.quantity <= inv.minThreshold && inv.quantity > 0).length;
-        const outOfStockCount = inventories.filter((inv: { quantity: number }) => inv.quantity <= 0).length;
+        // Packaged inventory snapshot (active, non-deleted packaged products only)
+        const packagedWithInv = catalogProducts.filter(
+            (p) => p.requiresRecipe === false && p.inventory
+        );
+        let totalQuantity = 0;
+        let lowStockCount = 0;
+        let outOfStockCount = 0;
 
-        // 3. Orders metrics
-        const todayOrders = await prisma.order.count({
-            where: {
-                createdAt: {
-                    gte: startOfToday
-                }
-            }
-        });
-        const pendingOrders = await prisma.order.count({
-            where: {
-                status: OrderStatus.PENDING
-            }
-        });
-        const completedOrders = await prisma.order.count({
-            where: {
-                status: OrderStatus.COMPLETED
-            }
-        });
-
-        // 4. Purchase Requests metrics
-        const prPending = await prisma.purchaseRequest.count({
-            where: { status: PurchaseRequestStatus.PENDING }
-        });
-        const prApproved = await prisma.purchaseRequest.count({
-            where: { status: PurchaseRequestStatus.APPROVED }
-        });
-        const prSent = await prisma.purchaseRequest.count({
-            where: { status: PurchaseRequestStatus.SENT }
-        });
-        const prCompleted = await prisma.purchaseRequest.count({
-            where: { status: PurchaseRequestStatus.COMPLETED }
-        });
-
-        // 5. Suppliers count
-        const totalSuppliers = await prisma.supplier.count();
-
-        // 6. AI metrics
-        const totalLogs = await prisma.agentLog.count();
-        const todayScans = await prisma.agentLog.count({
-            where: {
-                action: {
-                    startsWith: 'SCAN_INVENTORY'
-                },
-                triggered_at: {
-                    gte: startOfToday
-                }
-            }
-        });
-
-        // 7. Revenue, COGS & Gross Profit from COMPLETED orders
-        const completedOrdersList = await prisma.order.findMany({
-            where: {
-                status: OrderStatus.COMPLETED
-            },
-            include: {
-                items: {
-                    include: {
-                        product: { select: { costPrice: true } },
-                        toppings: true
-                    }
-                }
-            }
-        });
-
-        let totalRevenueDecimal = new Prisma.Decimal(0);
-        let itemsRevenueDecimal = new Prisma.Decimal(0);
-        let totalCogsDecimal = new Prisma.Decimal(0);
-        let totalGrossProfitDecimal = new Prisma.Decimal(0);
-
-        for (const order of completedOrdersList) {
-            totalRevenueDecimal = totalRevenueDecimal.add(toDecimal(order.totalAmount));
-            for (const item of order.items) {
-                const toppingRev = (item.toppings ?? []).reduce(
-                    (s, t) => s.add(toDecimal(t.price).mul(t.quantity)),
-                    new Prisma.Decimal(0)
-                );
-                const lineRevenue = toDecimal(item.price).mul(item.quantity).add(toppingRev);
-                const hasSnapshot = toDecimal(item.totalCost).gt(0) || !toDecimal(item.grossProfit).equals(0);
-                const lineCost = hasSnapshot
-                    ? toDecimal(item.totalCost)
-                    : toDecimal(item.product?.costPrice ?? 0).mul(item.quantity);
-                const lineProfit = hasSnapshot
-                    ? toDecimal(item.grossProfit)
-                    : lineRevenue.sub(lineCost);
-
-                itemsRevenueDecimal = itemsRevenueDecimal.add(lineRevenue);
-                totalCogsDecimal = totalCogsDecimal.add(lineCost);
-                totalGrossProfitDecimal = totalGrossProfitDecimal.add(lineProfit);
+        for (const p of packagedWithInv) {
+            const inv = p.inventory!;
+            const bal = packagedStockBalance(inv, now);
+            totalQuantity += inv.quantity;
+            if (!p.isActive) continue;
+            if (bal.available <= 0) {
+                outOfStockCount++;
+            } else if (inv.minThreshold > 0 && bal.available <= inv.minThreshold) {
+                lowStockCount++;
             }
         }
 
-        const totalRevenue = Number(roundMoney2(totalRevenueDecimal));
-        const totalCogs = Number(roundMoney2(totalCogsDecimal));
-        const grossProfit = Number(roundMoney2(totalGrossProfitDecimal));
-        const grossMarginPercent = itemsRevenueDecimal.gt(0)
-            ? Number(
-                  totalGrossProfitDecimal
-                      .div(itemsRevenueDecimal)
-                      .mul(100)
-                      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
-              )
-            : 0;
-
-        const lastScanLog = await prisma.agentLog.findFirst({
-            where: {
-                action: {
-                    startsWith: 'SCAN_INVENTORY'
-                }
-            },
-            orderBy: {
-                triggered_at: 'desc'
-            },
-            include: {
-                creator: {
-                    select: {
-                        name: true
-                    }
-                }
-            }
-        });
-
-        let aiWidgetDetails = null;
-        if (lastScanLog) {
-            let lastSupplierName = null;
-            if (lastScanLog.output) {
-                try {
-                    const outputData = JSON.parse(lastScanLog.output);
-                    if (outputData.recommendedSupplierId) {
-                        const supplier = await prisma.supplier.findUnique({
-                            where: { id: outputData.recommendedSupplierId }
-                        });
-                        lastSupplierName = supplier?.name || null;
-                    }
-                } catch {
-                    // Ignore JSON parsing errors
-                }
-            }
-
-            aiWidgetDetails = {
-                lastScanTime: lastScanLog.triggered_at,
-                reasoning: lastScanLog.reasoning,
-                result: lastScanLog.result,
-                lastSupplierSelected: lastSupplierName,
-                totalAiPurchaseRequests: await prisma.purchaseRequest.count({
-                    where: { aiGenerated: true }
-                })
-            };
-        }
+        // Standardized financial totals on COMPLETED eligible orders
+        // Gross Profit = Recognized Product Revenue (excl. shipping) - Confirmed COGS
+        const fin = computeFinancialPeriodSummary(
+            completedOrders as unknown as Parameters<typeof computeFinancialPeriodSummary>[0],
+            []
+        );
 
         return {
             products: {
-                total: totalProducts
+                total: catalogProducts.length,
+                active: catalogProducts.filter((p) => p.isActive).length,
+                inactive: catalogProducts.filter((p) => !p.isActive).length,
+                packaged: catalogProducts.filter((p) => p.requiresRecipe === false).length,
+                prepared: catalogProducts.filter((p) => p.requiresRecipe === true).length
             },
             inventory: {
                 totalQuantity,
@@ -208,258 +146,92 @@ export const dashboardService = {
                 outOfStockCount
             },
             orders: {
-                today: todayOrders,
-                pending: pendingOrders,
-                completed: completedOrders,
-                totalRevenue,
-                totalCogs,
-                grossProfit,
-                grossMarginPercent
+                total: allOrderCounts.total,
+                today: todayOrderCounts.total,
+                pending: allOrderCounts.PENDING,
+                processing: allOrderCounts.PROCESSING,
+                preparing: allOrderCounts.PREPARING,
+                completed: allOrderCounts.COMPLETED,
+                cancelled: allOrderCounts.CANCELLED,
+                totalRevenue: fin.recognizedRevenue,
+                shippingRevenue: fin.shippingRevenue,
+                grossOrderValue: fin.grossOrderValue,
+                totalCogs: fin.cogs,
+                grossProfit: fin.grossProfit,
+                grossMarginPercent: fin.grossMarginPercent ?? 0
             },
             purchaseRequests: {
-                pending: prPending,
-                approved: prApproved,
-                sent: prSent,
-                completed: prCompleted
+                pending: prCounts.PENDING,
+                approved: prCounts.APPROVED,
+                sent: prCounts.SENT,
+                completed: prCounts.COMPLETED
             },
             suppliers: {
                 total: totalSuppliers
             },
-            ai: {
-                totalLogs,
-                todayScans,
-                widget: aiWidgetDetails
-            }
+            ai: aiMetrics
         };
     },
 
     async getRevenue(days: number) {
-        const startDate = new Date();
-        startDate.setDate(startDate.getDate() - days + 1);
-        startDate.setHours(0, 0, 0, 0);
+        const { period } = parseDashboardAnalyticsQuery({ days });
+        const orders = await dashboardRepository.findOrdersInRange(period.startUtc, period.endUtc);
+        const series = buildDailyFinancialSeries(period, orders, []);
 
-        const orders = await prisma.order.findMany({
-            where: {
-                status: OrderStatus.COMPLETED,
-                createdAt: {
-                    gte: startDate
-                }
-            },
-            select: {
-                totalAmount: true,
-                createdAt: true
-            }
-        });
-
-        const revenueByDate: Record<string, number> = {};
-        for (let i = 0; i < days; i++) {
-            const d = new Date(startDate);
-            d.setDate(d.getDate() + i);
-            const dateStr = d.toISOString().split('T')[0]!;
-            revenueByDate[dateStr] = 0;
-        }
-
-        for (const order of orders) {
-            const dateStr = order.createdAt.toISOString().split('T')[0]!;
-            if (revenueByDate[dateStr] !== undefined) {
-                revenueByDate[dateStr] += Number(order.totalAmount);
-            }
-        }
-
-        return Object.entries(revenueByDate)
-            .map(([date, revenue]) => ({
-                date,
-                revenue
-            }))
-            .sort((a, b) => a.date.localeCompare(b.date));
+        return series.map((pt) => ({
+            date: pt.date,
+            revenue: pt.recognizedRevenue
+        }));
     },
 
     async getProfit(days: number) {
-        const safeDays = Math.max(1, Math.min(365, days || 30));
-        const startDate = new Date();
-        startDate.setDate(startDate.getDate() - safeDays + 1);
-        startDate.setHours(0, 0, 0, 0);
+        const { period } = parseDashboardAnalyticsQuery({ days });
+        const orders = await dashboardRepository.findOrdersInRange(period.startUtc, period.endUtc);
+        const series = buildDailyFinancialSeries(period, orders, []);
 
-        const orders = await prisma.order.findMany({
-            where: {
-                status: OrderStatus.COMPLETED,
-                createdAt: {
-                    gte: startDate
-                }
-            },
-            include: {
-                items: {
-                    include: {
-                        product: { select: { costPrice: true } },
-                        toppings: true
-                    }
-                }
-            }
-        });
-
-        const byDate: Record<string, { revenue: Prisma.Decimal; cogs: Prisma.Decimal; grossProfit: Prisma.Decimal }> = {};
-        for (let i = 0; i < safeDays; i++) {
-            const d = new Date(startDate);
-            d.setDate(d.getDate() + i);
-            const dateStr = d.toISOString().split('T')[0]!;
-            byDate[dateStr] = {
-                revenue: new Prisma.Decimal(0),
-                cogs: new Prisma.Decimal(0),
-                grossProfit: new Prisma.Decimal(0)
-            };
-        }
-
-        for (const order of orders) {
-            const dateStr = order.createdAt.toISOString().split('T')[0]!;
-            const bucket = byDate[dateStr];
-            if (!bucket) continue;
-
-            for (const item of order.items) {
-                const toppingRev = (item.toppings ?? []).reduce(
-                    (s, t) => s.add(toDecimal(t.price).mul(t.quantity)),
-                    new Prisma.Decimal(0)
-                );
-                const lineRevenue = toDecimal(item.price).mul(item.quantity).add(toppingRev);
-                const hasSnapshot = toDecimal(item.totalCost).gt(0) || !toDecimal(item.grossProfit).equals(0);
-                const lineCogs = hasSnapshot
-                    ? toDecimal(item.totalCost)
-                    : toDecimal(item.product?.costPrice ?? 0).mul(item.quantity);
-                const lineProfit = hasSnapshot
-                    ? toDecimal(item.grossProfit)
-                    : lineRevenue.sub(lineCogs);
-
-                bucket.revenue = bucket.revenue.add(lineRevenue);
-                bucket.cogs = bucket.cogs.add(lineCogs);
-                bucket.grossProfit = bucket.grossProfit.add(lineProfit);
-            }
-        }
-
-        return Object.entries(byDate)
-            .map(([date, val]) => ({
-                date,
-                revenue: Number(roundMoney2(val.revenue)),
-                cogs: Number(roundMoney2(val.cogs)),
-                grossProfit: Number(roundMoney2(val.grossProfit))
-            }))
-            .sort((a, b) => a.date.localeCompare(b.date));
+        return series.map((pt) => ({
+            date: pt.date,
+            revenue: pt.recognizedRevenue,
+            cogs: pt.cogs,
+            grossProfit: pt.grossProfit
+        }));
     },
 
     async getProductMargins(days: number) {
-        const safeDays = Math.max(1, Math.min(365, days || 30));
-        const startDate = new Date();
-        startDate.setDate(startDate.getDate() - safeDays + 1);
-        startDate.setHours(0, 0, 0, 0);
+        const { period } = parseDashboardAnalyticsQuery({ days });
+        const [catalog, orders] = await Promise.all([
+            dashboardRepository.findCatalogProducts(),
+            dashboardRepository.findOrdersInRange(period.startUtc, period.endUtc)
+        ]);
 
-        const orderItems = await prisma.orderItem.findMany({
-            where: {
-                order: {
-                    status: OrderStatus.COMPLETED,
-                    createdAt: { gte: startDate }
-                }
-            },
-            include: {
-                product: true,
-                toppings: true
-            }
-        });
+        const analytics = buildProductAnalytics(period, 'ALL', catalog, orders, [], new Date());
 
-        const map = new Map<
-            string,
-            {
-                productId: string;
-                productName: string;
-                productSku: string;
-                currentPrice: number;
-                currentCostPrice: number;
-                soldQty: number;
-                revenue: Prisma.Decimal;
-                cogs: Prisma.Decimal;
-                grossProfit: Prisma.Decimal;
-            }
-        >();
-
-        for (const item of orderItems) {
-            const toppingRev = (item.toppings ?? []).reduce(
-                (s, t) => s.add(toDecimal(t.price).mul(t.quantity)),
-                new Prisma.Decimal(0)
-            );
-            const lineRevenue = toDecimal(item.price).mul(item.quantity).add(toppingRev);
-            const hasSnapshot = toDecimal(item.totalCost).gt(0) || !toDecimal(item.grossProfit).equals(0);
-            const lineCogs = hasSnapshot
-                ? toDecimal(item.totalCost)
-                : toDecimal(item.product.costPrice).mul(item.quantity);
-            const lineProfit = hasSnapshot
-                ? toDecimal(item.grossProfit)
-                : lineRevenue.sub(lineCogs);
-
-            const prev = map.get(item.productId) ?? {
-                productId: item.productId,
-                productName: item.product.name,
-                productSku: item.product.sku,
-                currentPrice: Number(item.product.price),
-                currentCostPrice: Number(item.product.costPrice),
-                soldQty: 0,
-                revenue: new Prisma.Decimal(0),
-                cogs: new Prisma.Decimal(0),
-                grossProfit: new Prisma.Decimal(0)
-            };
-
-            prev.soldQty += item.quantity;
-            prev.revenue = prev.revenue.add(lineRevenue);
-            prev.cogs = prev.cogs.add(lineCogs);
-            prev.grossProfit = prev.grossProfit.add(lineProfit);
-            map.set(item.productId, prev);
-        }
-
-        return Array.from(map.values())
-            .map((entry) => {
-                const marginPercent = entry.revenue.gt(0)
-                    ? Number(
-                          entry.grossProfit
-                              .div(entry.revenue)
-                              .mul(100)
-                              .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
-                      )
-                    : 0;
-                return {
-                    productId: entry.productId,
-                    productName: entry.productName,
-                    productSku: entry.productSku,
-                    currentPrice: entry.currentPrice,
-                    currentCostPrice: entry.currentCostPrice,
-                    soldQty: entry.soldQty,
-                    revenue: Number(roundMoney2(entry.revenue)),
-                    cogs: Number(roundMoney2(entry.cogs)),
-                    grossProfit: Number(roundMoney2(entry.grossProfit)),
-                    marginPercent
-                };
-            })
+        return analytics.allProducts
+            .filter((p) => p.soldQty > 0)
+            .map((p) => ({
+                productId: p.productId,
+                productName: p.productName,
+                productSku: p.productSku,
+                currentPrice: p.currentPrice,
+                currentCostPrice: p.currentCostPrice,
+                soldQty: p.soldQty,
+                revenue: p.recognizedRevenue,
+                cogs: p.historicalCogs,
+                grossProfit: p.grossProfit,
+                marginPercent: p.marginPercent ?? 0
+            }))
             .sort((a, b) => b.grossProfit - a.grossProfit);
     },
 
     async getIngredientUsage(days: number) {
-        const safeDays = Math.max(1, Math.min(365, days || 30));
-        const startDate = new Date();
-        startDate.setDate(startDate.getDate() - safeDays + 1);
-        startDate.setHours(0, 0, 0, 0);
-
-        const ingredients = await prisma.ingredient.findMany({
-            where: { deletedAt: null },
-            include: {
-                batches: {
-                    where: { quantityRemaining: { gt: 0 } }
-                }
-            },
-            orderBy: { name: 'asc' }
-        });
-
-        const txns = await prisma.inventoryTransaction.findMany({
-            where: {
-                ingredientId: { not: null },
-                type: { in: [InventoryTransactionType.CONSUME, InventoryTransactionType.WASTE] },
-                createdAt: { gte: startDate }
-            }
-        });
+        const { period } = parseDashboardAnalyticsQuery({ days });
+        const [ingredients, txs] = await Promise.all([
+            dashboardRepository.findIngredientsWithBatches(),
+            dashboardRepository.findInventoryTransactionsInRange(period.startUtc, period.endUtc, [
+                InventoryTransactionType.CONSUME,
+                InventoryTransactionType.WASTE
+            ])
+        ]);
 
         const usageByIng = new Map<
             string,
@@ -471,7 +243,7 @@ export const dashboardService = {
             }
         >();
 
-        for (const tx of txns) {
+        for (const tx of txs) {
             if (!tx.ingredientId) continue;
             const cur = usageByIng.get(tx.ingredientId) ?? {
                 consumeQty: new Prisma.Decimal(0),
@@ -479,10 +251,8 @@ export const dashboardService = {
                 wasteQty: new Prisma.Decimal(0),
                 wasteCost: new Prisma.Decimal(0)
             };
-
             const absQty = toDecimal(tx.quantity).abs();
             const cost = toDecimal(tx.totalCost).abs();
-
             if (tx.type === InventoryTransactionType.CONSUME) {
                 cur.consumeQty = cur.consumeQty.add(absQty);
                 cur.consumeCost = cur.consumeCost.add(cost);
@@ -495,13 +265,15 @@ export const dashboardService = {
 
         return ingredients.map((ing) => {
             const u = usageByIng.get(ing.id);
-            const batchValue = ing.batches.reduce(
+            const positiveBatches = ing.batches.filter((b) => toDecimal(b.quantityRemaining).gt(0));
+            const batchValue = positiveBatches.reduce(
                 (sum, b) => sum.add(toDecimal(b.quantityRemaining).mul(toDecimal(b.unitCost))),
                 new Prisma.Decimal(0)
             );
-            const stockValue = ing.batches.length > 0
-                ? roundMoney2(batchValue)
-                : roundMoney2(toDecimal(ing.quantity).mul(toDecimal(ing.costPerBaseUnit)));
+            const stockValue =
+                positiveBatches.length > 0
+                    ? roundMoney2(batchValue)
+                    : roundMoney2(toDecimal(ing.quantity).mul(toDecimal(ing.costPerBaseUnit)));
 
             return {
                 ingredientId: ing.id,
@@ -520,58 +292,29 @@ export const dashboardService = {
     },
 
     async getLowStock() {
-        const inventories = await prisma.inventory.findMany({
-            include: {
-                product: true
-            }
-        });
+        const now = new Date();
+        const catalog = await dashboardRepository.findCatalogProducts();
 
-        return inventories
-            .filter((inv: { quantity: number; minThreshold: number }) => inv.quantity <= inv.minThreshold)
-            .map((inv) => ({
-                productName: inv.product.name,
-                sku: inv.product.sku,
-                quantity: inv.quantity,
-                threshold: inv.minThreshold,
-                status: inv.quantity <= 0 ? 'OUT OF STOCK' : 'LOW STOCK'
-            }))
-            .sort((a: { quantity: number }, b: { quantity: number }) => a.quantity - b.quantity);
+        return catalog
+            .filter((p) => p.requiresRecipe === false && p.isActive && p.inventory)
+            .map((p) => {
+                const inv = p.inventory!;
+                const bal = packagedStockBalance(inv, now);
+                return {
+                    productName: p.name,
+                    sku: p.sku,
+                    quantity: bal.available,
+                    threshold: inv.minThreshold,
+                    status: bal.available <= 0 ? 'OUT OF STOCK' : 'LOW STOCK'
+                };
+            })
+            .filter((item) => item.quantity <= item.threshold)
+            .sort((a, b) => a.quantity - b.quantity);
     },
 
     async getRecentActivity() {
-        const orders = await prisma.order.findMany({
-            take: 5,
-            orderBy: { createdAt: 'desc' },
-            include: { user: true }
-        });
-
-        const imports = await prisma.inventoryTransaction.findMany({
-            where: {
-                type: 'IMPORT'
-            },
-            take: 5,
-            orderBy: { createdAt: 'desc' },
-            include: { ingredient: true }
-        });
-
-        const importProductIds = Array.from(
-            new Set(imports.map((i) => i.productId).filter((id): id is string => Boolean(id)))
-        );
-        const importProducts = importProductIds.length > 0
-            ? await prisma.product.findMany({ where: { id: { in: importProductIds } } })
-            : [];
-        const productById = new Map(importProducts.map((p) => [p.id, p]));
-
-        const aiLogs = await prisma.agentLog.findMany({
-            take: 5,
-            orderBy: { triggered_at: 'desc' }
-        });
-
-        const prs = await prisma.purchaseRequest.findMany({
-            take: 5,
-            orderBy: { createdAt: 'desc' },
-            include: { supplier: true }
-        });
+        const { orders, imports, aiLogs, prs, productById } =
+            await dashboardRepository.findRecentActivities();
 
         const activities: Array<{
             id: string;
@@ -592,11 +335,14 @@ export const dashboardService = {
         }
 
         for (const imp of imports) {
-            const targetName = imp.ingredient?.name ?? (imp.productId ? productById.get(imp.productId)?.name : null) ?? 'Item';
+            const targetName =
+                imp.ingredient?.name ??
+                (imp.productId ? productById.get(imp.productId)?.name : null) ??
+                'Item';
             activities.push({
                 id: `import-${imp.id}`,
                 type: 'INVENTORY',
-                title: `Goods Imported`,
+                title: 'Goods Imported',
                 description: `Imported ${Number(imp.quantity)} unit(s) of ${targetName}. Reason: ${imp.reason || 'None'}`,
                 timestamp: imp.createdAt
             });
@@ -606,7 +352,7 @@ export const dashboardService = {
             activities.push({
                 id: `ai-${log.id}`,
                 type: 'AI',
-                title: `AI Agent Action`,
+                title: 'AI Agent Action',
                 description: `Action: ${log.action} - Result: ${log.result || 'SKIPPED'}. Reasoning: ${log.reasoning || 'No details'}`,
                 timestamp: log.triggered_at
             });
@@ -625,5 +371,361 @@ export const dashboardService = {
         return activities
             .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime())
             .slice(0, 10);
+    },
+
+    // =========================================================================
+    // NEW BUSINESS DATA ANALYTICS ENDPOINTS (ADMIN ONLY, STRICTLY READ-ONLY)
+    // =========================================================================
+
+    async getAnalyticsFinance(period: DatePeriodWindow): Promise<FinanceAnalyticsResponse> {
+        const now = new Date();
+        const [currentOrders, previousOrders, currentWasteTxs, previousWasteTxs] =
+            await Promise.all([
+                dashboardRepository.findOrdersInRange(period.startUtc, period.endUtc),
+                dashboardRepository.findOrdersInRange(period.previousStartUtc, period.previousEndUtc),
+                dashboardRepository.findInventoryTransactionsInRange(
+                    period.startUtc,
+                    period.endUtc,
+                    [InventoryTransactionType.WASTE]
+                ),
+                dashboardRepository.findInventoryTransactionsInRange(
+                    period.previousStartUtc,
+                    period.previousEndUtc,
+                    [InventoryTransactionType.WASTE]
+                )
+            ]);
+
+        return buildFinanceAnalytics(
+            period,
+            currentOrders,
+            previousOrders,
+            currentWasteTxs,
+            previousWasteTxs,
+            now
+        );
+    },
+
+    async getAnalyticsProducts(
+        period: DatePeriodWindow,
+        productType: ProductTypeFilter
+    ): Promise<ProductAnalyticsResponse> {
+        const now = new Date();
+        const [catalogProducts, currentOrders, previousOrders] = await Promise.all([
+            dashboardRepository.findCatalogProducts(),
+            dashboardRepository.findOrdersInRange(period.startUtc, period.endUtc),
+            dashboardRepository.findOrdersInRange(period.previousStartUtc, period.previousEndUtc)
+        ]);
+
+        return buildProductAnalytics(
+            period,
+            productType,
+            catalogProducts,
+            currentOrders,
+            previousOrders,
+            now
+        );
+    },
+
+    async getAnalyticsInventory(period: DatePeriodWindow): Promise<InventoryAnalyticsResponse> {
+        const now = new Date();
+        const [catalogProducts, ingredients, periodTxs, periodOrders] = await Promise.all([
+            dashboardRepository.findCatalogProducts(),
+            dashboardRepository.findIngredientsWithBatches(),
+            dashboardRepository.findInventoryTransactionsInRange(period.startUtc, period.endUtc, [
+                InventoryTransactionType.CONSUME,
+                InventoryTransactionType.WASTE,
+                InventoryTransactionType.ORDER
+            ]),
+            dashboardRepository.findOrdersInRange(period.startUtc, period.endUtc)
+        ]);
+
+        const finSummary = computeFinancialPeriodSummary(periodOrders, periodTxs);
+        return buildInventoryAnalytics(
+            period,
+            catalogProducts,
+            ingredients,
+            periodTxs,
+            periodOrders,
+            finSummary.cogs,
+            now
+        );
+    },
+
+    async getAnalyticsTrends(period: DatePeriodWindow): Promise<TrendAnalyticsResponse> {
+        const now = new Date();
+        const lookbackStartUtc = new Date(period.startUtc.getTime() - 29 * DAY_MS);
+
+        const [
+            ordersWithLookback,
+            catalogProducts,
+            ingredients,
+            currentTxs,
+            previousTxs
+        ] = await Promise.all([
+            dashboardRepository.findOrdersInRange(lookbackStartUtc, period.endUtc),
+            dashboardRepository.findCatalogProducts(),
+            dashboardRepository.findIngredientsWithBatches(),
+            dashboardRepository.findInventoryTransactionsInRange(period.startUtc, period.endUtc, [
+                InventoryTransactionType.CONSUME,
+                InventoryTransactionType.WASTE,
+                InventoryTransactionType.ORDER
+            ]),
+            dashboardRepository.findInventoryTransactionsInRange(
+                period.previousStartUtc,
+                period.previousEndUtc,
+                [InventoryTransactionType.CONSUME, InventoryTransactionType.WASTE]
+            )
+        ]);
+
+        const currentOrders = ordersWithLookback.filter(
+            (o) => o.createdAt >= period.startUtc && o.createdAt < period.endUtc
+        );
+        const finSummary = computeFinancialPeriodSummary(currentOrders, currentTxs);
+        const inventory = buildInventoryAnalytics(
+            period,
+            catalogProducts,
+            ingredients,
+            currentTxs,
+            currentOrders,
+            finSummary.cogs,
+            now
+        );
+
+        return buildTrendAnalytics(
+            period,
+            ordersWithLookback,
+            ingredients,
+            currentTxs,
+            previousTxs,
+            inventory,
+            now
+        );
+    },
+
+    async getAnalyticsInsights(period: DatePeriodWindow): Promise<InsightsAnalyticsResponse> {
+        const now = new Date();
+        const lookbackStartUtc = new Date(
+            Math.min(period.previousStartUtc.getTime(), period.startUtc.getTime() - 29 * DAY_MS)
+        );
+
+        const [
+            allOrders,
+            catalogProducts,
+            ingredients,
+            currentTxs,
+            previousTxs
+        ] = await Promise.all([
+            dashboardRepository.findOrdersInRange(lookbackStartUtc, period.endUtc),
+            dashboardRepository.findCatalogProducts(),
+            dashboardRepository.findIngredientsWithBatches(),
+            dashboardRepository.findInventoryTransactionsInRange(period.startUtc, period.endUtc, [
+                InventoryTransactionType.CONSUME,
+                InventoryTransactionType.WASTE,
+                InventoryTransactionType.ORDER
+            ]),
+            dashboardRepository.findInventoryTransactionsInRange(
+                period.previousStartUtc,
+                period.previousEndUtc,
+                [InventoryTransactionType.CONSUME, InventoryTransactionType.WASTE]
+            )
+        ]);
+
+        const currentOrders = allOrders.filter(
+            (o) => o.createdAt >= period.startUtc && o.createdAt < period.endUtc
+        );
+        const previousOrders = allOrders.filter(
+            (o) => o.createdAt >= period.previousStartUtc && o.createdAt < period.previousEndUtc
+        );
+
+        const finance = buildFinanceAnalytics(
+            period,
+            currentOrders,
+            previousOrders,
+            currentTxs,
+            previousTxs,
+            now
+        );
+        const products = buildProductAnalytics(
+            period,
+            'ALL',
+            catalogProducts,
+            currentOrders,
+            previousOrders,
+            now
+        );
+        const inventory = buildInventoryAnalytics(
+            period,
+            catalogProducts,
+            ingredients,
+            currentTxs,
+            currentOrders,
+            finance.summary.cogs,
+            now
+        );
+        const trends = await buildTrendAnalytics(
+            period,
+            allOrders,
+            ingredients,
+            currentTxs,
+            previousTxs,
+            inventory,
+            now
+        );
+
+        const anomalies = detectDashboardAnomalies(finance, products, inventory, trends);
+        return buildBusinessInsights(finance, products, inventory, trends, anomalies);
+    },
+
+    async getAnalyticsOverview(period: DatePeriodWindow): Promise<OverviewAnalyticsResponse> {
+        const now = new Date();
+        const lookbackStartUtc = new Date(
+            Math.min(period.previousStartUtc.getTime(), period.startUtc.getTime() - 29 * DAY_MS)
+        );
+
+        const [
+            allOrders,
+            catalogProducts,
+            ingredients,
+            currentTxs,
+            previousTxs,
+            prCounts,
+            recentOrdersRaw
+        ] = await Promise.all([
+            dashboardRepository.findOrdersInRange(lookbackStartUtc, period.endUtc),
+            dashboardRepository.findCatalogProducts(),
+            dashboardRepository.findIngredientsWithBatches(),
+            dashboardRepository.findInventoryTransactionsInRange(period.startUtc, period.endUtc, [
+                InventoryTransactionType.CONSUME,
+                InventoryTransactionType.WASTE,
+                InventoryTransactionType.ORDER
+            ]),
+            dashboardRepository.findInventoryTransactionsInRange(
+                period.previousStartUtc,
+                period.previousEndUtc,
+                [InventoryTransactionType.CONSUME, InventoryTransactionType.WASTE]
+            ),
+            dashboardRepository.countPurchaseRequestsByStatus(),
+            dashboardRepository.findRecentOrders(6)
+        ]);
+
+        const currentOrders = allOrders.filter(
+            (o) => o.createdAt >= period.startUtc && o.createdAt < period.endUtc
+        );
+        const previousOrders = allOrders.filter(
+            (o) => o.createdAt >= period.previousStartUtc && o.createdAt < period.previousEndUtc
+        );
+
+        const finance = buildFinanceAnalytics(
+            period,
+            currentOrders,
+            previousOrders,
+            currentTxs,
+            previousTxs,
+            now
+        );
+        const products = buildProductAnalytics(
+            period,
+            'ALL',
+            catalogProducts,
+            currentOrders,
+            previousOrders,
+            now
+        );
+        const inventory = buildInventoryAnalytics(
+            period,
+            catalogProducts,
+            ingredients,
+            currentTxs,
+            currentOrders,
+            finance.summary.cogs,
+            now
+        );
+        const { dailyTrends } = computeDailyTrendsWithMovingAverages(period, allOrders);
+        const lightweightTrends: TrendAnalyticsResponse = {
+            metadata: finance.metadata,
+            historySufficiency: {
+                totalDaysInWindow: period.days,
+                activeTransactionDays: dailyTrends.filter((d) => d.hasTransactions).length,
+                zeroTransactionDays: dailyTrends.filter((d) => !d.hasTransactions).length,
+                canAssertStrongTrend:
+                    dailyTrends.filter((d) => d.hasTransactions).length >= 7 && period.days >= 14,
+                note: ''
+            },
+            dailyTrends,
+            ingredientConsumptionTrends: [],
+            forecasts: []
+        };
+        const anomalies = detectDashboardAnomalies(finance, products, inventory, lightweightTrends);
+        const insightsResult = buildBusinessInsights(
+            finance,
+            products,
+            inventory,
+            lightweightTrends,
+            anomalies
+        );
+
+        const recentOrders = recentOrdersRaw.map((o) => {
+            const itemsRev = o.items
+                .filter((i) => isSaleOrderItem(i))
+                .reduce((s, i) => s.add(computeOrderItemRevenue(i)), new Prisma.Decimal(0));
+            return {
+                id: o.id,
+                orderCode: o.id.slice(-8).toUpperCase(),
+                customerName: o.user.name || o.user.email || `#${o.id.slice(-8).toUpperCase()}`,
+                totalAmount: Number(o.totalAmount),
+                itemsRevenue: Number(roundMoney2(itemsRev)),
+                shippingFee: Number(o.shippingFee),
+                paymentStatus: o.paymentStatus,
+                status: o.status,
+                createdAt: o.createdAt.toISOString()
+            };
+        });
+
+        return {
+            metadata: {
+                ...finance.metadata,
+                snapshotAt: inventory.snapshotAt,
+                dataQuality: {
+                    status: insightsResult.dataQualitySummary.level,
+                    warnings: insightsResult.dataQualitySummary.warnings,
+                    limitations: insightsResult.dataQualitySummary.limitations
+                }
+            },
+            kpis: {
+                recognizedRevenue: finance.comparison.recognizedRevenue,
+                cogs: finance.comparison.cogs,
+                grossProfit: finance.comparison.grossProfit,
+                grossMarginPercent: finance.comparison.grossMarginPercent,
+                totalOrders: compareMetric(finance.summary.totalOrders, previousOrders.length),
+                completedOrders: finance.comparison.completedOrders,
+                aov: finance.comparison.aov,
+                soldQuantity: finance.comparison.soldQuantity
+            },
+            financialBreakdown: {
+                shippingRevenue: finance.summary.shippingRevenue,
+                grossOrderValue: finance.summary.grossOrderValue,
+                unpaidCompletedOrders: finance.summary.unpaidCompletedOrders,
+                unpaidCompletedRevenue: finance.summary.unpaidCompletedRevenue,
+                orderCompletionRate: finance.summary.orderCompletionRate,
+                cancelledOrders: finance.summary.cancelledOrders,
+                pendingOrders: finance.summary.pendingOrders
+            },
+            operationsSnapshot: {
+                snapshotAt: inventory.snapshotAt,
+                activeProducts: products.catalogSummary.activeProducts,
+                totalProducts: products.catalogSummary.totalProducts,
+                packagedLowStock: inventory.summary.packaged.lowStock,
+                packagedOutOfStock: inventory.summary.packaged.outOfStock,
+                ingredientLowStock: inventory.summary.ingredients.lowStock,
+                ingredientOutOfStock: inventory.summary.ingredients.outOfStock,
+                preparedUnavailable: inventory.summary.prepared.unavailable,
+                pendingPurchaseRequests: prCounts.PENDING
+            },
+            dailyTrend: dailyTrends,
+            revenueComposition: finance.revenueComposition,
+            topProducts: products.topSellers.slice(0, 6),
+            recentOrders,
+            highlightedInsights: insightsResult.insights.slice(0, 4)
+        };
     }
 };

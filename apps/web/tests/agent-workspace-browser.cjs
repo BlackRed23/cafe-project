@@ -57,12 +57,9 @@ const run = {
   });
   try {
     await page.goto(url + '/admin/agent', { waitUntil:'domcontentloaded' });
-    await page.getByRole('heading', {name:'Trung tâm AI Agent'}).waitFor({timeout:15000});
-    await page.getByText('Không có nhật ký phù hợp').waitFor({timeout:10000});
-    assert.equal(await page.locator('h1').count(), 1);
-    assert.equal(await page.locator('#agent-request').isDisabled(), true);
-    assert.equal(await page.locator('.agent-timeline li').count(), 9);
-    assert.equal(await page.getByRole('navigation', {name:'Phân trang nhật ký'}).count(), 1);
+    await page.waitForURL(u => u.pathname === '/admin/agent-logs', { timeout: 15000 });
+    await page.getByRole('tab', { name: 'Truy vết phiên & Graph' }).click();
+    await page.locator('#agent-run-id').waitFor({ timeout: 10000 });
     await page.screenshot({ path:path.join(screenshots,'AGENT-UI-ADMIN-DESKTOP-FIXTURE.png'), fullPage:true });
 
     await page.locator('#agent-run-id').fill('test-run');
@@ -90,18 +87,22 @@ const run = {
     await page.getByRole('alert').getByText('Bạn không có quyền truy cập dữ liệu này (403).').waitFor();
     assert.equal(await page.locator('.agent-run-summary').count(), 0);
 
+    await page.goto(url + '/admin/inventory?tab=demand-analysis', { waitUntil:'domcontentloaded' });
+    await page.getByRole('heading', { name: 'Phân tích nhu cầu nhập hàng' }).waitFor({ timeout: 10000 });
+
     role = 'STAFF';
     await page.goto(url + '/admin/agent', { waitUntil:'domcontentloaded' });
-    await page.getByText('STAFF có quyền xem nhật ký').waitFor({timeout:10000});
+    await page.waitForURL(u => u.pathname === '/admin/agent-logs', { timeout: 15000 });
     assert.equal(await page.locator('#agent-run-id').count(), 0);
+    assert.equal(await page.getByRole('tab', { name: 'Truy vết phiên & Graph' }).count(), 0);
     await page.screenshot({ path:path.join(screenshots,'AGENT-UI-STAFF-READONLY-FIXTURE.png'), fullPage:true });
     assert.equal(errors.length, 0, errors.join('; '));
     assert.ok(requestEvidence.some(r => r.endpoint === '/api/agent/logs' && r.bearer));
     assert.ok(requestEvidence.some(r => r.endpoint === '/api/agent/executions/test-run/summary' && r.bearer));
     const result = {verdict:'BROWSER_UI_FIXTURE_PASS_NOT_BACKEND_E2E',
       screenshots:fs.readdirSync(screenshots).filter(n => n.endsWith('.png')),
-      assertions:['ADMIN render','9 phase labels','request composer disabled','HOLD blocked execution',
-        'responsive 390px without page overflow','403 sanitized','STAFF no run lookup','auth header sent'],
+      assertions:['/admin/agent redirects to /admin/agent-logs','ADMIN trace tab & run lookup','HOLD blocked execution',
+        'responsive 390px without page overflow','403 sanitized','ADMIN demand analysis in /admin/inventory','STAFF no run lookup','auth header sent'],
       requests:requestEvidence, uncaughtPageErrors:errors, viewportMobile:overflow};
     fs.writeFileSync(path.join(screenshots,'BROWSER-UI-FIXTURE-EVIDENCE.json'),JSON.stringify(result,null,2));
     process.stdout.write(JSON.stringify(result,null,2)+'\n');

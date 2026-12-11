@@ -11,6 +11,7 @@ import { getUnitConversionFactor, isKnownUnit } from '../../common/unit-conversi
 import { getReorderPlanningSettings } from '../system-setting/system-setting.service';
 import { currentSupplyEvidence } from '../supplier/supplier-supply-evidence.service';
 import { procurementMilpInput, solveProcurementMilp, type ProcurementMilpInput } from '@cafe-project/database';
+import { computeSnapshotDigest, computeCommitRequestHash } from './snapshot-digest';
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/);
 export const automaticDraftSchema = z.strictObject({
@@ -60,6 +61,25 @@ const parseJson = (value: string | null | undefined, maxBytes: number): unknown 
     try { return JSON.parse(value); }
     catch { return blocked('GRAPH_EVIDENCE_UNVERIFIED', 'Bằng chứng Agent không đọc được.'); }
 };
+
+// The Agent isolates new scan/action runs; existing runs remain on the
+// legacy checkpoint. Never fall back when a scoped row exists but is invalid.
+async function readGraphCheckpoint(tx: Prisma.TransactionClient, graphId: string) {
+    const baseKey = process.env.AGENT_GRAPH_PG_CHECKPOINT_KEY || 'agent.workflow.checkpoint.v1';
+    if (!/^agent\.workflow\.checkpoint\.v1(?:\.[a-zA-Z0-9-]{1,100})?$/.test(baseKey) ||
+        !/^[a-f0-9]{64}$/.test(graphId))
+        return blocked('GRAPH_CHECKPOINT_INVALID', 'Checkpoint của Agent không hợp lệ.');
+    const scoped = await tx.systemSetting.findUnique({ where: { key: baseKey + '.run.' + graphId } });
+    const checkpoint = scoped ?? await tx.systemSetting.findUnique({ where: { key: baseKey } });
+    const rawCheckpoint = parseJson(checkpoint?.value, 8 * 1024 * 1024);
+    const envelope = z.object({ version: z.literal(1), digest: z.string(),
+        state: z.object({ graphRuns: z.record(z.string(), z.unknown()) }).passthrough() })
+        .safeParse(rawCheckpoint);
+    const original = rawCheckpoint as { state?: unknown };
+    if (!envelope.success || sha(original.state) !== envelope.data.digest)
+        return blocked('GRAPH_CHECKPOINT_INVALID', 'Checkpoint của Agent không hợp lệ.');
+    return envelope.data.state.graphRuns[graphId];
+}
 
 type DraftTerms = { supplierId: string; quantity: number; unitPrice: Prisma.Decimal;
             ingredientId?: string; productId?: string; inventoryId?: string; notes: string;
@@ -193,7 +213,7 @@ async function resolveDraftTerms(tx: Prisma.TransactionClient, itemType: Input['
 /** Preview only: same locks, terms and shortage policy as the canonical PENDING writer.
  * No purchase request, approval, supplier order or inventory mutation. */
 export async function readAutomaticPurchasePlan(itemType: Input['itemType'], itemId: string) {
-    return prisma.$transaction(async tx => {
+    return await prisma.$transaction(async tx => {
         const capturedAt = new Date().toISOString();
         const base = { itemType, itemId, capturedAt, policy: 'VERIFIED_THRESHOLD_REVIEW_V1' as const };
         let inventoryId: string | undefined;
@@ -365,7 +385,7 @@ export async function readAutomaticPurchasePlan(itemType: Input['itemType'], ite
  * under the canonical stock/purchasing locks, and records the graph lineage.
  */
 export async function createAutomaticPurchaseDraft(input: Input, authority: Authority = {}) {
-    return prisma.$transaction(async tx => {
+    return await prisma.$transaction(async tx => {
         const system = input.actorId === 'SYSTEM_READ_ONLY';
         if (system !== Boolean(authority.system) || (system && !authority.scanSessionId))
             throw new HttpError(403, 'Không có quyền lập PR tự động.', 'FORBIDDEN');
@@ -415,18 +435,8 @@ export async function createAutomaticPurchaseDraft(input: Input, authority: Auth
         else await lockProductPurchaseSource(tx, product!.inventoryId);
         if (Date.now() - log.triggered_at.getTime() > 300000 || log.triggered_at.getTime() > Date.now() + 1000)
             return blocked('GRAPH_EVIDENCE_STALE', 'Phiên phân tích đã cũ. Cần quét tồn kho lại.');
-        const checkpointKey = process.env.AGENT_GRAPH_PG_CHECKPOINT_KEY || 'agent.workflow.checkpoint.v1';
-        const checkpoint = await tx.systemSetting.findUnique({ where: { key: checkpointKey } });
-        const rawCheckpoint = parseJson(checkpoint?.value, 8 * 1024 * 1024);
-        const envelope = z.object({ version: z.literal(1), digest: z.string(),
-            state: z.object({ graphRuns: z.record(z.string(), z.unknown()) }).passthrough() })
-            .safeParse(rawCheckpoint);
-        // Digest the ORIGINAL parsed state (no schema field stripping/reordering).
-        const original = rawCheckpoint as { state?: unknown };
-        if (!envelope.success || sha(original.state) !== envelope.data.digest)
-            return blocked('GRAPH_CHECKPOINT_INVALID', 'Checkpoint của Agent không hợp lệ.');
         const run = z.object({ actorId: id, requestId: z.uuid(), status: z.string(),
-            trace: z.array(eventSchema) }).safeParse(envelope.data.state.graphRuns[audit.graphId]);
+            trace: z.array(eventSchema) }).safeParse(await readGraphCheckpoint(tx, audit.graphId));
         if (!run.success || run.data.actorId !== input.actorId || run.data.requestId !== audit.requestId ||
             run.data.status !== audit.status)
             return blocked('GRAPH_CHECKPOINT_INVALID', 'Checkpoint không khớp nhật ký phân tích.');
@@ -452,7 +462,7 @@ export async function createAutomaticPurchaseDraft(input: Input, authority: Auth
             return blocked('GRAPH_ANALYSIS_INCOMPLETE', 'Chưa đủ bằng chứng đọc tồn kho và lập kế hoạch bằng Native Tool Calling.');
         const actionRun = z.object({ actorId: id, requestId: z.uuid(), inputHash: z.string(),
             status: z.literal('RUNNING'), trace: z.array(eventSchema) })
-            .safeParse(envelope.data.state.graphRuns[input.actionGraphId]);
+            .safeParse(await readGraphCheckpoint(tx, input.actionGraphId));
         const actionArgs = { auditId: input.auditId, itemType: input.itemType, itemId: input.itemId,
             planHash: input.planHash, actionGraphId: input.actionGraphId };
         if (!actionRun.success || actionRun.data.actorId !== input.actorId ||
@@ -519,7 +529,12 @@ export const procurementBatchSchema = z.strictObject({
     actorId: id, sources: z.array(automaticDraftSchema.omit({ actorId: true, actionGraphId: true })).min(1).max(100),
     attestations: z.array(z.string().max(2048)).max(100).optional()
 });
-export const procurementCommitSchema = procurementBatchSchema.extend({ actionGraphId: hash, snapshotDigest: hash, solutionDigest: hash });
+export const procurementCommitSchema = procurementBatchSchema.extend({
+    actionGraphId: hash,
+    snapshotDigest: hash,
+    solutionDigest: hash,
+    scanSessionId: id.optional()
+});
 type BatchInput = z.infer<typeof procurementBatchSchema>;
 type BatchAuthorities = Authority[];
 type BatchLine = { itemType: Input['itemType']; itemId: string; inventoryId?: string;
@@ -565,18 +580,8 @@ async function verifyMilpRead(tx: Prisma.TransactionClient, actorId: string, sou
         if (!ingredient && !product) return blocked('GRAPH_SCOPE_INVALID', 'Mặt hàng không nằm trong kết quả phân tích đã lưu.');
         if (Date.now() - log.triggered_at.getTime() > 300000 || log.triggered_at.getTime() > Date.now() + 1000)
             return blocked('GRAPH_EVIDENCE_STALE', 'Phiên phân tích đã cũ. Cần quét tồn kho lại.');
-        const checkpointKey = process.env.AGENT_GRAPH_PG_CHECKPOINT_KEY || 'agent.workflow.checkpoint.v1';
-        const checkpoint = await tx.systemSetting.findUnique({ where: { key: checkpointKey } });
-        const rawCheckpoint = parseJson(checkpoint?.value, 8 * 1024 * 1024);
-        const envelope = z.object({ version: z.literal(1), digest: z.string(),
-            state: z.object({ graphRuns: z.record(z.string(), z.unknown()) }).passthrough() })
-            .safeParse(rawCheckpoint);
-        // Digest the ORIGINAL parsed state (no schema field stripping/reordering).
-        const original = rawCheckpoint as { state?: unknown };
-        if (!envelope.success || sha(original.state) !== envelope.data.digest)
-            return blocked('GRAPH_CHECKPOINT_INVALID', 'Checkpoint của Agent không hợp lệ.');
         const run = z.object({ actorId: id, requestId: z.uuid(), status: z.string(),
-            trace: z.array(eventSchema) }).safeParse(envelope.data.state.graphRuns[audit.graphId]);
+            trace: z.array(eventSchema) }).safeParse(await readGraphCheckpoint(tx, audit.graphId));
         if (!run.success || run.data.actorId !== input.actorId || run.data.requestId !== audit.requestId ||
             run.data.status !== audit.status)
             return blocked('GRAPH_CHECKPOINT_INVALID', 'Checkpoint không khớp nhật ký phân tích.');
@@ -641,7 +646,35 @@ async function buildMilpSnapshot(tx: Prisma.TransactionClient, input: BatchInput
                 !new Prisma.Decimal(need.threshold).eq(ingredient.thresholdQuantity))
                 return blocked('DRAFT_SOURCE_CHANGED', 'Tồn kho đã thay đổi.');
             available = new Prisma.Decimal(need.available); threshold = new Prisma.Decimal(need.threshold);
-            const row = await tx.ingredient.findUniqueOrThrow({ where: { id: source.itemId } });
+            const row = await tx.ingredient.findUniqueOrThrow({
+                where: { id: source.itemId },
+                include: { batches: { orderBy: { id: 'asc' }, select: { id: true, quantityRemaining: true, qualityStatus: true, expirationDate: true } } }
+            });
+            const [openPrs, openPos] = await Promise.all([
+                tx.purchaseRequestItem.findMany({
+                    where: { ingredientId: source.itemId, request: { status: { in: ['PENDING', 'APPROVED', 'SENT'] } } },
+                    select: { id: true, requestId: true, quantity: true, quantityReceived: true, request: { select: { status: true } } },
+                    orderBy: { id: 'asc' }
+                }),
+                tx.purchaseOrderItem.findMany({
+                    where: { ingredientId: source.itemId, purchaseOrder: { status: { notIn: ['CANCELLED', 'REJECTED', 'COMPLETED'] } } },
+                    select: { id: true, purchaseOrderId: true, quantityOrdered: true, quantityReceived: true, conversionToBase: true, purchaseOrder: { select: { status: true } } },
+                    orderBy: { id: 'asc' }
+                })
+            ]);
+            revisions.push({
+                itemId,
+                rowVersion: need.rowVersion,
+                movementCursor: need.movementCursor,
+                physical: row.quantity.toString(),
+                reserved: row.reserved.toString(),
+                available: need.available,
+                threshold: need.threshold,
+                outboundInbound: need.outstandingInbound,
+                batches: row.batches.map(b => ({ id: b.id, qty: b.quantityRemaining.toString(), status: b.qualityStatus, exp: b.expirationDate?.toISOString() ?? null })),
+                openPrs: openPrs.map(p => ({ id: p.id, reqId: p.requestId, st: p.request.status, q: p.quantity, r: p.quantityReceived })),
+                openPos: openPos.map(p => ({ id: p.id, poId: p.purchaseOrderId, st: p.purchaseOrder.status, q: p.quantityOrdered, r: p.quantityReceived, c: p.conversionToBase.toString() }))
+            });
             baseUnit = row.baseUnit;
             mappings = (await tx.supplierIngredient.findMany({ where: { ingredientId: source.itemId,
                 supplier: { status: 'ACTIVE', deletedAt: null } }, include: { supplier: true }, orderBy: { id: 'asc' } }))
@@ -661,6 +694,14 @@ async function buildMilpSnapshot(tx: Prisma.TransactionClient, input: BatchInput
                 return blocked('DRAFT_SOURCE_CHANGED', 'Tồn kho sản phẩm đã thay đổi.');
             await ensureNoProductPurchaseInProgress(tx, inventoryId, source.itemId);
             available = new Prisma.Decimal(balance.available); threshold = new Prisma.Decimal(inv.minThreshold); baseUnit = inv.unit;
+            revisions.push({
+                itemId,
+                physical: inv.quantity,
+                reserved: inv.reservedStock,
+                available: balance.available,
+                threshold: inv.minThreshold,
+                batches: inv.batches.map(b => ({ id: b.id, qty: b.quantity, exp: b.expirationDate.toISOString() }))
+            });
             mappings = (await tx.supplierProduct.findMany({ where: { productId: source.itemId,
                 supplier: { status: 'ACTIVE', deletedAt: null } }, include: { supplier: true }, orderBy: { id: 'asc' } }))
                 .filter(m => m.conversionQuantity && m.conversionQuantity > 0)
@@ -706,7 +747,18 @@ async function buildMilpSnapshot(tx: Prisma.TransactionClient, input: BatchInput
                 quoteValidUntil: q.validUntil, deliveryAt: q.deliveryAt, shelfLifeDays: q.minimumShelfLifeDays });
             lines.set(m.id, { itemType: source.itemType, itemId: source.itemId, inventoryId,
                 conversion: m.conversion, price: m.price, notes: demand.notes });
-            revisions.push([m.id, m.updatedAt, terms.updatedAt, ev.policy, q]);
+            revisions.push({
+                mappingId: m.id,
+                mappingUpdatedAt: m.updatedAt,
+                supplierUpdatedAt: terms.updatedAt,
+                leadTimeDays: m.leadTimeDays,
+                minimumPacks: m.minimumPacks,
+                purchaseUnit: m.purchaseUnit,
+                conversion: m.conversion.toString(),
+                price: m.price.toString(),
+                policy: ev.policy,
+                quote: q
+            });
         }
         problem.items.push({ itemId, minimumBase: min, maximumBase: Math.max(min, Math.min(max, shelfCap ?? min)),
             latestDeliveryAt, minimumShelfLifeDays: 1 });
@@ -717,22 +769,68 @@ async function buildMilpSnapshot(tx: Prisma.TransactionClient, input: BatchInput
     }
     problem.suppliers = [...suppliers.values()].sort((a, b) => a.supplierId.localeCompare(b.supplierId));
     const parsed = procurementMilpInput.parse(problem);
-    return { snapshot: { sourceRevision: sha(revisions), problem: parsed }, lines };
+    return { snapshot: { sourceRevision: computeSnapshotDigest(revisions), problem: parsed }, lines };
 }
 export async function readProcurementBatch(input: BatchInput, authorities: BatchAuthorities) {
     return prisma.$transaction(async tx => (await buildMilpSnapshot(tx, input, authorities)).snapshot,
         { isolationLevel: 'Serializable', timeout: 30000 });
 }
 export async function commitProcurementBatch(input: z.infer<typeof procurementCommitSchema>, authorities: BatchAuthorities) {
-    return prisma.$transaction(async tx => {
+    // Solve outside the write transaction; the transaction must reproduce the exact source digest.
+    const prepared = await readProcurementBatch(input, authorities);
+    const preparedPlan = solveProcurementMilp(prepared.problem);
+    if (preparedPlan.status !== 'OPTIMAL' || !preparedPlan.groups.length)
+        return blocked('PROCUREMENT_NOT_OPTIMAL', preparedPlan.reason ?? 'Không có nhu cầu nhập.');
+    const txStartedAt = Date.now();
+    try {
+    return await prisma.$transaction(async tx => {
         const { snapshot, lines } = await buildMilpSnapshot(tx, input, authorities);
         const { asOf, ...problem } = snapshot.problem;
         void asOf; // Match the Agent's clock-independent digest.
-        const digest = sha({ revision: snapshot.sourceRevision, ...problem });
-        if (digest !== input.snapshotDigest) return blocked('DRAFT_SOURCE_CHANGED', 'Điều kiện tối ưu đã thay đổi.');
+        const digest = computeSnapshotDigest({ revision: snapshot.sourceRevision, ...problem });
+        const idempotencyKeyForGroup = (supplierId: string) =>
+            input.scanSessionId ? `scan:${input.scanSessionId}:${supplierId}` : 'agent-milp:' + sha([input.actionGraphId, supplierId]);
+        const replayedRequests: Array<{
+            purchaseRequestId: string; requestNumber: string; requestStatus: string;
+            supplierId: string; supplierName: string; lines: typeof preparedPlan.groups[number]['lines'];
+        }> = [];
+        let allReplayed = true;
+        for (const group of preparedPlan.groups) {
+            const key = idempotencyKeyForGroup(group.supplierId);
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))::text`;
+            const itemsForHash = group.lines.map(line => {
+                const info = lines.get(line.offerId)!;
+                const quantity = info.itemType === 'INGREDIENT' ? line.packs : info.conversion.mul(line.packs).toNumber();
+                return { itemId: info.itemId, qty: quantity, supplierId: group.supplierId, unitPrice: info.price.toFixed(2) };
+            });
+            const reqHash = computeCommitRequestHash(group.supplierId, itemsForHash);
+            const receipt = await tx.agentPurchaseCommandReceipt.findUnique({
+                where: { key },
+                include: { purchaseRequest: { include: { supplier: true } } }
+            });
+            if (receipt) {
+                if (receipt.requestHash !== reqHash) {
+                    throw new HttpError(409, 'Khóa idempotency đã được sử dụng với nội dung PR khác.', 'IDEMPOTENCY_CONFLICT');
+                }
+                replayedRequests.push({
+                    purchaseRequestId: receipt.purchaseRequest.id,
+                    requestNumber: receipt.purchaseRequest.requestNumber,
+                    requestStatus: receipt.purchaseRequest.status,
+                    supplierId: group.supplierId,
+                    supplierName: receipt.purchaseRequest.supplier?.name ?? '',
+                    lines: group.lines
+                });
+            } else {
+                allReplayed = false;
+            }
+        }
+        if (allReplayed && replayedRequests.length === preparedPlan.groups.length) {
+            return { status: 'CREATED', replayed: true, snapshotDigest: input.snapshotDigest, solutionDigest: input.solutionDigest, requests: replayedRequests };
+        }
+        if (digest !== input.snapshotDigest) return blocked('SNAPSHOT_CHANGED', 'Dữ liệu tồn kho hoặc báo giá đã thay đổi; cần giải lại MILP.');
         const action = await tx.agentLog.findFirst({ where: { action: 'AGENT_MILP_ACTION_SELECTED',
             reference_type: 'AgentProcurementMilp', reference_id: input.actionGraphId, result: 'SUCCESS',
-            createdBy: input.actorId === 'SYSTEM_READ_ONLY' ? null : input.actorId, fallback_used: false } });
+            createdBy: input.actorId === 'SYSTEM_READ_ONLY' ? null : input.actorId, fallback_used: false }, orderBy: { triggered_at: 'desc' } });
         const args = { actionGraphId: input.actionGraphId, snapshotDigest: digest, solutionDigest: input.solutionDigest };
         const proof = selectedNativeSchema.safeParse(parseJson(action?.output, 65536));
         if (!action || Math.abs(Date.now() - action.triggered_at.getTime()) > 60000 ||
@@ -740,21 +838,26 @@ export async function commitProcurementBatch(input: z.infer<typeof procurementCo
             !proof.success || !isDeepStrictEqual(proof.data.toolsExposed, ['createOptimizedPendingRequests']) ||
             !isDeepStrictEqual(proof.data.validatedArguments, args))
             return blocked('DRAFT_ACTION_UNVERIFIED', 'Chưa có lời gọi công cụ tạo PR được xác minh.');
-        const plan = solveProcurementMilp(snapshot.problem);
+        const plan = preparedPlan;
         if (plan.status !== 'OPTIMAL' || !plan.groups.length)
             return blocked('PROCUREMENT_NOT_OPTIMAL', plan.reason ?? 'Không có nhu cầu nhập.');
         if (sha({ groups: plan.groups, totalCost: plan.totalCost }) !== input.solutionDigest)
-            return blocked('DRAFT_SOURCE_CHANGED', 'Phương án MILP đã thay đổi; chưa tạo PR.');
+            return blocked('SNAPSHOT_CHANGED', 'Phương án MILP đã thay đổi; chưa tạo PR.');
         const selectedOffers = new Set(plan.groups.flatMap(group => group.lines.map(line => line.offerId)));
         const checkOfferClock = () => {
             const now = Date.now();
             if (snapshot.problem.offers.some(o => selectedOffers.has(o.offerId) &&
                 (!o.quoteValidUntil || Date.parse(o.quoteValidUntil) <= now || !o.deliveryAt || Date.parse(o.deliveryAt) < now)))
-                return blocked('DRAFT_SOURCE_CHANGED', 'Báo giá hoặc lịch giao đã hết hiệu lực.');
+                return blocked('SNAPSHOT_CHANGED', 'Báo giá hoặc lịch giao đã hết hiệu lực.');
         };
         checkOfferClock();
         const requests = [];
         for (const group of plan.groups) {
+            const existingReplayed = replayedRequests.find(r => r.supplierId === group.supplierId);
+            if (existingReplayed) {
+                requests.push(existingReplayed);
+                continue;
+            }
             if (group.subtotal >= 1000000000000)
                 return blocked('DRAFT_AMOUNT_INVALID', 'Tổng giá trị PR vượt giới hạn lưu trữ.');
             const items = group.lines.map(line => {
@@ -768,7 +871,7 @@ export async function commitProcurementBatch(input: z.infer<typeof procurementCo
                 ' VND, tổng dự kiến ' + group.total / 100 + ' VND. Thanh toán: ' + group.paymentTerms +
                 '. PR chỉ gồm tiền hàng; phí vận chuyển là điều kiện đã lưu, chưa phải hóa đơn.';
             const request = await persistPendingPurchaseRequest(tx, { supplierId: group.supplierId,
-                demandSourceKey: 'agent-milp:' + sha([input.actionGraphId, group.supplierId]), aiGenerated: true, notes,
+                demandSourceKey: idempotencyKeyForGroup(group.supplierId), aiGenerated: true, notes,
                 items: items.map(({ info, quantity, unitPrice, notes }) => ({
                     ingredientId: info.itemType === 'INGREDIENT' ? info.itemId : undefined,
                     inventoryId: info.inventoryId, quantity, unitPrice: unitPrice.toNumber(), notes
@@ -780,13 +883,52 @@ export async function commitProcurementBatch(input: z.infer<typeof procurementCo
             await tx.agentLog.create({ data: { action: 'AGENT_PENDING_PR_CREATED', result: 'SUCCESS', fallback_used: false,
                 createdBy: input.actorId === 'SYSTEM_READ_ONLY' ? null : input.actorId,
                 reference_type: 'PurchaseRequest', reference_id: request.id, reasoning: notes,
-                input: JSON.stringify({ ...args, sources: input.sources, executionPrincipal: input.actorId }),
+                input: JSON.stringify({ ...args, sources: input.sources, executionPrincipal: input.actorId, idempotencyKey: idempotencyKeyForGroup(group.supplierId) }),
                 output: JSON.stringify({ purchaseRequestId: request.id, status: 'PENDING', group }) } });
+            await tx.agentPurchaseCommandReceipt.create({
+                data: {
+                    key: idempotencyKeyForGroup(group.supplierId),
+                    requestHash: computeCommitRequestHash(
+                        group.supplierId,
+                        items.map(i => ({ itemId: i.info.itemId, qty: i.quantity, supplierId: group.supplierId, unitPrice: i.unitPrice.toFixed(2) }))
+                    ),
+                    purchaseRequestId: request.id
+                }
+            });
             requests.push({ purchaseRequestId: request.id, requestNumber: request.requestNumber,
                 requestStatus: request.status, supplierId: group.supplierId, supplierName: request.supplier!.name,
                 lines: group.lines });
         }
         checkOfferClock();
-        return { status: 'CREATED', snapshotDigest: digest, solutionDigest: input.solutionDigest, requests };
+        return { status: 'CREATED', replayed: false, snapshotDigest: digest, solutionDigest: input.solutionDigest, requests };
     }, { isolationLevel: 'Serializable', timeout: 45000 });
+    } finally {
+        console.info(`[ProcurementCommit] transactionDurationMs=${Date.now() - txStartedAt}`);
+    }
+}
+
+export async function reconcileProcurementCommit(params: { idempotencyKey?: string; scanSessionId?: string }) {
+    const where = params.idempotencyKey
+        ? { key: params.idempotencyKey }
+        : params.scanSessionId
+            ? { key: { startsWith: `scan:${params.scanSessionId}:` } }
+            : null;
+    if (!where) throw new HttpError(400, 'Cần idempotencyKey hoặc scanSessionId để đối soát.');
+    const receipts = await prisma.agentPurchaseCommandReceipt.findMany({
+        where,
+        include: { purchaseRequest: { include: { supplier: true } } },
+        orderBy: { createdAt: 'asc' }
+    });
+    return {
+        found: receipts.length > 0,
+        requests: receipts.map(r => ({
+            idempotencyKey: r.key,
+            requestHash: r.requestHash,
+            purchaseRequestId: r.purchaseRequest.id,
+            requestNumber: r.purchaseRequest.requestNumber,
+            requestStatus: r.purchaseRequest.status,
+            supplierId: r.purchaseRequest.supplierId,
+            supplierName: r.purchaseRequest.supplier?.name ?? ''
+        }))
+    };
 }

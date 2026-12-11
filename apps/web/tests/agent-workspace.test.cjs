@@ -116,45 +116,119 @@ test('UI-01/03: source-visible status badges render with semantic labels', () =>
 
 test('UI-01..10: accessible server render for ADMIN/STAFF; purchase review is ADMIN-only', () => {
   const Icon = props => React.createElement('span', { 'aria-hidden': true, ...props });
-  const router = { Link: ({ to, children, ...rest }) => React.createElement('a', { href: to, ...rest }, children),
-    useSearchParams: () => [new URLSearchParams(), () => {}] };
+  const makeRouter = (search = '') => ({
+    Link: ({ to, children, ...rest }) => React.createElement('a', { href: to, ...rest }, children),
+    useNavigate: () => () => {},
+    useSearchParams: () => [new URLSearchParams(search), () => {}]
+  });
   const mockIcons = new Proxy({}, { get: () => Icon });
   const pill = load('src/features/agent/AgentStatusPill.tsx', { './agentWorkspace.presentation': p });
+  const router = makeRouter();
+  const evidenceMod = load('src/features/agent/WorkflowEvidenceDetail.tsx', {
+    'react-router-dom': router, 'lucide-react': mockIcons,
+    './AgentStatusPill': pill, './agent-workspace.css': {}
+  });
   const purchasingPanel = load('src/features/agent/GraphPurchasingPanel.tsx', {
     'react-router-dom': router,
     '../../api/graphPurchasing.api': { graphPurchasingApi: {} },
     '../../components/common/ConfirmDialog': { ConfirmDialog: () => null },
     './AgentStatusPill': pill
   });
-  const factory = isAdmin => load('src/pages/admin/AdminAgentWorkspacePage.tsx', {
-    'react-router-dom': router, 'lucide-react': mockIcons,
-    '../../contexts/AuthContext': { useAuth: () => ({ isAdmin, isStaff: !isAdmin }) },
+  const technicalPanel = load('src/features/agent/AgentTechnicalPanel.tsx', {
     '../../api/agentWorkspace.api': { agentWorkspaceApi: {} },
+    './AgentStatusPill': pill,
+    './GraphPurchasingPanel': purchasingPanel,
+    './agent-workspace.css': {}
+  });
+  const evidenceHtml = renderToStaticMarkup(React.createElement(evidenceMod.WorkflowEvidenceDetail, {
+    run: {
+      auditId: 'audit_1', graphId: 'graph_1', scanSessionId: 'scan_1', status: 'WAITING_APPROVAL',
+      recordedAt: '2026-11-20T12:00:00.000Z', readOnly: true, inventoryVerified: true,
+      planVerified: true, llmReadVerified: true, evaluated: true, decisionRecorded: true,
+      auditRecorded: true, checkpointDurable: true, registeredReads: 1, selectedTool: 'getIngredientAvailability',
+      ingredients: [{ id: 'ing_1', name: 'Sữa tươi' }], products: [],
+      perception: [{ ingredientId: 'ing_1', physicalQuantity: '10', reservedQuantity: '2', availableQuantity: '8', thresholdQuantity: '20', baseUnit: 'ml' }],
+      findings: [], events: []
+    }
+  }));
+  assert.match(evidenceHtml, /Sữa tươi/);
+  assert.match(evidenceHtml, /HOLD · Cần xem xét/);
+  assert.match(evidenceHtml, /\/admin\/agent-logs\?scanSessionId=scan_1/);
+
+  const logsFactory = (isAdmin, search = '') => load('src/pages/admin/AdminAgentLogsPage.tsx', {
+    'react-router-dom': makeRouter(search), 'lucide-react': mockIcons,
+    '../../contexts/AuthContext': { useAuth: () => ({ isAdmin, isStaff: !isAdmin }) },
+    '../../api/agentLogs.api': { agentLogsApi: {} },
+    '../../api/agentWorkspace.api': { agentWorkspaceApi: {} },
+    '../../utils/formatDate': { formatDate: v => String(v || '') },
+    '../../components/common/Loading': { Loading: ({ message }) => React.createElement('div', null, message) },
+    '../../components/common/EmptyState': { EmptyState: () => null },
+    '../../components/common/Modal': { Modal: () => null },
+    '../../components/common/Button': { Button: ({ children, ...rest }) => React.createElement('button', rest, children) },
+    '../../features/agent/AgentTechnicalPanel': technicalPanel,
+    '../../features/agent/WorkflowEvidenceDetail': evidenceMod,
+    '../../features/agent/agentWorkspace.presentation': p
+  }).AdminAgentLogsPage;
+  const adminTrace = renderToStaticMarkup(React.createElement(logsFactory(true, 'tab=trace')));
+  assert.match(adminTrace, /Truy vết phiên &amp; Graph/);
+  assert.match(adminTrace, /id="agent-run-id"/);
+  assert.match(adminTrace, /Đề xuất mua hàng của Agent/);
+  assert.match(adminTrace, /disabled=""/);
+  const staffLogs = renderToStaticMarkup(React.createElement(logsFactory(false, 'tab=trace')));
+  assert.doesNotMatch(staffLogs, /Truy vết phiên &amp; Graph/);
+  assert.doesNotMatch(staffLogs, /id="agent-run-id"/);
+  assert.doesNotMatch(staffLogs, /Đề xuất mua hàng của Agent/);
+
+  const inventoryFactory = (isAdmin, search = '') => load('src/pages/admin/AdminInventoryPage.tsx', {
+    'react-router-dom': makeRouter(search), 'lucide-react': mockIcons,
+    '../../utils/schedulePageLoad': { schedulePageLoad: () => () => {} },
+    '../../features/inventory/AdjustmentBatchSelect': { AdjustmentBatchSelect: () => null },
+    '../../features/inventory/eligibleAdjustmentBatches': { eligibleAdjustmentBatches: () => [] },
+    '../../api/inventory.api': { inventoryApi: {} },
+    '../../api/ingredients.api': { ingredientsApi: {} },
+    '../../features/agent/AgentPurchaseScanPanel': { AgentPurchaseScanPanel: () => null },
+    '../../features/agent/AgentDemandAnalysisPanel': { AgentDemandAnalysisPanel: () => React.createElement('section', null, 'Phân tích nhu cầu nhập hàng') },
+    '../../features/inventory/StockReconciliation': { StockReconciliation: () => null },
+    './AdminStocktakesPage': { AdminStocktakesPage: () => null },
+    '../../features/agent/agent-workspace.css': {},
+    '../../api/suppliers.api': { suppliersApi: {} },
     '../../api/purchaseRequests.api': { purchaseRequestsApi: {} },
-    '../../features/agent/agentWorkspace.presentation': p,
-    '../../features/agent/AgentStatusPill': pill,
-    '../../features/agent/GraphPurchasingPanel': purchasingPanel,
-    '../../features/agent/AgentDemandAnalysisPanel': { AgentDemandAnalysisPanel: () => null },
-    '../../features/agent/agent-workspace.css': {}
-  }).AdminAgentWorkspacePage;
-  const admin = renderToStaticMarkup(React.createElement(factory(true)));
-  assert.match(admin, /Trung tâm AI Agent/);
-  assert.match(admin, /Yêu cầu chờ duyệt/);
-  assert.match(admin, /Lần kiểm tra tồn kho gần đây/);
-  assert.match(admin, /Phân tích nhu cầu nhập/);
-  assert.match(admin, /disabled=""/);
-  const staff = renderToStaticMarkup(React.createElement(factory(false)));
-  assert.match(staff, /Lần kiểm tra tồn kho gần đây/);
-  assert.doesNotMatch(staff, /Phân tích nhu cầu nhập/);
-  assert.doesNotMatch(staff, /Đề xuất mua hàng của Agent/);
+    '../../components/common/Button': { Button: ({ children, ...rest }) => React.createElement('button', rest, children) },
+    '../../components/common/Loading': { Loading: ({ message }) => React.createElement('div', null, message) },
+    '../../components/common/EmptyState': { EmptyState: () => null },
+    '../../components/common/Modal': { Modal: () => null },
+    '../../components/common/Input': { Input: () => null },
+    '../../components/admin/DataTable': { DataTable: () => null },
+    '../../api/client': { getErrorMessage: () => '' },
+    '../../contexts/AuthContext': { useAuth: () => ({ isAdmin, isStaff: !isAdmin }) },
+    '../../contexts/ToastContext': { useToast: () => ({ success: () => {}, error: () => {}, warning: () => {}, info: () => {} }) }
+  }).AdminInventoryPage;
+  const adminInv = renderToStaticMarkup(React.createElement(inventoryFactory(true, 'tab=demand-analysis')));
+  assert.match(adminInv, /Phân tích nhu cầu/);
+  assert.match(adminInv, /Phân tích nhu cầu nhập hàng/);
+  const staffInv = renderToStaticMarkup(React.createElement(inventoryFactory(false, 'tab=demand-analysis')));
+  assert.doesNotMatch(staffInv, /Phân tích nhu cầu/);
 });
 
 test('UI-09/responsiveness: new page is discoverable in existing navigation, has responsive and reduced-motion rules', () => {
   const route = fs.readFileSync(path.join(root,'src/routes/AppRoutes.tsx'),'utf8');
   const sidebar = fs.readFileSync(path.join(root,'src/components/admin/Sidebar.tsx'),'utf8');
+  const layout = fs.readFileSync(path.join(root,'src/layouts/AdminLayout.tsx'),'utf8');
+  const ingredients = fs.readFileSync(path.join(root,'src/pages/admin/AdminIngredientsPage.tsx'),'utf8');
+  const prDetail = fs.readFileSync(path.join(root,'src/pages/admin/AdminPurchaseRequestDetailPage.tsx'),'utf8');
   const css = fs.readFileSync(path.join(root,'src/features/agent/agent-workspace.css'),'utf8');
-  assert.match(route, /path="agent" element={<AdminAgentWorkspacePage/);
-  assert.match(sidebar, /"Trung tâm AI Agent", path: "\/admin\/agent"/);
+  assert.equal(fs.existsSync(path.join(root,'src/pages/admin/AdminAgentWorkspacePage.tsx')), false);
+  assert.doesNotMatch(route, /AdminAgentWorkspacePage/);
+  assert.match(route, /path="agent" element={<Navigate to="\/admin\/agent-logs" replace \/>}/);
+  assert.match(route, /path="agent\/\*" element={<Navigate to="\/admin\/agent-logs" replace \/>}/);
+  assert.doesNotMatch(sidebar, /Trung tâm AI Agent/);
+  assert.doesNotMatch(sidebar, /path: "\/admin\/agent"/);
+  assert.match(sidebar, /"Nhật ký Agent", path: "\/admin\/agent-logs"/);
+  assert.doesNotMatch(layout, /"\/admin\/agent":/);
+  assert.match(ingredients, /from "\.\.\/\.\.\/features\/agent\/WorkflowEvidenceDetail"/);
+  assert.match(prDetail, /from "\.\.\/\.\.\/features\/agent\/WorkflowEvidenceDetail"/);
+  assert.doesNotMatch(ingredients, /to="\/admin\/agent"/);
+  assert.doesNotMatch(prDetail, /to="\/admin\/agent"/);
   assert.match(css, /max-width: 600px/);
   assert.match(css, /max-width: 800px/);
   assert.match(css, /prefers-reduced-motion/);

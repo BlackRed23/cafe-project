@@ -116,6 +116,12 @@ export const purchasingAggregationSchema = z.object({
     requestId: uuid, purchaseRequestIds: z.array(z.string().min(1)).min(2).max(50),
     reason: nonempty
 }).strict();
+export const poConsolidateSchema = z.object({
+    requestId: uuid,
+    purchaseRequestIds: z.array(z.string().min(1)).min(2, 'Cần ít nhất hai Purchase Request đã duyệt.').max(50),
+    currency: z.literal('VND').default('VND'),
+    reason: nonempty.optional()
+}).strict();
 
 export type PoCreateInput = z.infer<typeof poCreateSchema>;
 export type PurchasingHoldInput = z.infer<typeof purchasingHoldSchema>;
@@ -134,3 +140,4 @@ export type PoOverdeliveryAmendmentInput = z.infer<typeof poOverdeliveryAmendmen
 export type PoShelfLifeRuleInput = z.infer<typeof poShelfLifeRuleSchema>;
 export type PoCancelResolutionInput = z.infer<typeof poCancelResolutionSchema>;
 export type PurchasingAggregationInput = z.infer<typeof purchasingAggregationSchema>;
+export type PoConsolidateInput = z.infer<typeof poConsolidateSchema>;

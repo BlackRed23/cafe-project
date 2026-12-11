@@ -4,7 +4,7 @@ import { ingredientsApi } from "../../api/ingredients.api";
 import { agentLogsApi } from "../../api/agentLogs.api";
 import { agentWorkspaceApi } from "../../api/agentWorkspace.api";
 import type { WorkflowRunEvidence } from "../../features/agent/agentWorkspace.types";
-import { WorkflowEvidenceDetail } from "./AdminAgentWorkspacePage";
+import { WorkflowEvidenceDetail } from "../../features/agent/WorkflowEvidenceDetail";
 import type { AgentLog } from "../../types/agentLog.types";
 import type {
   Ingredient,
@@ -1208,7 +1208,17 @@ export const AdminIngredientsPage: React.FC = () => {
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-            {scanEvidence?.proposalId && <Link to="/admin/agent"><Button variant="outline">Xem đề xuất</Button></Link>}
+            {scanEvidence?.proposalId && (() => {
+              const createdPrId = scanResults.find((log) => log.purchaseRequestId)?.purchaseRequestId;
+              const proposalTarget = createdPrId
+                ? `/admin/purchase-requests/${encodeURIComponent(createdPrId)}`
+                : scanEvidence.graphId
+                  ? `/admin/agent-logs?tab=trace&proposalGraph=${encodeURIComponent(scanEvidence.graphId)}`
+                  : scanEvidence.sessionId
+                    ? `/admin/agent-logs?scanSessionId=${encodeURIComponent(scanEvidence.sessionId)}`
+                    : "/admin/agent-logs?tab=trace";
+              return <Link to={proposalTarget}><Button variant="outline">Xem đề xuất</Button></Link>;
+            })()}
             <Link to={scanEvidence?.sessionId ? `/admin/agent-logs?scanSessionId=${encodeURIComponent(scanEvidence.sessionId)}` : "/admin/agent-logs"}>
               <Button variant="outline">Xem bằng chứng phân tích</Button>
             </Link>

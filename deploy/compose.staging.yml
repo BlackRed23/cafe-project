@@ -1,0 +1,51 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: staging
+      POSTGRES_PASSWORD: ${STAGING_DB_PASSWORD:?required}
+      POSTGRES_DB: cafe_staging
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U staging -d cafe_staging']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - staging-data:/var/lib/postgresql/data
+    networks: [isolated]
+  agent:
+    image: ${AGENT_IMAGE:?required}
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${STAGING_DATABASE_URL:?required}
+      AGENT_HOST: 0.0.0.0
+      AGENT_PORT: '5055'
+      AGENT_INTERNAL_TOKEN: ${STAGING_AGENT_TOKEN:?required}
+      AGENT_GRAPH_READONLY: 'YES'
+      AGENT_GRAPH_PG_READONLY: 'YES'
+      AGENT_GRAPH_PURCHASING: 'NO'
+      AGENT_SESSION_D4_LIVE_AUTHORITY: 'NO'
+    networks: [isolated]
+  api:
+    image: ${API_IMAGE:?required}
+    command: [npm, run, start, -w, '@cafe-project/api']
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${STAGING_DATABASE_URL:?required}
+      CAFE_MIGRATION_DATABASE: cafe_staging
+      PORT: '5000'
+      JWT_SECRET: ${STAGING_JWT_SECRET:?required}
+      AGENT_BASE_URL: http://agent:5055
+      AGENT_INTERNAL_TOKEN: ${STAGING_AGENT_TOKEN:?required}
+      FRONTEND_URL: http://web
+      CORS_ORIGIN: http://web
+    networks: [isolated]
+  web:
+    image: ${WEB_IMAGE:?required}
+    depends_on: [api]
+    networks: [isolated]
+networks:
+  isolated:
+    internal: true
+volumes:
+  staging-data:

@@ -278,7 +278,7 @@ test('SEC-05/12 forged tool evidence forces actual Graph HELD_POLICY and no down
     assert.equal(f.calls.availability, 1);
     assert.equal(f.calls.batches, 0);
     assert.equal(f.calls.purchase, 0);
-    assert.ok(result.trace.some(t => t.status === 'TOOL_REJECTED' && t.code === 'INVALID_OUTPUT'));
+    assert.ok(result.trace.some(t => (t.status === 'TOOL_REJECTED' || t.status === 'ACT_HELD') && t.code === 'INVALID_OUTPUT'));
     const saved = f.repo.snapshot().graphRuns[result.graphId];
     assert.equal(saved.status, 'HELD_POLICY');
     assert.deepEqual(saved.trace, result.trace);

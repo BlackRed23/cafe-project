@@ -26,5 +26,5 @@ export const initInventoryScanJob = async () => {
         } catch (err) {
             logger.error('Error running scheduled inventory scan:', err);
         }
-    });
+    }, { timezone: 'Asia/Ho_Chi_Minh' });
 };

@@ -51,7 +51,8 @@ const AGENT_SERVICE_TIMEOUT_MS = Number.isSafeInteger(configuredTimeout) &&
 // The Agent process owns its workflow flags; API must not depend on copies
 // of those flags to allow sufficient time for a bounded scan response.
 const scanDeadline = (method: string, path: string) =>
-    method === 'POST' && path === '/internal/agent/ai-purchase-proposal' ? 1810000 :
+    path === '/internal/agent/ai-purchase-proposal' || path.startsWith('/internal/agent/inventory-analysis')
+        ? Math.max(AGENT_SERVICE_TIMEOUT_MS, 15000) :
     method === 'POST' && ['/internal/agent/scan-inventory', '/internal/agent/workflow-verification',
         '/internal/agent/business-event'].includes(path)
         ? Math.max(AGENT_SERVICE_TIMEOUT_MS, 180000) : AGENT_SERVICE_TIMEOUT_MS;
@@ -183,11 +184,33 @@ export type AgentInventoryScan = {
     agentWarning?: string;
 };
 
-export const aiPurchaseProposalStatusViaAgentService = (actorId: string) =>
-    requestJson<{ running: boolean; cooldownRemainingSeconds: number }>('GET', '/internal/agent/ai-purchase-proposal', undefined, undefined, actorId);
+export const aiPurchaseProposalStatusViaAgentService = (actorId: string, sessionId?: string) =>
+    requestJson<{ running: boolean; cooldownRemainingSeconds: number }>('GET', '/internal/agent/ai-purchase-proposal', undefined, { sessionId }, actorId);
 
 export const proposePurchasesViaAgentService = (actorId: string) =>
     requestJson<AgentInventoryScan>('POST', '/internal/agent/ai-purchase-proposal', {}, undefined, actorId);
+
+export const retryFailedPurchaseScanViaAgentService = (sessionId: string, actorId: string) =>
+    requestJson<unknown>('POST', `/internal/agent/ai-purchase-proposal/${encodeURIComponent(sessionId)}/retry-failed`, {}, undefined, actorId);
+
+export const excludeFailedPurchaseScanViaAgentService = (sessionId: string, actorId: string) =>
+    requestJson<unknown>('POST', `/internal/agent/ai-purchase-proposal/${encodeURIComponent(sessionId)}/exclude-failed`, {}, undefined, actorId);
+
+export const startInventoryAnalysisViaAgentService = (
+    purpose: 'PACKAGED_INVENTORY_ANALYSIS' | 'PREPARED_INVENTORY_ANALYSIS',
+    input: { productIds?: string[]; ingredientIds?: string[] },
+    actorId: string
+) =>
+    requestJson<unknown>('POST', '/internal/agent/inventory-analysis', { purpose, ...input }, undefined, actorId);
+
+export const getInventoryAnalysisStatusViaAgentService = (
+    actorId: string,
+    query: { purpose?: 'PACKAGED_INVENTORY_ANALYSIS' | 'PREPARED_INVENTORY_ANALYSIS'; sessionId?: string }
+) =>
+    requestJson<unknown>('GET', '/internal/agent/inventory-analysis/status', undefined, query, actorId);
+
+export const retryFailedInventoryAnalysisViaAgentService = (sessionId: string, actorId: string) =>
+    requestJson<unknown>('POST', `/internal/agent/inventory-analysis/${encodeURIComponent(sessionId)}/retry-failed`, {}, undefined, actorId);
 
 export const scanInventoryViaAgentService = async (input: ScanInventoryInput, userId?: string): Promise<AgentInventoryScan> => {
     try {
