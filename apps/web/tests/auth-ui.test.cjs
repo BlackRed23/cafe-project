@@ -10,17 +10,17 @@ function nodes(n) {
   return n && typeof n === 'object' ? [n, ...nodes(n.props?.children)] : [];
 }
 function page(kind, values, { fail = false, role = 'CUSTOMER', returnUrl } = {}) {
-  const calls = { payloads: [], routes: [], states: [], google: [] };
+  const calls = { payloads: [], routes: [], states: [], google: [], toasts: [] };
   let index = 0;
   const Input = () => null, Button = () => null, Link = () => null;
-  const send = async payload => { calls.payloads.push(payload); if (fail) throw Error('Server error'); };
+  const send = async payload => { calls.payloads.push(payload); if (fail) throw fail instanceof Error ? fail : Error('Server error'); };
   const mocks = {
     react: { useState: initial => { const i = index++; return [values[i] === undefined ? initial : values[i], v => calls.states.push([i, v])]; } },
     'react/jsx-runtime': jsx,
     'react-router-dom': { Link, useNavigate: () => v => calls.routes.push(v), useLocation: () => ({ state: { returnUrl } }) },
     '@react-oauth/google': { useGoogleLogin: config => { calls.google.push(config); return () => {}; } },
     '../contexts/AuthContext': { useAuth: () => ({ login: send, register: send, loginWithGoogle: send }) },
-    '../contexts/ToastContext': { useToast: () => ({ success() {}, error() {} }) },
+    '../contexts/ToastContext': { useToast: () => ({ success(...args) { calls.toasts.push({ type: 'success', args }); }, error(...args) { calls.toasts.push({ type: 'error', args }); } }) },
     '../components/common/Input': { Input }, '../components/common/Button': { Button },
     '../features/auth/AuthEditorial': { AuthEditorial: () => null },
     '../api/client': { getErrorMessage: err => err.message },
@@ -40,8 +40,28 @@ test('Login preserves payload, return URL, customer/admin redirects and failure 
     const p = page('Login', ['a@b.com', ' Password1! '], options); await p.submit();
     assert.equal(JSON.stringify(p.calls.payloads), JSON.stringify([{ email: 'a@b.com', password: ' Password1! ' }]));
     assert.deepEqual(p.calls.routes, options.fail ? [] : [options.returnUrl || (options.role === 'ADMIN' ? '/admin/dashboard' : '/')]);
-    if (options.fail) assert.ok(p.calls.states.some(([, v]) => v === 'Server error'));
-    assert.deepEqual(p.calls.states.at(-1), [4, false]);
+    if (options.fail) assert.ok(p.calls.toasts.some(t => t.type === 'error' && t.args[0] === 'Đăng nhập thất bại' && t.args[1] === 'Server error'));
+    assert.deepEqual(p.calls.states.at(-1), [3, false]);
+  }
+});
+test('Login maps network failures to Vietnamese notification without an inline duplicate', async () => {
+  const error = Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
+  const p = page('Login', ['a@b.com', 'Password1!'], { fail: error });
+  await p.submit();
+  const notification = p.calls.toasts.find(t => t.type === 'error');
+  assert.equal(notification?.args[0], 'Đăng nhập thất bại');
+  assert.match(notification?.args[1] || '', /Không thể kết nối đến máy chủ/);
+  assert.ok(!p.all.some(n => n.props?.className === 'auth-error'));
+});
+test('Google sign-in reports credential, account and provider failures in Vietnamese', async () => {
+  for (const [status, expected] of [[401, /Thông tin xác thực Google/], [403, /chưa đủ điều kiện đăng nhập bằng Google/], [503, /Dịch vụ xác thực Google/]]) {
+    const error = Object.assign(new Error('Google sign-in unavailable'), { response: { status } });
+    const p = page('Login', [], { fail: error });
+    await p.calls.google[0].onSuccess({ access_token: 'test-only-token' });
+    assert.equal(p.calls.payloads[0], 'test-only-token');
+    const notification = p.calls.toasts.find(t => t.type === 'error');
+    assert.equal(notification?.args[0], 'Đăng nhập Google thất bại');
+    assert.match(notification?.args[1] || '', expected);
   }
 });
 test('Register preserves trimming and validation; never submits invalid passwords', async () => {
@@ -56,14 +76,16 @@ test('Register preserves trimming and validation; never submits invalid password
   const mismatch = page('Register', [...valid.slice(0, 4), 'different']); await mismatch.submit();
   assert.equal(mismatch.calls.payloads.length, 0);
 });
-test('Auth forms retain navigation, autofill, password controls and live API errors', () => {
+test('Auth forms retain navigation and autofill; login errors are notified through toast', () => {
   for (const kind of ['Login', 'Register']) {
     const p = page(kind, []);
     assert.ok(p.all.some(n => n.type === p.Link && n.props.to === (kind === 'Login' ? '/register' : '/login')));
     assert.ok(p.all.some(n => n.type === p.Input && n.props.type === 'password' && n.props.autoComplete));
     assert.equal(p.calls.google[0].scope, 'openid email profile');
-    const error = page(kind, kind === 'Login' ? ['', '', {}, 'API error'] : ['', '', '', '', '', {}, 'API error']);
-    assert.ok(error.all.some(n => n.props?.role === 'alert' && n.props.children === 'API error'));
+    if (kind === 'Register') {
+      const error = page(kind, ['', '', '', '', '', {}, 'API error']);
+      assert.ok(error.all.some(n => n.props?.role === 'alert' && n.props.children === 'API error'));
+    }
   }
 });
 test('Existing password visibility control preserves label, input linkage and keyboard button', () => {

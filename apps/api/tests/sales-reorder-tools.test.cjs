@@ -65,15 +65,22 @@ function fixture() {
             } },
         });
     } };
-    const db = { Prisma, prisma };
+    class DemandHistoryError extends Error { constructor(code) { super(code); this.code = code; this.name = 'DemandHistoryError'; } }
+    const readVerifiedDemandLedger = async (tx, _type, id, gte, lt) => {
+        const rows = await tx.inventoryTransaction.findMany({ where: { ingredientId: id, type: 'CONSUME', referenceType: 'Order', createdAt: { gte, lt } }, take: 10001 });
+        if (rows.length > 10000) throw new DemandHistoryError('DEMAND_HISTORY_TRUNCATED');
+        return rows;
+    };
+    const db = { Prisma, prisma, DemandHistoryError, readVerifiedDemandLedger };
     const orderRepository = load('modules/order/order.repository.ts', { '@cafe-project/database': db,
         './order-submission': {},
         '../../common/http-error': { HttpError },
         '../../common/ingredient-cost.utils': costs, './shipping.service': {}, '../agent/agent.client': {}, '../payment/payment.repository': {} });
     const orderService = load('modules/order/order.service.ts', { '@cafe-project/database': db, '../../common/http-error': { HttpError },
         '../payment/payment.service': {}, './order.repository': orderRepository, '../agent/agent.client': {} });
-    const ingredients = load('modules/ingredient/ingredient.repository.ts', { '@cafe-project/database': db });
+    const ingredients = load('modules/ingredient/ingredient.repository.ts', { '@cafe-project/database': db, '../../common/http-error': { HttpError } });
     const suppliers = load('modules/supplier/supplier.service.ts', { '@cafe-project/database': db, '../../common/http-error': { HttpError },
+        '../../common/units': load('common/units.ts', {}),
         '../../common/unit-conversion': units, './supplier.repository': { supplierRepository: {
             findActiveIngredientById: async () => ({ id: 'beans', baseUnit: state.stock.baseUnit }),
             findSupplierIngredientsByIngredient: async () => state.suppliers,
@@ -84,7 +91,7 @@ function fixture() {
     const settings = load('modules/system-setting/system-setting.service.ts', { '../../common/http-error': { HttpError },
         './system-setting.repository': { internalAgentSettingPrefixes, systemSettingRepository: { findByKey: async key => state.settings[key] ?? null } },
         './system-setting.validator': { systemSettingKeySchema: { safeParse: key => ({ success: true, data: key }) } } });
-    const ingredientService = load('modules/ingredient/ingredient.service.ts', { '@cafe-project/database': db, '../../common/http-error': { HttpError },
+    const ingredientService = load('modules/ingredient/ingredient.service.ts', { '@cafe-project/database': db, 'node:crypto': require('node:crypto'), '../../common/http-error': { HttpError },
         '../../common/pg-transaction-retry': transactionRetry,
         '../../common/ingredient-batch-availability': load('common/ingredient-batch-availability.ts', {}),
         '../../common/ingredient-cost.utils': costs, '../../common/unit-conversion': units, '../agent/agent.client': {}, '../recipe/recipe.service': {},

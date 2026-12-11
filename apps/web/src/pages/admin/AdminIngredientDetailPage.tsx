@@ -96,13 +96,13 @@ export const AdminIngredientDetailPage: React.FC = () => {
               {ingredient.quantity.toLocaleString("vi-VN")} {ingredient.baseUnit}
             </span>
           </div>
-          <div className="p-3.5 rounded-xl bg-amber-50/60">
+          <div className="p-3.5 rounded-xl bg-[var(--ing-soft)] text-[var(--ing-ink)]">
             <span className="text-xs text-slate-400 block">Đang giữ cho đơn</span>
             <span className="font-bold text-amber-800 text-base">
               {ingredient.reserved.toLocaleString("vi-VN")} {ingredient.baseUnit}
             </span>
           </div>
-          <div className="p-3.5 rounded-xl bg-emerald-50/60">
+          <div className="p-3.5 rounded-xl bg-[var(--ing-soft)] text-[var(--ing-ink)]">
             <span className="text-xs text-slate-400 block">Khả dụng</span>
             <span className="font-bold text-emerald-700 text-base">
               {ingredient.availableQuantity.toLocaleString("vi-VN")} {ingredient.baseUnit}

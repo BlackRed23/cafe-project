@@ -3,9 +3,11 @@ import { prisma, Prisma, type PrismaClient } from '@cafe-project/database';
 import { z } from 'zod';
 import { HttpError } from '../../common/http-error';
 import { AI_LN_DUPLICATE_NEED, AI_LN_STALE_SOURCE,
-    lockAutomaticIngredientSource, verifyAndLockAutomaticNeed,
+    lockAutomaticIngredientSource, verifyAndLockAutomaticNeed, lockProductPurchaseSource, ensureNoProductPurchaseInProgress,
     type VerifiedPurchaseNeed } from '../purchase/purchase-need.guard';
 
+
+// tạo, điều chỉnh phiên bản đề xuất phê duyệt và thực thi
 const id = z.string().trim().min(1).max(200);
 const amount = z.string().regex(/^(0|[1-9]\d{0,9})(\.\d{1,2})?$/);
 export const proposalSnapshotSchema = z.object({
@@ -18,9 +20,19 @@ export const proposalSnapshotSchema = z.object({
     unitsPerPack: z.string().max(32).regex(/^[1-9]\d*(\.\d{1,3})?$|^0\.\d{1,3}$/)
         .refine(value => new Prisma.Decimal(value).gt(0)).transform(value => new Prisma.Decimal(value).toString()),
     unitPrice: amount.transform(value => new Prisma.Decimal(value).toFixed(2)),
+    planningPeriod: z.enum(['WEEKLY', 'MONTHLY', 'CUSTOM']).optional(),
+    planningDays: z.number().int().positive().max(366).optional(),
+    planningStartedAt: z.string().datetime().optional(),
+    planningEndsAt: z.string().datetime().optional(),
+    planningPolicy: z.literal('INGREDIENT_TARGET_STOCK_V1').optional(),
     notes: z.string().max(10000).default(''),
     emailContent: z.string().max(20000).nullable().default(null),
-}).strict().refine(s => Boolean(s.ingredientId) !== Boolean(s.inventoryId), 'Exactly one stock identity required');
+}).strict().refine(s => Boolean(s.ingredientId) !== Boolean(s.inventoryId), 'Exactly one stock identity required')
+    .refine(s => ![s.planningPeriod, s.planningDays, s.planningStartedAt, s.planningEndsAt, s.planningPolicy].some(Boolean) ||
+        Boolean(s.planningPeriod && s.planningDays && s.planningStartedAt && s.planningEndsAt && s.planningPolicy),
+        'Incomplete planning evidence')
+    .refine(s => !s.planningStartedAt || !s.planningEndsAt || Date.parse(s.planningEndsAt) > Date.parse(s.planningStartedAt),
+        'Invalid planning interval');
 export const proposalReferenceSchema = z.object({
     version: z.number().int().positive(), contentHash: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
@@ -292,6 +304,9 @@ export class PurchaseProposalService {
                     // writer. Prevents a concurrent stock import changing the
                     // authoritative source between verification and INSERT.
                     await lockAutomaticIngredientSource(tx, snapshot.ingredientId);
+                } else if (stock.inventoryId && stock.productId) {
+                    await lockProductPurchaseSource(tx, stock.inventoryId);
+                    await ensureNoProductPurchaseInProgress(tx, stock.inventoryId, stock.productId);
                 }
                 await this.stockStillCurrent(tx, snapshot, revision.createdAt);
                 // This is a SECOND, independent PR write boundary: direct
@@ -304,7 +319,7 @@ export class PurchaseProposalService {
                 if (totalAmount.gte('10000000000')) return conflict('TOTAL_AMOUNT_OUT_OF_RANGE');
                 request = await tx.purchaseRequest.create({ data: {
                     requestNumber: `AI-${randomUUID()}`, supplierId: snapshot.supplierId,
-                    requestedBy: revision.approvedById, approvedBy: revision.approvedById, approvedAt: revision.approvedAt,
+                    requestedBy: null, approvedBy: revision.approvedById, approvedAt: revision.approvedAt,
                     status: 'APPROVED', aiGenerated: true, notes: snapshot.notes, emailContent: snapshot.emailContent,
                     totalAmount, agentProposalId: proposalId, agentProposalVersion: input.version,
                     items: { create: { ...stock, quantity: snapshot.quantity, unitPrice: snapshot.unitPrice, notes: snapshot.notes } },

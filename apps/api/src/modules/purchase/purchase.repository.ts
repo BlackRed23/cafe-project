@@ -22,7 +22,7 @@ import type {
 import { duplicateReceiptItemIndex } from './purchase.receipt-validation';
 import { HttpError } from '../../common/http-error';
 import { createHash } from 'node:crypto';
-import { verifyAndLockAutomaticNeed, type VerifiedPurchaseNeed } from './purchase-need.guard';
+import { verifyAndLockAutomaticNeed, lockProductPurchaseSource, ensureNoProductPurchaseInProgress, type VerifiedPurchaseNeed } from './purchase-need.guard';
 
 export const purchaseInclude = {
     supplier: { include: { products: true, ingredients: true } },
@@ -40,6 +40,8 @@ export const purchaseInclude = {
     }
 } satisfies Prisma.PurchaseRequestInclude;
 
+// truy vấn và yêu cầu nhập hàng 
+
 export type PurchaseRequestRecord = Prisma.PurchaseRequestGetPayload<{ include: typeof purchaseInclude }>;
 export const ACTIVE_PURCHASE_REQUEST_STATUSES = [
     PurchaseRequestStatus.PENDING,
@@ -47,6 +49,47 @@ export const ACTIVE_PURCHASE_REQUEST_STATUSES = [
     PurchaseRequestStatus.SENT
 ] as const;
 export const ACTIVE_PURCHASE_REQUEST_MESSAGE = 'Sản phẩm/Nguyên liệu này đã có yêu cầu nhập hàng đang xử lý.';
+
+// One canonical demand fingerprint for preflight, transaction replay and
+// persisted PRs. Keep the existing field ordering for historical requests.
+export const purchaseDemandHash = (input: CreatePurchaseRequestInput): string => createHash('sha256')
+    .update(JSON.stringify({ supplierId: input.supplierId, notes: input.notes ?? null,
+        items: input.items.map(i => ({ ingredientId: i.ingredientId, inventoryId: i.inventoryId,
+            quantity: i.quantity, unitPrice: i.unitPrice ?? null, notes: i.notes ?? null })) }))
+    .digest('hex');
+
+type PendingPurchaseItem = Prisma.PurchaseRequestItemCreateWithoutRequestInput & {
+    quantity: number;
+    unitPrice: Prisma.Decimal;
+};
+
+/**
+ * Shared persistence for validated PENDING requests. The caller owns the
+ * transaction, source locks, supplier checks and duplicate checks. Never
+ * starts a nested transaction or accepts an approval/status override.
+ */
+export async function persistPendingPurchaseRequest(
+    tx: Prisma.TransactionClient, input: CreatePurchaseRequestInput,
+    userId: string | null, requestNumber: string, items: PendingPurchaseItem[]
+): Promise<PurchaseRequestRecord> {
+    const totalAmount = items.reduce((sum, item) =>
+        sum.add(item.unitPrice.mul(item.quantity)), new Prisma.Decimal(0));
+    return tx.purchaseRequest.create({
+        data: {
+            requestNumber,
+            supplierId: input.supplierId,
+            demandSourceKey: input.demandSourceKey ?? null,
+            demandHash: input.demandSourceKey ? purchaseDemandHash(input) : null,
+            notes: input.notes,
+            aiGenerated: userId === null,
+            totalAmount: roundMoney2(totalAmount),
+            requestedBy: userId,
+            status: PurchaseRequestStatus.PENDING,
+            items: { create: items }
+        },
+        include: purchaseInclude
+    });
+}
 
 export const purchaseRepository = {
     async findMany(filters: PurchaseRequestFiltersInput = {}): Promise<PurchaseRequestRecord[]> {
@@ -103,17 +146,16 @@ export const purchaseRepository = {
                 await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${input.demandSourceKey}))::text`;
                 const previous = await tx.purchaseRequest.findUnique({ where: { demandSourceKey: input.demandSourceKey } });
                 if (previous) {
-                    const hash = createHash('sha256').update(JSON.stringify({ supplierId: input.supplierId,
-                        notes: input.notes ?? null,
-                        items: input.items.map(i => ({ ingredientId: i.ingredientId, inventoryId: i.inventoryId,
-                            quantity: i.quantity, unitPrice: i.unitPrice ?? null, notes: i.notes ?? null })) })).digest('hex');
-                    if (previous.requestedBy === userId && previous.demandHash === hash)
+                    if (previous.requestedBy === userId && previous.demandHash === purchaseDemandHash(input))
                         return tx.purchaseRequest.findUniqueOrThrow({ where: { id: previous.id }, include: purchaseInclude });
                     throw new HttpError(409, 'Nguồn nhu cầu đã được dùng cho nội dung khác.');
                 }
             }
             const inventoryIds = input.items.map((i) => i.inventoryId).filter((id): id is string => Boolean(id));
             const ingredientIds = input.items.map((i) => i.ingredientId).filter((id): id is string => Boolean(id));
+
+            for (const inventoryId of [...new Set(inventoryIds)].sort())
+                await lockProductPurchaseSource(tx, inventoryId);
 
             const inventories = inventoryIds.length > 0
                 ? await tx.inventory.findMany({
@@ -138,14 +180,11 @@ export const purchaseRepository = {
             const supplierIngredientByIngId = new Map(supplierIngredients.map((si) => [si.ingredientId, si]));
 
             if (inventoryIds.length > 0) {
-                const activeItem = await tx.purchaseRequestItem.findFirst({
-                    where: {
-                        inventoryId: { in: inventoryIds },
-                        request: { status: { in: [...ACTIVE_PURCHASE_REQUEST_STATUSES] } }
-                    },
-                    select: { id: true }
-                });
-                if (activeItem) throw new Error(ACTIVE_PURCHASE_REQUEST_MESSAGE);
+                for (const inventory of inventories) {
+                    if (inventory.product.requiresRecipe || inventory.product.deletedAt || inventory.product.pendingDeleteUntil)
+                        throw new HttpError(409, 'Chỉ sản phẩm đóng gói đang kinh doanh mới được tạo yêu cầu nhập kho sản phẩm.');
+                    await ensureNoProductPurchaseInProgress(tx, inventory.id, inventory.productId);
+                }
             }
 
             if (ingredientIds.length > 0) {
@@ -195,8 +234,7 @@ export const purchaseRepository = {
 
             return createRequest(tx);
             async function createRequest(tx: Prisma.TransactionClient): Promise<PurchaseRequestRecord> {
-            let totalAmount = new Prisma.Decimal(0);
-            const createItemsData: Prisma.PurchaseRequestItemCreateWithoutRequestInput[] = [];
+            const createItemsData: PendingPurchaseItem[] = [];
 
             for (const item of input.items) {
                 if (item.ingredientId) {
@@ -213,7 +251,6 @@ export const purchaseRepository = {
                         resolvedUnitPrice = roundMoney2(toDecimal(ing.costPerBaseUnit));
                     }
 
-                    totalAmount = totalAmount.add(resolvedUnitPrice.mul(item.quantity));
                     createItemsData.push({
                         ingredient: { connect: { id: ing.id } },
                         quantity: item.quantity,
@@ -224,7 +261,6 @@ export const purchaseRepository = {
                     const inventory = inventoryById.get(item.inventoryId);
                     if (!inventory) throw new Error(`Inventory not found: ${item.inventoryId}`);
                     const unitPrice = roundMoney2(toDecimal(item.unitPrice ?? 0));
-                    totalAmount = totalAmount.add(unitPrice.mul(item.quantity));
                     createItemsData.push({
                         inventory: { connect: { id: inventory.id } },
                         product: { connect: { id: inventory.productId } },
@@ -235,27 +271,7 @@ export const purchaseRepository = {
                 }
             }
 
-            return tx.purchaseRequest.create({
-                data: {
-                    requestNumber,
-                    supplierId: input.supplierId,
-                    demandSourceKey: input.demandSourceKey ?? null,
-                    demandHash: input.demandSourceKey ? createHash('sha256')
-                        .update(JSON.stringify({ supplierId: input.supplierId, notes: input.notes ?? null,
-                            items: input.items.map(i => ({ ingredientId: i.ingredientId, inventoryId: i.inventoryId,
-                                quantity: i.quantity, unitPrice: i.unitPrice ?? null, notes: i.notes ?? null })) }))
-                        .digest('hex') : null,
-                    notes: input.notes,
-                    aiGenerated: input.aiGenerated,
-                    totalAmount: roundMoney2(totalAmount),
-                    requestedBy: userId,
-                    status: PurchaseRequestStatus.PENDING,
-                    items: {
-                        create: createItemsData
-                    }
-                },
-                include: purchaseInclude
-            });
+            return persistPendingPurchaseRequest(tx, input, userId, requestNumber, createItemsData);
             }
         }, { timeout: 20000 });
     },
@@ -369,11 +385,14 @@ export const purchaseRepository = {
                         if (!requestItem) throw new Error('Purchase request item not found.');
                         const latestItem = freshItems.find(item => item.id === requestItem.id);
                         if (!latestItem) throw new HttpError(409, 'Purchase item no longer exists.');
-                        if (po) {
-                            const poItem = await tx.purchaseOrderItem.findFirst({
+                        const poItem = po ? await tx.purchaseOrderItem.findFirst({
                                 where: { purchaseOrderId: po.id, purchaseRequestItemId: requestItem.id }
-                            });
-                            if (!poItem || receiveItem.receivedQuantity > poItem.quantityOrdered - poItem.quantityReceived) {
+                            }) : null;
+                        const packaged = !latestItem.ingredientId;
+                        if (po) {
+                            if (!poItem || poItem.ingredientId !== latestItem.ingredientId ||
+                                !poItem.conversionToBase.gt(0) || !poItem.unitPrice.gt(0) ||
+                                receiveItem.receivedQuantity > poItem.quantityOrdered - poItem.quantityReceived) {
                                 throw new HttpError(409, 'Lượng nhận vượt PO hoặc mặt hàng không thuộc PO.');
                             }
                             if (receiveItem.unitPrice !== undefined &&
@@ -383,8 +402,14 @@ export const purchaseRepository = {
                             await tx.purchaseOrderItem.update({ where: { id: poItem.id },
                                 data: { quantityReceived: { increment: receiveItem.receivedQuantity } } });
                         }
-
-                        const effectiveUnitPrice = receiveItem.unitPrice !== undefined
+                        // PO is in supplier purchase units. Product PR and stock
+                        // are in base inventory units; ingredient PR is in purchase units.
+                        const factor = packaged && poItem ? poItem.conversionToBase : new Prisma.Decimal(1);
+                        const prQuantity = factor.mul(receiveItem.receivedQuantity);
+                        if (!prQuantity.isInteger() || !prQuantity.gt(0) || prQuantity.gt(2147483647))
+                            throw new HttpError(409, 'Số lượng quy đổi nhận hàng không hợp lệ.');
+                        const receivedPrQty = prQuantity.toNumber();
+                        const effectiveUnitPrice = poItem ? poItem.unitPrice : receiveItem.unitPrice !== undefined
                             ? toDecimal(receiveItem.unitPrice)
                             : toDecimal(requestItem.unitPrice ?? 0);
 
@@ -395,14 +420,14 @@ export const purchaseRepository = {
                         const currentQuantityReceived = latestItem.quantityReceived || 0;
                         const remaining = requestItem.quantity - currentQuantityReceived;
 
-                        if (receiveItem.receivedQuantity > remaining) {
+                        if (receivedPrQty > remaining) {
                             throw new Error('Số lượng nhận không được vượt quá số lượng còn lại của yêu cầu.');
                         }
 
                         await tx.purchaseRequestItem.update({
                             where: { id: requestItem.id },
                             data: {
-                                quantityReceived: { increment: receiveItem.receivedQuantity },
+                                quantityReceived: { increment: receivedPrQty },
                                 // Agreed price is immutable; invoice discrepancies
                                 // are captured via PurchaseInvoiceReconciliation.
                             }
@@ -419,11 +444,11 @@ export const purchaseRepository = {
                             const conversionQty = supIng
                                 ? toDecimal(supIng.conversionQuantity, 1)
                                 : new Prisma.Decimal(1);
-                            const receivedUnit = supIng?.purchaseUnit || currentIng.baseUnit;
+                            const receivedUnit = poItem?.unit ?? supIng?.purchaseUnit ?? currentIng.baseUnit;
                             const targetUnit = supIng?.conversionTargetUnit || currentIng.baseUnit;
 
                             // Quy đổi về baseUnit của Ingredient
-                            const singlePurchaseUnitInBase = convertToBaseQuantity(
+                            const singlePurchaseUnitInBase = poItem ? poItem.conversionToBase : convertToBaseQuantity(
                                 conversionQty,
                                 targetUnit,
                                 currentIng.baseUnit
@@ -523,22 +548,42 @@ export const purchaseRepository = {
                             continue;
                         }
 
-                        // Luồng Inventory cũ (Product)
-                        if (!requestItem.inventoryId) {
+                        // Packaged receipt: persist base-unit quantity and cost, using
+                        // the immutable PO conversion rather than today's supplier mapping.
+                        if (!latestItem.inventoryId) {
                             throw new Error('Purchase request item thiếu thông tin kho hoặc nguyên liệu.');
                         }
-                        const inventory = await tx.inventory.findUnique({ where: { id: requestItem.inventoryId } });
-                        if (!inventory) throw new Error('Inventory not found.');
+                        await tx.$queryRaw`SELECT id FROM "Inventory" WHERE id = ${latestItem.inventoryId} FOR UPDATE`;
+                        const inventory = await tx.inventory.findUnique({ where: { id: latestItem.inventoryId },
+                            include: { product: true, batches: true } });
+                        if (!inventory || (latestItem.productId && latestItem.productId !== inventory.productId) ||
+                            !inventory.product.isActive || inventory.product.requiresRecipe !== false || inventory.product.deletedAt || inventory.product.pendingDeleteUntil)
+                            throw new HttpError(409, 'Kho sản phẩm đóng gói không còn khớp yêu cầu nhập.');
+                        // A receipt can resolve a shortage of eligible stock, but
+                        // must not conceal a pre-existing aggregate/lot mismatch.
+                        if (inventory.batches.reduce((sum, lot) => sum + lot.quantity, 0) !== inventory.quantity ||
+                            inventory.reservedStock < 0 || inventory.batches.some(lot => lot.quantity < 0) ||
+                            inventory.quantity + receivedPrQty > 2147483647)
+                            throw new HttpError(409, 'Tồn tổng và tổng lô chưa hợp lệ; cần đối chiếu trước khi nhận.');
+                        if (!receiveItem.batches?.length ||
+                            receiveItem.batches.reduce((sum, b) => sum + b.quantity, 0) !== receiveItem.receivedQuantity)
+                            throw new HttpError(400, 'Phải ghi đầy đủ lô và số lượng thực nhận.');
 
                         await tx.inventory.update({
                             where: { id: inventory.id },
-                            data: { quantity: { increment: receiveItem.receivedQuantity } }
+                            data: { quantity: { increment: receivedPrQty } }
                         });
 
-                        const unitCostLegacy = roundCost4(effectiveUnitPrice);
+                        const unitCostLegacy = roundCost4(effectiveUnitPrice.div(factor));
 
                         if (receiveItem.batches && receiveItem.batches.length > 0) {
                             for (const b of receiveItem.batches) {
+                                const expiry = new Date(b.expirationDate);
+                                const converted = factor.mul(b.quantity);
+                                if (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= Date.now() ||
+                                    !converted.isInteger() || !converted.gt(0) || converted.gt(2147483647))
+                                    throw new HttpError(400, 'Lô sản phẩm phải có HSD tương lai và số lượng quy đổi nguyên dương.');
+                                const batchQty = converted.toNumber();
                                 let batchCode = b.batchCode;
                                 if (!batchCode) {
                                     const dateStr = new Date().toISOString().slice(2, 10).replace(/-/g, '');
@@ -565,14 +610,17 @@ export const purchaseRepository = {
                                     const seqStr = String(batchCounters[inventory.id]).padStart(3, '0');
                                     batchCode = `${prefix}${seqStr}`;
                                 }
-                                const existingBatch = await tx.inventoryBatch.findFirst({
+                                const matchingBatches = await tx.inventoryBatch.findMany({
                                     where: { inventoryId: inventory.id, batchCode }
                                 });
+                                const existingBatch = matchingBatches[0];
+                                if (matchingBatches.length > 1 || existingBatch && existingBatch.expirationDate.getTime() !== expiry.getTime())
+                                    throw new HttpError(409, 'Mã lô đã tồn tại với hạn sử dụng khác hoặc không xác định duy nhất.');
                                 let batchId = '';
                                 if (existingBatch) {
                                     await tx.inventoryBatch.update({
                                         where: { id: existingBatch.id },
-                                        data: { quantity: { increment: b.quantity } }
+                                        data: { quantity: { increment: batchQty } }
                                     });
                                     batchId = existingBatch.id;
                                 } else {
@@ -580,20 +628,20 @@ export const purchaseRepository = {
                                         data: {
                                             inventoryId: inventory.id,
                                             batchCode,
-                                            quantity: b.quantity,
-                                            expirationDate: new Date(b.expirationDate)
+                                            quantity: batchQty,
+                                            expirationDate: expiry
                                         }
                                     });
                                     batchId = newBatch.id;
                                 }
                                 await tx.inventoryTransaction.create({
                                     data: {
-                                        productId: requestItem.productId,
+                                        productId: inventory.productId,
                                         performedBy: userId,
                                         type: InventoryTransactionType.IMPORT,
-                                        quantity: b.quantity,
+                                        quantity: batchQty,
                                         unitCost: unitCostLegacy,
-                                        totalCost: roundMoney2(unitCostLegacy.mul(b.quantity)),
+                                        totalCost: roundMoney2(effectiveUnitPrice.mul(b.quantity)),
                                         referenceType: 'GoodsReceipt',
                                         referenceId: goodsReceipt.id,
                                         reason: input.note ?? `Nhập lô ${batchCode} từ yêu cầu ${request.requestNumber}`,
@@ -601,20 +649,6 @@ export const purchaseRepository = {
                                     }
                                 });
                             }
-                        } else {
-                            await tx.inventoryTransaction.create({
-                                data: {
-                                    productId: requestItem.productId,
-                                    performedBy: userId,
-                                    type: InventoryTransactionType.IMPORT,
-                                    quantity: receiveItem.receivedQuantity,
-                                    unitCost: unitCostLegacy,
-                                    totalCost: roundMoney2(unitCostLegacy.mul(receiveItem.receivedQuantity)),
-                                    referenceType: 'GoodsReceipt',
-                                    referenceId: goodsReceipt.id,
-                                    reason: input.note ?? `Nhập hàng từ yêu cầu ${request.requestNumber}`
-                                }
-                            });
                         }
                     }
 
@@ -643,7 +677,7 @@ export const purchaseRepository = {
                             data: { status: finished ? 'RECEIVED' : partial ? 'PARTIALLY_RECEIVED' : 'CONFIRMED' } });
                     }
 
-                    return tx.purchaseRequest.update({
+                    const updated = await tx.purchaseRequest.update({
                         where: { id: request.id },
                         data: {
                             status: newStatus,
@@ -652,6 +686,7 @@ export const purchaseRepository = {
                         },
                         include: purchaseInclude
                     });
+                    return { ...updated, receiptId: goodsReceipt.id };
                 }, { timeout: 25000 });
             } catch (error) {
                 lastError = error;

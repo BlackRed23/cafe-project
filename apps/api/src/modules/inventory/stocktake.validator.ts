@@ -9,14 +9,6 @@ const quantity = z.number().finite().nonnegative('Số lượng kiểm kê khôn
         'Số lượng kiểm kê có tối đa 3 chữ số thập phân.'
     );
 
-export const stocktakeCreateSchema = z.object({
-    requestId: uuid,
-    ingredientIds: z.array(id).min(1).max(50).refine(ids => new Set(ids).size === ids.length,
-        'Phạm vi nguyên liệu bị trùng.'),
-    assignedCounterId: id,
-    note: z.string().trim().max(1000).optional()
-}).strict();
-
 export const stocktakeEntrySchema = z.object({
     requestId: uuid,
     batchId: id,
@@ -29,7 +21,12 @@ export const stocktakeEntrySchema = z.object({
 
 export const stocktakeSubmitSchema = z.object({ requestId: uuid }).strict();
 export const stocktakeDecisionSchema = z.object({ requestId: uuid, reason: note }).strict();
-export type StocktakeCreateInput = z.infer<typeof stocktakeCreateSchema>;
+export const stocktakeListSchema = z.object({
+    view: z.enum(['ALL', 'ACTIVE', 'HISTORY']).default('ALL'),
+    q: z.string().trim().max(120).default(''),
+    page: z.coerce.number().int().min(1).max(100000).default(1)
+}).strict();
+export type StocktakeListInput = z.infer<typeof stocktakeListSchema>;
 export type StocktakeEntryInput = z.infer<typeof stocktakeEntrySchema>;
 export type StocktakeSubmitInput = z.infer<typeof stocktakeSubmitSchema>;
 export type StocktakeDecisionInput = z.infer<typeof stocktakeDecisionSchema>;

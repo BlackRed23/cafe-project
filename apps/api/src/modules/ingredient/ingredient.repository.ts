@@ -1,4 +1,5 @@
-import { prisma, type Prisma } from '@cafe-project/database';
+import { prisma, readVerifiedDemandLedger, DemandHistoryError, type Prisma } from '@cafe-project/database';
+import { HttpError } from '../../common/http-error';
 
 export const ingredientInclude = {
     category: {
@@ -48,11 +49,11 @@ export const ingredientRepository = {
         return prisma.$transaction(async tx => {
             const ingredient = await tx.ingredient.findUnique({ where: { id }, include: { batches: true } });
             if (!ingredient) return null;
-            const consumption = await tx.inventoryTransaction.findMany({
-                where: { ingredientId: id, type: 'CONSUME', referenceType: 'Order', orderItemId: { not: null },
-                    createdAt: { gte: from, lt: to } },
-                select: { quantity: true }, orderBy: { id: 'asc' }, take: 10001,
-            });
+            const consumption = await readVerifiedDemandLedger(tx, 'INGREDIENT', id, from, to)
+                .catch(error => {
+                    if (error instanceof DemandHistoryError) throw new HttpError(409, error.code, 'BLOCKED');
+                    throw error;
+                });
             return { ingredient, consumption };
         }, { isolationLevel: 'RepeatableRead', timeout: 4000 });
     },

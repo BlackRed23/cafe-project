@@ -1,9 +1,13 @@
-import { errorMessage } from '../../common/error-fields';
-import { Prisma } from '@cafe-project/database';
-import { deleteCloudinaryImage, extractCloudinaryPublicId } from '../../common/cloudinary';
+import { Prisma, packagedStockBalance } from '@cafe-project/database';
+import { extractCloudinaryPublicId } from '../../common/cloudinary';
 import { HttpError } from '../../common/http-error';
-import { productRepository, type ProductRecord } from './product.repository';
-import { createProductSchema, updateProductSchema, type CreateProductInput, type UpdateProductInput } from './product.validator';
+import { productDeleteReasons, productRepository, type ProductRecord } from './product.repository';
+import { createProductSchema, updateProductFieldsSchema, updateProductSchema, type CreateProductInput, type UpdateProductInput } from './product.validator';
+import { cleanupProductImage, discardStagedProductImage, productImageId, stageProductImage } from './product-image.service';
+import { isIngredientBatchUsable } from '../../common/ingredient-batch-availability';
+import { roundQty3 } from '../../common/ingredient-cost.utils';
+
+type SaleUnavailableReason = 'INSUFFICIENT_INGREDIENTS' | 'RECIPE_INVALID' | 'STOCK_UNVERIFIED' | 'OUT_OF_STOCK' | 'CLASSIFICATION_REQUIRED';
 
 export type ProductDto = {
     id: string;
@@ -15,6 +19,10 @@ export type ProductDto = {
     unit: string;
     imageUrl: string | null;
     isActive: boolean;
+    canSell: boolean;
+    saleStatus: 'AVAILABLE' | 'TEMPORARILY_UNAVAILABLE' | 'INACTIVE' | 'PENDING_DELETE';
+    saleUnavailableReason: SaleUnavailableReason | null;
+    missingIngredients: string[];
     requiresRecipe: boolean | null;
     categoryId: string;
     category: {
@@ -45,45 +53,65 @@ const toProductDto = (product: ProductRecord): ProductDto => {
         return {} as ProductDto; // Fallback an toàn nếu undefined
     }
 
-    const activeRecipe = product.recipes?.[0];
     let computedInventory: ProductDto['inventory'] = null;
-
-    if (product.inventory) {
-        const availableQty = Math.max(
-            0,
-            Number(product.inventory.quantity) - Number(product.inventory.reservedStock ?? 0)
-        );
+    let saleUnavailableReason: SaleUnavailableReason | null = null;
+    const missingIngredients: string[] = [];
+    if (product.requiresRecipe === true) {
+        // Prepared drinks have no independent finished-stock inventory.
+        const now = new Date();
+        const recipes = product.recipes ?? [];
+        const recipe = recipes[0];
+        let servings = 0;
+        if (recipes.length !== 1 || !recipe.isActive || recipe.effectiveFrom > now ||
+            (recipe.effectiveTo !== null && recipe.effectiveTo <= now) || !recipe.yieldQuantity.gt(0) ||
+            !recipe.ingredients.some(item => !item.isOptional) ||
+            recipe.ingredients.some(item => !item.ingredient.isActive || item.ingredient.deletedAt !== null ||
+                !item.quantityBase.gt(0) || (!item.isOptional && !roundQty3(item.quantityBase.div(recipe.yieldQuantity)).gt(0)))) {
+            saleUnavailableReason = 'RECIPE_INVALID';
+        } else {
+            servings = Number.MAX_SAFE_INTEGER;
+            for (const item of recipe.ingredients.filter(row => !row.isOptional)) {
+                const ingredient = item.ingredient;
+                const batches = ingredient.batches;
+                const total = batches.reduce((sum, batch) => sum.add(batch.quantityRemaining), new Prisma.Decimal(0));
+                const usable = batches.filter(batch => isIngredientBatchUsable(batch, now))
+                    .reduce((sum, batch) => sum.add(batch.quantityRemaining), new Prisma.Decimal(0));
+                if (!total.eq(ingredient.quantity) || ingredient.reserved.lt(0) || batches.some(batch => batch.quantityRemaining.lt(0))) {
+                    saleUnavailableReason = 'STOCK_UNVERIFIED';
+                    servings = 0;
+                    continue;
+                }
+                const available = Prisma.Decimal.max(0, usable.sub(ingredient.reserved));
+                // Order reservation rounds the total recipe demand to 0.001 base units.
+                // Half-up rounding has an exclusive upper boundary at available + 0.0005.
+                const capacity = available.add('0.0005').mul(recipe.yieldQuantity).div(item.quantityBase).ceil().sub(1);
+                servings = Math.min(servings, Math.max(0, capacity.toNumber()));
+                if (available.lt(roundQty3(item.quantityBase.div(recipe.yieldQuantity)))) missingIngredients.push(ingredient.name);
+            }
+            if (servings === 0 && saleUnavailableReason === null) saleUnavailableReason = 'INSUFFICIENT_INGREDIENTS';
+        }
+        computedInventory = { quantity: servings, minThreshold: 10, unit: product.servingUnit || 'Ly' };
+    } else if (product.requiresRecipe === false && product.inventory) {
+        const balance = packagedStockBalance(product.inventory);
+        const availableQty = balance.valid ? balance.available : 0;
         computedInventory = {
             quantity: availableQty,
             minThreshold: product.inventory.minThreshold,
             unit: product.inventory.unit
         };
-    } else if (activeRecipe && Array.isArray(activeRecipe.ingredients) && activeRecipe.ingredients.length > 0) {
-        const requiredItems = activeRecipe.ingredients.filter((ri) => !ri.isOptional && ri.ingredient);
-        let maxServings = requiredItems.length > 0 ? Infinity : 0;
-        for (const ri of requiredItems) {
-            const ingAvail = Math.max(
-                0,
-                Number(ri.ingredient.quantity || 0) - Number(ri.ingredient.reserved || 0)
-            );
-            const reqBase = Number(ri.quantityBase || ri.quantity || 0);
-            if (reqBase > 0) {
-                maxServings = Math.min(maxServings, Math.floor(ingAvail / reqBase));
-            }
-        }
-        const finalServings = Number.isFinite(maxServings) ? maxServings : 0;
-        computedInventory = {
-            quantity: finalServings,
-            minThreshold: 10,
-            unit: product.servingUnit || 'Ly'
-        };
+        if (!balance.valid) saleUnavailableReason = 'STOCK_UNVERIFIED';
+        else if (availableQty <= 0) saleUnavailableReason = 'OUT_OF_STOCK';
     } else {
+        saleUnavailableReason = product.requiresRecipe === null ? 'CLASSIFICATION_REQUIRED' : 'OUT_OF_STOCK';
         computedInventory = {
             quantity: 0,
             minThreshold: 10,
             unit: product.servingUnit || 'Ly'
         };
     }
+    const saleStatus: ProductDto['saleStatus'] = product.pendingDeleteUntil ? 'PENDING_DELETE' :
+        !product.isActive || product.deletedAt ? 'INACTIVE' :
+            saleUnavailableReason === null && computedInventory.quantity > 0 ? 'AVAILABLE' : 'TEMPORARILY_UNAVAILABLE';
 
     return {
         id: product.id,
@@ -95,6 +123,10 @@ const toProductDto = (product: ProductRecord): ProductDto => {
         unit: product.servingUnit || 'Ly',
         imageUrl: product.imageUrl ?? null,
         isActive: product.isActive ?? true,
+        canSell: saleStatus === 'AVAILABLE',
+        saleStatus,
+        saleUnavailableReason,
+        missingIngredients,
         requiresRecipe: product.requiresRecipe,
         categoryId: product.categoryId,
         category: product.category ? {
@@ -187,51 +219,31 @@ const generateUniqueSku = async (name: string, ignoreId?: string): Promise<strin
     }
 };
 
-const getDeleteBlockedMessage = async (productId: string): Promise<string | null> => {
-    const blockers = await productRepository.getDeleteBlockers(productId);
-    const hasOrderItems = blockers.orderItems > 0;
-    const hasInventoryTransactions = blockers.inventoryTransactions > 0;
-    const hasPurchaseRequestItems = blockers.purchaseRequestItems > 0;
-    const blockerCount = [hasOrderItems, hasInventoryTransactions, hasPurchaseRequestItems].filter(Boolean).length;
-
-    if (blockerCount > 1) {
-        return 'Không thể xóa sản phẩm vì đã phát sinh đơn hàng, lịch sử kho hoặc yêu cầu nhập hàng. Hãy ngừng kinh doanh sản phẩm.';
+export const getProductDeletionEligibility = async (id: string) => {
+    const product = await ensureProductExists(id, true);
+    const reasons = productDeleteReasons(await productRepository.getDeleteBlockers(id));
+    if (product.pendingDeleteUntil && product.pendingDeleteUntil > new Date()) {
+        reasons.push('Chưa hết thời hạn chờ xóa 7 ngày.');
     }
-
-    if (hasOrderItems) {
-        return 'Không thể xóa sản phẩm vì sản phẩm này đã có trong đơn hàng. Hãy ngừng kinh doanh sản phẩm.';
-    }
-
-    if (hasInventoryTransactions) {
-        return 'Không thể xóa sản phẩm vì sản phẩm này đã có lịch sử nhập/xuất kho.';
-    }
-
-    if (hasPurchaseRequestItems) {
-        return 'Không thể xóa sản phẩm vì sản phẩm này đã có trong yêu cầu nhập hàng.';
-    }
-
-    if (blockers.auditLogs > 0) return 'Không thể xóa sản phẩm có lịch sử cập nhật. Hãy ngừng kinh doanh sản phẩm.';
-
-    return null;
+    return { reasons };
 };
 
-const deleteProductImageForPurge = async (product: ProductRecord): Promise<void> => {
-    if (!product.imageUrl) {
-        return;
-    }
-
-    const publicId = extractCloudinaryPublicId(product.imageUrl);
-
-    if (!publicId) {
-        console.warn(`[product] Cannot extract Cloudinary public_id for product ${product.id}; image cleanup skipped.`);
-        return;
-    }
-
+const deleteProductRecord = async (id: string): Promise<ProductDto> => {
     try {
-        await deleteCloudinaryImage(publicId);
+        const deleted = await productRepository.delete(id);
+        await cleanupProductImage(productImageId(deleted));
+        return toProductDto(deleted);
     } catch (error) {
-        console.error(`[product] Failed to delete Cloudinary image for product ${product.id}. Reason: ${errorMessage(error)}`);
-        throw new HttpError(502, errorMessage(error) || 'Failed to delete product image from Cloudinary.');
+        if (error instanceof Prisma.PrismaClientKnownRequestError && ['P2003', 'P2034'].includes(error.code)) {
+            throw new HttpError(409, 'Sản phẩm đã thay đổi hoặc còn dữ liệu liên quan. Vui lòng kiểm tra lại.', 'PRODUCT_DELETE_CHANGED');
+        }
+        throw error;
+    }
+};
+
+const assertImageUrlAllowed = (imageUrl: string | null | undefined, existingUrl?: string | null): void => {
+    if (imageUrl && imageUrl !== existingUrl && extractCloudinaryPublicId(imageUrl)) {
+        throw new HttpError(400, 'Vui lòng chọn tệp ảnh để lưu lên Cloudinary.', 'PRODUCT_IMAGE_INVALID');
     }
 };
 
@@ -245,7 +257,7 @@ export const getProductById = async (id: string): Promise<ProductDto> => {
     return toProductDto(await ensureProductExists(id, true));
 };
 
-export const createProduct = async (input: CreateProductInput): Promise<ProductDto> => {
+export const createProduct = async (input: CreateProductInput, imageFile?: Express.Multer.File): Promise<ProductDto> => {
     const parsed = createProductSchema.safeParse(input);
     if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid product.');
     input = parsed.data;
@@ -254,6 +266,8 @@ export const createProduct = async (input: CreateProductInput): Promise<ProductD
 
     await ensureUniqueSku(sku);
 
+    if (!imageFile) assertImageUrlAllowed(input.imageUrl);
+    const staged = imageFile ? await stageProductImage(imageFile) : undefined;
     try {
         const product = await productRepository.create({
             name: input.name,
@@ -263,7 +277,8 @@ export const createProduct = async (input: CreateProductInput): Promise<ProductD
             costPrice: input.costPrice ?? 0,
             servingUnit: input.unit?.trim() || 'hộp',
             categoryId: input.categoryId,
-            imageUrl: normalizeOptionalString(input.imageUrl),
+            imageUrl: staged?.imageUrl ?? normalizeOptionalString(input.imageUrl),
+            ...(staged ? { imagePublicId: staged.imagePublicId } : {}),
             isActive: input.isActive ?? true,
             requiresRecipe: input.requiresRecipe ?? null,
             nutritionFacts: normalizeOptionalString(input.nutritionFacts ?? input.nutrition_facts),
@@ -276,6 +291,7 @@ export const createProduct = async (input: CreateProductInput): Promise<ProductD
 
         return toProductDto(product);
     } catch (error) {
+        if (staged) await discardStagedProductImage(staged.imagePublicId, error);
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
             throw new HttpError(409, 'Product SKU already exists.');
         }
@@ -284,8 +300,8 @@ export const createProduct = async (input: CreateProductInput): Promise<ProductD
     }
 };
 
-export const updateProduct = async (id: string, input: UpdateProductInput, actorId?: string): Promise<ProductDto> => {
-    const parsed = updateProductSchema.safeParse(input);
+export const updateProduct = async (id: string, input: UpdateProductInput, actorId?: string, imageFile?: Express.Multer.File): Promise<ProductDto> => {
+    const parsed = (imageFile ? updateProductFieldsSchema : updateProductSchema).safeParse(input);
     if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid product.');
     input = parsed.data;
     const product = await ensureProductExists(id, true);
@@ -301,6 +317,8 @@ export const updateProduct = async (id: string, input: UpdateProductInput, actor
     const sku = input.sku !== undefined ? normalizeSkuInput(input.sku) ?? (await generateUniqueSku(input.name ?? product.name, product.id)) : undefined;
     if (sku !== undefined) await ensureUniqueSku(sku, product.id);
 
+    if (!imageFile) assertImageUrlAllowed(input.imageUrl, product.imageUrl);
+    const staged = imageFile ? await stageProductImage(imageFile) : undefined;
     try {
         const updatedProduct = await productRepository.update(id, {
             ...(input.name !== undefined ? { name: input.name } : {}),
@@ -312,7 +330,8 @@ export const updateProduct = async (id: string, input: UpdateProductInput, actor
             ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
             ...(input.requiresRecipe !== undefined ? { requiresRecipe: input.requiresRecipe } : {}),
             ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
-            ...(input.imageUrl !== undefined ? { imageUrl: normalizeOptionalString(input.imageUrl) } : {}),
+            ...(staged ? staged : input.imageUrl !== undefined && normalizeOptionalString(input.imageUrl) !== product.imageUrl
+                ? { imageUrl: normalizeOptionalString(input.imageUrl), imagePublicId: null } : {}),
             ...(input.nutritionFacts !== undefined || input.nutrition_facts !== undefined ? { nutritionFacts: normalizeOptionalString(input.nutritionFacts ?? input.nutrition_facts) } : {}),
             ...(input.usageInstructions !== undefined || input.usage_instructions !== undefined ? { usageInstructions: normalizeOptionalString(input.usageInstructions ?? input.usage_instructions) } : {}),
             ...(input.storageInstructions !== undefined || input.storage_instructions !== undefined ? { storageInstructions: normalizeOptionalString(input.storageInstructions ?? input.storage_instructions) } : {}),
@@ -321,8 +340,11 @@ export const updateProduct = async (id: string, input: UpdateProductInput, actor
             ...(input.expiryInfo !== undefined || input.expiry_info !== undefined ? { expiryInfo: normalizeOptionalString(input.expiryInfo ?? input.expiry_info) } : {})
         }, expectedUpdatedAt, actorId);
 
+        const previousId = productImageId(product);
+        if (previousId !== productImageId(updatedProduct)) await cleanupProductImage(previousId);
         return toProductDto(updatedProduct);
     } catch (error) {
+        if (staged) await discardStagedProductImage(staged.imagePublicId, error);
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
             throw new HttpError(409, 'Product SKU already exists.');
         }
@@ -332,14 +354,7 @@ export const updateProduct = async (id: string, input: UpdateProductInput, actor
 };
 
 export const deleteProduct = async (id: string): Promise<ProductDto> => {
-    await ensureProductExists(id, true);
-    const blockedMessage = await getDeleteBlockedMessage(id);
-
-    if (blockedMessage) {
-        throw new HttpError(409, blockedMessage);
-    }
-
-    return toProductDto(await productRepository.delete(id));
+    return deleteProductRecord(id);
 };
 
 export const scheduleDelete = async (id: string, actorId?: string): Promise<ProductDto> => {
@@ -376,12 +391,5 @@ export const purge = async (id: string): Promise<ProductDto> => {
         throw new HttpError(400, 'Sản phẩm chỉ có thể xoá vĩnh viễn sau 7 ngày.');
     }
 
-    const blockedMessage = await getDeleteBlockedMessage(id);
-    if (blockedMessage) {
-        throw new HttpError(409, blockedMessage);
-    }
-
-    await deleteProductImageForPurge(product);
-
-    return toProductDto(await productRepository.delete(id));
+    return deleteProductRecord(id);
 };

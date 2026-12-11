@@ -28,6 +28,26 @@ export const adjustInventorySchema = z.object({
     note: z.string().trim().max(1000, 'Ghi chú tối đa 1000 ký tự.').optional().nullable()
 });
 
+const reconciliationFields = {
+    requestId: z.string().uuid(),
+    itemId: inventoryIdSchema,
+    batchId: inventoryIdSchema,
+    reason: z.string().trim().min(1, 'Vui lòng nhập lý do chênh lệch.').max(1000)
+};
+const physicalQty = z.number().finite().nonnegative().max(99999999999.999)
+    .refine(value => Math.abs(value * 1000 - Math.round(value * 1000)) < 0.0001,
+        'Số lượng nguyên liệu có tối đa 3 chữ số thập phân.');
+const packagedQty = z.number().int().min(0).max(2147483647);
+export const reconcileStockSchema = z.discriminatedUnion('kind', [
+    z.object({ ...reconciliationFields, kind: z.literal('INGREDIENT'),
+        expectedQuantity: physicalQty, actualQuantity: physicalQty,
+        expectedRowVersion: z.number().int().nonnegative() }).strict(),
+    z.object({ ...reconciliationFields, kind: z.literal('PRODUCT'),
+        expectedQuantity: packagedQty, actualQuantity: packagedQty,
+        expectedUpdatedAt: z.iso.datetime() }).strict()
+]);
+export type ReconcileStockInput = z.infer<typeof reconcileStockSchema>;
+
 export const updateThresholdSchema = z.object({
     inventoryId: inventoryIdSchema,
     minThreshold: z.coerce.number().int('Ngưỡng phải là số nguyên.').min(0, 'Ngưỡng không được âm.')

@@ -1,13 +1,17 @@
-import type { Category, Inventory, Prisma, Product } from '@cafe-project/database';
+import type { Category, Inventory, InventoryBatch, Prisma, Product } from '@cafe-project/database';
 import { prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
+import { productImageId, queueProductImageCleanup } from './product-image.service';
 
 export type ProductRecord = Product & {
     category: Category;
-    inventory: Inventory | null;
+    inventory: (Inventory & { batches: InventoryBatch[] }) | null;
     recipes?: Array<{
         id: string;
         isActive: boolean;
+        effectiveFrom: Date;
+        effectiveTo: Date | null;
+        yieldQuantity: Prisma.Decimal;
         ingredients: Array<{
             id: string;
             quantity: Prisma.Decimal;
@@ -21,6 +25,9 @@ export type ProductRecord = Product & {
                 quantity: Prisma.Decimal;
                 reserved: Prisma.Decimal;
                 baseUnit: string;
+                isActive: boolean;
+                deletedAt: Date | null;
+                batches: Array<{ quantityRemaining: Prisma.Decimal; qualityStatus: string; expirationDate: Date | null }>;
             };
         }>;
     }>;
@@ -31,35 +38,70 @@ export type ProductDeleteBlockers = {
     purchaseRequestItems: number;
     inventoryTransactions: number;
     auditLogs: number;
+    recipes: number;
+    toppings: number;
+    hasStock: boolean;
+    batches: number;
+};
+
+const readDeleteBlockers = async (db: Prisma.TransactionClient, productId: string): Promise<ProductDeleteBlockers> => {
+    const [orderItems, purchaseRequestItems, inventoryTransactions, auditLogs, recipes, toppings, inventory] = await Promise.all([
+        db.orderItem.count({ where: { productId } }),
+        db.purchaseRequestItem.count({ where: { OR: [{ productId }, { inventory: { productId } }] } }),
+        db.inventoryTransaction.count({ where: { OR: [{ productId }, { legacyBatch: { inventory: { productId } } }] } }),
+        db.productAuditLog.count({ where: { productId } }),
+        db.recipe.count({ where: { productId } }),
+        db.topping.count({ where: { productId } }),
+        db.inventory.findUnique({ where: { productId }, select: { quantity: true, reservedStock: true, _count: { select: { batches: true } } } })
+    ]);
+    return { orderItems, purchaseRequestItems, inventoryTransactions, auditLogs, recipes, toppings,
+        hasStock: !!inventory && (inventory.quantity !== 0 || inventory.reservedStock !== 0),
+        batches: inventory?._count.batches ?? 0 };
+};
+
+export const productDeleteReasons = (blockers: ProductDeleteBlockers): string[] => {
+    const reasons: string[] = [];
+    if (blockers.orderItems) reasons.push('Đã có đơn hàng liên quan.');
+    if (blockers.purchaseRequestItems) reasons.push('Đã có yêu cầu nhập hàng liên quan.');
+    if (blockers.inventoryTransactions) reasons.push('Đã có lịch sử nhập/xuất kho.');
+    if (blockers.auditLogs) reasons.push('Đã có nhật ký cập nhật sản phẩm cần bảo toàn.');
+    if (blockers.hasStock) reasons.push('Kho vẫn còn hàng hoặc số lượng giữ chỗ.');
+    if (blockers.batches) reasons.push('Kho vẫn có bản ghi lô hàng.');
+    if (blockers.recipes) reasons.push('Sản phẩm còn công thức liên quan.');
+    if (blockers.toppings) reasons.push('Sản phẩm còn topping liên quan.');
+    return reasons;
 };
 
 export const assertProductCanSell = async (
     tx: Prisma.TransactionClient, productId: string, requiresRecipe: boolean | null
 ): Promise<void> => {
-    if (requiresRecipe === null) throw new HttpError(409, 'Review requiresRecipe before enabling sales.');
+    if (requiresRecipe === null) throw new HttpError(409, 'Review requiresRecipe before enabling sales.', 'PRODUCT_CLASSIFICATION_REQUIRED');
     const recipes = await tx.recipe.findMany({
         where: { productId, isActive: true },
         include: { ingredients: { include: { ingredient: true } } }
     });
     const now = new Date();
-    if ((requiresRecipe && recipes.length !== 1) || recipes.length > 1 || recipes.some(recipe =>
-        !recipe.ingredients.length || !recipe.yieldQuantity.gt(0) || recipe.effectiveFrom > now ||
+    if (requiresRecipe && recipes.length === 0) {
+        throw new HttpError(409, 'Sản phẩm pha chế cần có một công thức đang hoạt động trước khi bật bán.', 'PRODUCT_RECIPE_REQUIRED');
+    }
+    if (recipes.length > 1 || recipes.some(recipe =>
+        !recipe.ingredients.length || (requiresRecipe && !recipe.ingredients.some(item => !item.isOptional)) || !recipe.yieldQuantity.gt(0) || recipe.effectiveFrom > now ||
         (recipe.effectiveTo !== null && recipe.effectiveTo <= now) ||
         recipe.ingredients.some(item => !item.quantityBase.gt(0) ||
             !item.ingredient.isActive || item.ingredient.deletedAt !== null))) {
-        throw new HttpError(409, 'Product recipe is invalid or unavailable.');
+        throw new HttpError(409, 'Công thức đang hoạt động không hợp lệ hoặc có nguyên liệu không khả dụng.', 'PRODUCT_RECIPE_INVALID');
     }
 };
 
 const productInclude = {
     category: true,
-    inventory: true,
+    inventory: { include: { batches: true } },
     recipes: {
         where: { isActive: true },
         include: {
             ingredients: {
                 include: {
-                    ingredient: true
+                    ingredient: { include: { batches: { select: { quantityRemaining: true, qualityStatus: true, expirationDate: true } } } }
                 }
             }
         }
@@ -105,6 +147,11 @@ export const productRepository = {
         return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             const product = await tx.product.create({ data });
             if (product.isActive) await assertProductCanSell(tx, product.id, product.requiresRecipe);
+            if (product.requiresRecipe === false) {
+                await tx.inventory.create({ data: {
+                    productId: product.id, unit: product.servingUnit
+                } });
+            }
 
             const productWithRelations = await tx.product.findUnique({
                 where: { id: product.id },
@@ -115,6 +162,9 @@ export const productRepository = {
                 throw new Error('Product creation failed.');
             }
 
+            if (product.imagePublicId) {
+                await tx.productImageCleanup.delete({ where: { publicId: product.imagePublicId } });
+            }
             return productWithRelations;
         });
     },
@@ -131,6 +181,18 @@ export const productRepository = {
             if (result.count !== 1) throw new HttpError(409, 'Product changed. Reload before updating.');
             const updated = await tx.product.findUniqueOrThrow({ where: { id }, include: productInclude });
             if (updated.isActive) await assertProductCanSell(tx, id, updated.requiresRecipe);
+            if (updated.requiresRecipe === false && !updated.inventory) {
+                await tx.inventory.create({ data: {
+                    productId: id, unit: updated.servingUnit
+                } });
+            } else if (updated.requiresRecipe === false && updated.inventory &&
+                updated.inventory.unit !== updated.servingUnit) {
+                const movements = await tx.inventoryTransaction.count({ where: { productId: id } });
+                if (updated.inventory.quantity !== 0 || updated.inventory.reservedStock !== 0 || movements)
+                    throw new HttpError(409, 'Cannot change inventory unit after stock movements.');
+                await tx.inventory.update({ where: { id: updated.inventory.id },
+                    data: { unit: updated.servingUnit } });
+            }
             const before = JSON.parse(JSON.stringify(current)) as Prisma.JsonObject;
             // Audit scalar state only, excluding included relations.
             const after = JSON.parse(JSON.stringify(Object.fromEntries(
@@ -144,23 +206,33 @@ export const productRepository = {
                     productId: id, actorId, action: 'PRODUCT_UPDATED', before, after, changedFields
                 } });
             }
-            return updated;
+            if (current.imageUrl !== updated.imageUrl || current.imagePublicId !== updated.imagePublicId) {
+                const previousId = productImageId(current);
+                const nextId = productImageId(updated);
+                if (updated.imagePublicId && updated.imagePublicId !== current.imagePublicId) {
+                    await tx.productImageCleanup.delete({ where: { publicId: updated.imagePublicId } });
+                }
+                if (previousId && previousId !== nextId) {
+                    await queueProductImageCleanup(tx, previousId);
+                }
+            }
+            return tx.product.findUniqueOrThrow({ where: { id }, include: productInclude });
         });
     },
 
     async getDeleteBlockers(productId: string): Promise<ProductDeleteBlockers> {
-        const [orderItems, purchaseRequestItems, inventoryTransactions, auditLogs] = await Promise.all([
-            prisma.orderItem.count({ where: { productId } }),
-            prisma.purchaseRequestItem.count({ where: { productId } }),
-            prisma.inventoryTransaction.count({ where: { productId } }),
-            prisma.productAuditLog.count({ where: { productId } })
-        ]);
-
-        return { orderItems, purchaseRequestItems, inventoryTransactions, auditLogs };
+        return readDeleteBlockers(prisma, productId);
     },
 
     async delete(id: string): Promise<ProductRecord> {
         return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            const product = await tx.product.findUnique({ where: { id }, select: { pendingDeleteUntil: true } });
+            if (!product) throw new HttpError(404, 'Không tìm thấy sản phẩm.');
+            if (product.pendingDeleteUntil && product.pendingDeleteUntil > new Date()) {
+                throw new HttpError(409, 'Sản phẩm chưa hết thời hạn chờ xóa.', 'PRODUCT_DELETE_WAIT');
+            }
+            const reasons = productDeleteReasons(await readDeleteBlockers(tx, id));
+            if (reasons.length) throw new HttpError(409, reasons.join(' '), 'PRODUCT_DELETE_BLOCKED');
             const inventory = await tx.inventory.findUnique({ where: { productId: id } });
             
             if (inventory) {
@@ -170,11 +242,14 @@ export const productRepository = {
             
             await tx.supplierProduct.deleteMany({ where: { productId: id } });
 
-            return tx.product.delete({
+            const deleted = await tx.product.delete({
                 where: { id },
                 include: productInclude
             });
-        });
+            const publicId = productImageId(deleted);
+            if (publicId) await queueProductImageCleanup(tx, publicId);
+            return deleted;
+        }, { isolationLevel: 'Serializable' });
     },
 
     async categoryExists(categoryId: string): Promise<boolean> {

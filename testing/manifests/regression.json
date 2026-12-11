@@ -525,7 +525,7 @@
     },
     {
       "file": "apps/api/tests/auth-security-rc1.test.cjs",
-      "sha256": "fe5a82125d949a705f8f014957bdebd2995057634d4ae92dfd8f7f9d11de9a8e",
+      "sha256": "6bc0af673511d9c71927539a59767df7301e8548a6e21a21e3f2f4f647916075",
       "tiers": [
         "core",
         "module",
@@ -544,22 +544,22 @@
         {
           "id": "98caf4995ae4e9af",
           "title": "application JWT enforces algorithm, expiry and typed claims",
-          "line": 133
+          "line": 158
         },
         {
           "id": "e332706418321d71",
           "title": "parallel password resets yield a single password update and reject replay and expiry",
-          "line": 148
+          "line": 173
         },
         {
           "id": "95e63ddffaeaa7d2",
           "title": "all five routes throttle before validation and ignore untrusted forwarding headers",
-          "line": 180
+          "line": 205
         },
         {
           "id": "d281e4e49d537bc1",
           "title": "throttle bounds client storage, groups IPv6 prefixes and recovers when the window expires",
-          "line": 191
+          "line": 216
         }
       ],
       "declarations": [
@@ -569,22 +569,22 @@
           "dynamic": false
         },
         {
-          "line": 133,
+          "line": 158,
           "title": "application JWT enforces algorithm, expiry and typed claims",
           "dynamic": false
         },
         {
-          "line": 148,
+          "line": 173,
           "title": "parallel password resets yield a single password update and reject replay and expiry",
           "dynamic": false
         },
         {
-          "line": 180,
+          "line": 205,
           "title": "all five routes throttle before validation and ignore untrusted forwarding headers",
           "dynamic": false
         },
         {
-          "line": 191,
+          "line": 216,
           "title": "throttle bounds client storage, groups IPv6 prefixes and recovers when the window expires",
           "dynamic": false
         }
@@ -757,7 +757,7 @@
     },
     {
       "file": "apps/api/tests/inventory-consistency.test.cjs",
-      "sha256": "2d28cb3ab91887717626605f075d60d1fe4e5fbb4ee3e46a4d5b434cb5974230",
+      "sha256": "d13f6898e49d201dd3be8e5671708428754d16c8b6753532f8e18149726c5b81",
       "tiers": [
         "core",
         "module",
@@ -771,212 +771,212 @@
         {
           "id": "436f3866bd582dd7",
           "title": "import increments current stock and records batch/history inside transaction, ignoring stale input",
-          "line": 100
+          "line": 101
         },
         {
           "id": "aaeb772d4a5d6bab",
           "title": "successive imports using the same stale snapshot accumulate (sequential mock only)",
-          "line": 114
+          "line": 115
         },
         {
           "id": "b33e09b425726eb7",
           "title": "adjust 4 changes selected batch, total and history, preserving reservation",
-          "line": 123
+          "line": 124
         },
         {
           "id": "71f3086320ba8744",
           "title": "adjust -4 changes selected batch, total and history, preserving reservation",
-          "line": 123
+          "line": 124
         },
         {
           "id": "9f4f54d50a588fa3",
           "title": "adjust -15 changes selected batch, total and history, preserving reservation",
-          "line": 123
+          "line": 124
         },
         {
           "id": "b4d4fd3a319d6b73",
           "title": "adjust rejects reserved stock would be consumed without committed mock writes",
-          "line": 146
+          "line": 148
         },
         {
           "id": "65d4dd71b318b70f",
           "title": "adjust rejects negative total without committed mock writes",
-          "line": 146
+          "line": 148
         },
         {
           "id": "07495ac02f1ff3f7",
           "title": "adjust rejects insufficient selected batch without committed mock writes",
-          "line": 146
+          "line": 148
         },
         {
           "id": "e4414a60d6812a35",
           "title": "adjust rejects unknown/foreign batch without committed mock writes",
-          "line": 146
+          "line": 148
         },
         {
           "id": "c2c8c6ed477b860e",
           "title": "adjust rejects missing batch, including legacy caller without committed mock writes",
-          "line": 146
+          "line": 148
         },
         {
           "id": "bd5b32a31696e26c",
           "title": "legacy aggregate/batch discrepancy is not backfilled or silently erased",
-          "line": 154
+          "line": 156
         },
         {
           "id": "2a218607ba5f2b6b",
           "title": "invalid import quantities, absent/invalid expiry fail before persistence",
-          "line": 161
+          "line": 163
         },
         {
           "id": "d5fb664e65379bdc",
           "title": "invalid adjustment delta fails before persistence",
-          "line": 172
+          "line": 174
         },
         {
           "id": "ff287b6de754cee7",
           "title": "existing batch code import is rejected without a second batch",
-          "line": 180
+          "line": 182
         },
         {
           "id": "ec762c3b3f2ac0de",
           "title": "import: injected batch-write rejects transaction; mock discards draft",
-          "line": 190
+          "line": 192
         },
         {
           "id": "ca7cde838ab99d0d",
           "title": "import: injected history rejects transaction; mock discards draft",
-          "line": 190
+          "line": 192
         },
         {
           "id": "e432924f3c97c17a",
           "title": "adjust: injected batch-write rejects transaction; mock discards draft",
-          "line": 190
+          "line": 192
         },
         {
           "id": "939034a9f221bcf6",
           "title": "adjust: injected history rejects transaction; mock discards draft",
-          "line": 190
+          "line": 192
         },
         {
           "id": "4be2b86c2602d700",
           "title": "adjust aggregate-conflict is controlled 409 without committed mock movement",
-          "line": 202
+          "line": 204
         },
         {
           "id": "4ca37990e3aee731",
           "title": "adjust batch-conflict is controlled 409 without committed mock movement",
-          "line": 202
+          "line": 204
         },
         {
           "id": "d226464cad6fe3ed",
           "title": "adjust validator preserves explicit batch selection and rejects empty ID",
-          "line": 210
+          "line": 212
         },
         {
           "id": "c0861da521bd8f06",
           "title": "service passes batch ID and leaves stale-snapshot rejection to repository; effects follow success",
-          "line": 228
+          "line": 231
         },
         {
           "id": "1635e16010def897",
           "title": "service emits no Agent effects when repository transaction rejects",
-          "line": 246
+          "line": 249
         },
         {
           "id": "671b19445ce0c7cd",
           "title": "inventory listing never provisions missing inventory or emits Agent writes",
-          "line": 254
+          "line": 257
         },
         {
           "id": "3c322f445b9792f6",
           "title": "inventory HTTP routes preserve ADMIN-only writes before persistence (in-process, JWT and persistence mocked)",
-          "line": 278
+          "line": 284
         },
         {
           "id": "af741c6fd36c5458",
           "title": "adjust rejects an expired batch without committed writes",
-          "line": 326
+          "line": 334
         }
       ],
       "declarations": [
         {
-          "line": 100,
+          "line": 101,
           "title": "import increments current stock and records batch/history inside transaction, ignoring stale input",
           "dynamic": false
         },
         {
-          "line": 114,
+          "line": 115,
           "title": "successive imports using the same stale snapshot accumulate (sequential mock only)",
           "dynamic": false
         },
         {
-          "line": 123,
+          "line": 124,
           "title": "`adjust ${delta} changes selected batch, total and history, preserving reservation`",
           "dynamic": true
         },
         {
-          "line": 146,
+          "line": 148,
           "title": "`adjust rejects ${name} without committed mock writes`",
           "dynamic": true
         },
         {
-          "line": 154,
+          "line": 156,
           "title": "legacy aggregate/batch discrepancy is not backfilled or silently erased",
           "dynamic": false
         },
         {
-          "line": 161,
+          "line": 163,
           "title": "invalid import quantities, absent/invalid expiry fail before persistence",
           "dynamic": false
         },
         {
-          "line": 172,
+          "line": 174,
           "title": "invalid adjustment delta fails before persistence",
           "dynamic": false
         },
         {
-          "line": 180,
+          "line": 182,
           "title": "existing batch code import is rejected without a second batch",
           "dynamic": false
         },
         {
-          "line": 190,
+          "line": 192,
           "title": "`${operation}: injected ${failAt} rejects transaction; mock discards draft`",
           "dynamic": true
         },
         {
-          "line": 202,
+          "line": 204,
           "title": "`adjust ${failAt} is controlled 409 without committed mock movement`",
           "dynamic": true
         },
         {
-          "line": 210,
+          "line": 212,
           "title": "adjust validator preserves explicit batch selection and rejects empty ID",
           "dynamic": false
         },
         {
-          "line": 228,
+          "line": 231,
           "title": "service passes batch ID and leaves stale-snapshot rejection to repository; effects follow success",
           "dynamic": false
         },
         {
-          "line": 246,
+          "line": 249,
           "title": "service emits no Agent effects when repository transaction rejects",
           "dynamic": false
         },
         {
-          "line": 254,
+          "line": 257,
           "title": "inventory listing never provisions missing inventory or emits Agent writes",
           "dynamic": false
         },
         {
-          "line": 278,
+          "line": 284,
           "title": "inventory HTTP routes preserve ADMIN-only writes before persistence (in-process, JWT and persistence mocked)",
           "dynamic": false
         },
         {
-          "line": 326,
+          "line": 334,
           "title": "adjust rejects an expired batch without committed writes",
           "dynamic": false
         }
@@ -1154,7 +1154,7 @@
     },
     {
       "file": "apps/api/tests/inventory-ui-contract.test.cjs",
-      "sha256": "9112c6006b17e3228d85460777e2469c7f587f5d8a59299be55933a5d7bc6730",
+      "sha256": "af94c129b529e511217dead0f74738a6b00bf03789b49a78058b95f956ba9366",
       "tiers": [
         "module",
         "full"
@@ -1167,82 +1167,82 @@
         {
           "id": "27755f7d2176d8a9",
           "title": "batch selector excludes expired/invalid batches, permits counted zero batch and requires explicit selection",
-          "line": 20
+          "line": 21
         },
         {
           "id": "b66dc3357af24697",
           "title": "web API sends explicit batch ID and signed delta; missing batch never posts",
-          "line": 27
+          "line": 28
         },
         {
           "id": "3721c6deabd7598c",
           "title": "AdminInventoryPage connects batch selector and submits batch count delta",
-          "line": 37
+          "line": 38
         },
         {
           "id": "bf05d6bf57c9601d",
           "title": "AdminInventoryDetailPage connects batch selector and submits batch count delta",
-          "line": 37
+          "line": 38
         },
         {
           "id": "a7aed33f91a0e2cf",
           "title": "simulation uses fresh quantity, preserves reservations and restores original batch exactly once (mock)",
-          "line": 60
+          "line": 61
         },
         {
           "id": "e8d8bdfa2d245e84",
           "title": "simulation cannot consume reserved stock or restore a legacy movement with no source batch",
-          "line": 68
+          "line": 69
         },
         {
           "id": "98badf1f4e85a6ad",
           "title": "multi-product simulation reads fresh stock rather than stale plan quantities",
-          "line": 74
+          "line": 75
         },
         {
           "id": "fab4ddff73b999ef",
           "title": "order PREPARING uses atomic reserved/stock deltas and rejects stale status (mock)",
-          "line": 79
+          "line": 80
         },
         {
           "id": "0ae8126b31264093",
           "title": "order CANCELLED uses atomic reserved/stock deltas and rejects stale status (mock)",
-          "line": 79
+          "line": 80
         }
       ],
       "declarations": [
         {
-          "line": 20,
+          "line": 21,
           "title": "batch selector excludes expired/invalid batches, permits counted zero batch and requires explicit selection",
           "dynamic": false
         },
         {
-          "line": 27,
+          "line": 28,
           "title": "web API sends explicit batch ID and signed delta; missing batch never posts",
           "dynamic": false
         },
         {
-          "line": 37,
+          "line": 38,
           "title": "`${file} connects batch selector and submits batch count delta`",
           "dynamic": true
         },
         {
-          "line": 60,
+          "line": 61,
           "title": "simulation uses fresh quantity, preserves reservations and restores original batch exactly once (mock)",
           "dynamic": false
         },
         {
-          "line": 68,
+          "line": 69,
           "title": "simulation cannot consume reserved stock or restore a legacy movement with no source batch",
           "dynamic": false
         },
         {
-          "line": 74,
+          "line": 75,
           "title": "multi-product simulation reads fresh stock rather than stale plan quantities",
           "dynamic": false
         },
         {
-          "line": 79,
+          "line": 80,
           "title": "`order ${nextStatus} uses atomic reserved/stock deltas and rejects stale status (mock)`",
           "dynamic": true
         }
@@ -2011,7 +2011,7 @@
     },
     {
       "file": "apps/api/tests/order-after-commit.test.cjs",
-      "sha256": "ae2380aa219450dd8c6764a08dd8538d02565b8bceccdc1aaa7b63208dfe9c31",
+      "sha256": "5f27f8ee595884d73c02a6c14ae853aeccdc31e2a7f29b9ecedf0c12febc236d",
       "tiers": [
         "core",
         "module",
@@ -2026,47 +2026,47 @@
         {
           "id": "c60864ac2f333cda",
           "title": "preparation dispatches one Agent scan after transaction commit with original actor/order",
-          "line": 62
+          "line": 69
         },
         {
           "id": "0f2388ffac391385",
           "title": "failLedger leaves no remote scan",
-          "line": 71
+          "line": 76
         },
         {
           "id": "1d0e7209a371e7a2",
           "title": "failCommit leaves no remote scan",
-          "line": 71
+          "line": 76
         },
         {
           "id": "f8fe836383f8b58e",
           "title": "postcommit Agent failure does not undo order success or log private provider detail",
-          "line": 78
+          "line": 83
         },
         {
           "id": "2a7326fbcf5cdc67",
           "title": "cancellation or already-finalized completion does not dispatch a completion scan",
-          "line": 87
+          "line": 92
         }
       ],
       "declarations": [
         {
-          "line": 62,
+          "line": 69,
           "title": "preparation dispatches one Agent scan after transaction commit with original actor/order",
           "dynamic": false
         },
         {
-          "line": 71,
+          "line": 76,
           "title": "`${failure} leaves no remote scan`",
           "dynamic": true
         },
         {
-          "line": 78,
+          "line": 83,
           "title": "postcommit Agent failure does not undo order success or log private provider detail",
           "dynamic": false
         },
         {
-          "line": 87,
+          "line": 92,
           "title": "cancellation or already-finalized completion does not dispatch a completion scan",
           "dynamic": false
         }
@@ -2104,7 +2104,7 @@
     },
     {
       "file": "apps/api/tests/p1-tool-registry.test.cjs",
-      "sha256": "863ef2a4c51ab748b67a5f9ba62dc2dd24aa7a0fa8a0fda70fa818b690306428",
+      "sha256": "c2ce5bd5b15b3302a9ef304561066b1666c91dd6c74d1877de77370ffb36d4f4",
       "tiers": [
         "core",
         "module",
@@ -2116,94 +2116,94 @@
       "reason": "Critical boundary: agent. Preserve complete setup and all listed assertions.",
       "cases": [
         {
-          "id": "7b00af00c49cc540",
-          "title": "P1 catalog: ten strict input/output contracts; five bound facade tools; writes absent",
+          "id": "7d81991f4edc8467",
+          "title": "P1 catalog: fourteen strict input/output contracts; five bound facade tools; writes absent",
           "line": 40
         },
         {
           "id": "884b2ae73fecb906",
           "title": "P1 contract: all supported handlers authorize and validate output",
-          "line": 53
+          "line": 56
         },
         {
           "id": "eb9cbdf432a227e4",
           "title": "P1 invalid input: SQL-like ID, unknown authority fields, negative/nonfinite values; no service calls",
-          "line": 63
+          "line": 66
         },
         {
           "id": "84ea83372a92cb95",
           "title": "P1 permission denial: no read; permission rechecked on repeated call",
-          "line": 73
+          "line": 76
         },
         {
           "id": "7553dc4738d151a2",
           "title": "P1 every registered tool denies before business dispatch",
-          "line": 82
+          "line": 85
         },
         {
           "id": "80688a0be357b1d8",
           "title": "P1 invalid backend output and failures sanitized without retry",
-          "line": 97
+          "line": 100
         },
         {
           "id": "77010dd29f897f08",
           "title": "P1 timeout during authorization never starts business read after expiry",
-          "line": 108
+          "line": 111
         },
         {
           "id": "fdc3e1af2acdb698",
           "title": "P1 business read timeout bounded, no retries, late rejection handled",
-          "line": 117
+          "line": 120
         },
         {
           "id": "eaa782fb82640ce3",
           "title": "P1 backend service binding: fresh role, DTO mapping, ingredient-only guard, decimal estimate",
-          "line": 128
+          "line": 131
         }
       ],
       "declarations": [
         {
           "line": 40,
-          "title": "P1 catalog: ten strict input/output contracts; five bound facade tools; writes absent",
+          "title": "P1 catalog: fourteen strict input/output contracts; five bound facade tools; writes absent",
           "dynamic": false
         },
         {
-          "line": 53,
+          "line": 56,
           "title": "P1 contract: all supported handlers authorize and validate output",
           "dynamic": false
         },
         {
-          "line": 63,
+          "line": 66,
           "title": "P1 invalid input: SQL-like ID, unknown authority fields, negative/nonfinite values; no service calls",
           "dynamic": false
         },
         {
-          "line": 73,
+          "line": 76,
           "title": "P1 permission denial: no read; permission rechecked on repeated call",
           "dynamic": false
         },
         {
-          "line": 82,
+          "line": 85,
           "title": "P1 every registered tool denies before business dispatch",
           "dynamic": false
         },
         {
-          "line": 97,
+          "line": 100,
           "title": "P1 invalid backend output and failures sanitized without retry",
           "dynamic": false
         },
         {
-          "line": 108,
+          "line": 111,
           "title": "P1 timeout during authorization never starts business read after expiry",
           "dynamic": false
         },
         {
-          "line": 117,
+          "line": 120,
           "title": "P1 business read timeout bounded, no retries, late rejection handled",
           "dynamic": false
         },
         {
-          "line": 128,
+          "line": 131,
           "title": "P1 backend service binding: fresh role, DTO mapping, ingredient-only guard, decimal estimate",
           "dynamic": false
         }
@@ -2212,7 +2212,7 @@
     },
     {
       "file": "apps/api/tests/p15-integration.test.cjs",
-      "sha256": "79dd0fd3504cd20633cf13ed55f3449576a702caeaf2c343a62546dcc520181c",
+      "sha256": "4501edda6159e4b15c22d97adabedc86add618c4ed6456b666df50734c926b80",
       "tiers": [
         "core",
         "module",
@@ -2272,7 +2272,7 @@
         {
           "id": "ad92f42d238908dc",
           "title": "P1.5 backend factory and AgentWorkflow use same dynamic registry for five wired handlers (injected services)",
-          "line": 160
+          "line": 161
         }
       ],
       "declarations": [
@@ -2317,7 +2317,7 @@
           "dynamic": false
         },
         {
-          "line": 160,
+          "line": 161,
           "title": "P1.5 backend factory and AgentWorkflow use same dynamic registry for five wired handlers (injected services)",
           "dynamic": false
         }
@@ -2850,7 +2850,7 @@
     },
     {
       "file": "apps/api/tests/sales-reorder-tools.test.cjs",
-      "sha256": "fdcbec28ac5e1ee9e12a47ea7ac3799f3a9546b7731721d7a7a797d9b378a5b4",
+      "sha256": "eae8aa2aef71218f63021440822c6142385b0bbac09dcb953ecd6f0a98fef830",
       "tiers": [
         "core",
         "module",
@@ -2866,92 +2866,92 @@
         {
           "id": "d9b65cd2eb55f433",
           "title": "sales dispatch -> actual service/repository: paid/completed/committed only; cancellation/refund exclusions explicit",
-          "line": 109
+          "line": 116
         },
         {
           "id": "ae02830fba753e8f",
           "title": "sales half-open committedAt range, missing timestamps not synthesized, empty and missing product distinguished",
-          "line": 120
+          "line": 127
         },
         {
           "id": "08e7816f91b847f1",
           "title": "sales invalid range/authority input denied before repository; invalid quantity/read cap blocks only tool call",
-          "line": 128
+          "line": 135
         },
         {
           "id": "f64fe892a0a86354",
           "title": "reorder dispatch -> backend services/repos: expiry, all reservations, observed demand, zero lead time, pack/MOQ and exact cost",
-          "line": 137
+          "line": 144
         },
         {
           "id": "bc3fc8f250457521",
           "title": "reorder no forced purchase when stock sufficient; no synthetic demand for empty ledger",
-          "line": 146
+          "line": 153
         },
         {
           "id": "6fc7e0d14e7c46d7",
           "title": "reorder stored CUSTOM policy honored; LLM target and quantities rejected",
-          "line": 152
+          "line": 159
         },
         {
           "id": "3326b28f2728b37f",
           "title": "reorder fractional base-unit packs remain exact; expiry instant and future receipts excluded",
-          "line": 163
+          "line": 170
         },
         {
           "id": "e477c9cc76ad2c4a",
           "title": "reorder missing/deleted supplier and inconsistent stock/invalid ledger blocked; no write path",
-          "line": 172
+          "line": 179
         },
         {
           "id": "a1dec78e40f8f523",
           "title": "planning permissions current role/active status: STAFF reads sales, ADMIN plans purchase; denial performs no reads",
-          "line": 184
+          "line": 191
         }
       ],
       "declarations": [
         {
-          "line": 109,
+          "line": 116,
           "title": "sales dispatch -> actual service/repository: paid/completed/committed only; cancellation/refund exclusions explicit",
           "dynamic": false
         },
         {
-          "line": 120,
+          "line": 127,
           "title": "sales half-open committedAt range, missing timestamps not synthesized, empty and missing product distinguished",
           "dynamic": false
         },
         {
-          "line": 128,
+          "line": 135,
           "title": "sales invalid range/authority input denied before repository; invalid quantity/read cap blocks only tool call",
           "dynamic": false
         },
         {
-          "line": 137,
+          "line": 144,
           "title": "reorder dispatch -> backend services/repos: expiry, all reservations, observed demand, zero lead time, pack/MOQ and exact cost",
           "dynamic": false
         },
         {
-          "line": 146,
+          "line": 153,
           "title": "reorder no forced purchase when stock sufficient; no synthetic demand for empty ledger",
           "dynamic": false
         },
         {
-          "line": 152,
+          "line": 159,
           "title": "reorder stored CUSTOM policy honored; LLM target and quantities rejected",
           "dynamic": false
         },
         {
-          "line": 163,
+          "line": 170,
           "title": "reorder fractional base-unit packs remain exact; expiry instant and future receipts excluded",
           "dynamic": false
         },
         {
-          "line": 172,
+          "line": 179,
           "title": "reorder missing/deleted supplier and inconsistent stock/invalid ledger blocked; no write path",
           "dynamic": false
         },
         {
-          "line": 184,
+          "line": 191,
           "title": "planning permissions current role/active status: STAFF reads sales, ADMIN plans purchase; denial performs no reads",
           "dynamic": false
         }
@@ -2960,7 +2960,7 @@
     },
     {
       "file": "apps/api/tests/security-round2.test.cjs",
-      "sha256": "8c5ba30f0ac3372a9b8e7541c97e977b6d03e170585bf963b2395b9a1c7e9b58",
+      "sha256": "99ce45e32d711a4693ceccc6680848c99173f9685e58d409a3fc8e7fe791547d",
       "tiers": [
         "core",
         "module",
@@ -2974,42 +2974,42 @@
         {
           "id": "4b48a730cde066f9",
           "title": "purchase list and detail project STAFF responses and preserve ADMIN receipts",
-          "line": 180
+          "line": 181
         },
         {
           "id": "72f995fbdeb4113b",
           "title": "legacy receive projects STAFF fresh and replay responses while ADMIN keeps raw receipts",
-          "line": 195
+          "line": 196
         },
         {
           "id": "0e8a55220dbbbbf1",
           "title": "stocktake resource denials audit verified actors once with safe metadata",
-          "line": 215
+          "line": 216
         },
         {
           "id": "0d244048b44cc440",
           "title": "stocktake role denials are audited once and reads or missing sessions add no scope audit",
-          "line": 243
+          "line": 244
         }
       ],
       "declarations": [
         {
-          "line": 180,
+          "line": 181,
           "title": "purchase list and detail project STAFF responses and preserve ADMIN receipts",
           "dynamic": false
         },
         {
-          "line": 195,
+          "line": 196,
           "title": "legacy receive projects STAFF fresh and replay responses while ADMIN keeps raw receipts",
           "dynamic": false
         },
         {
-          "line": 215,
+          "line": 216,
           "title": "stocktake resource denials audit verified actors once with safe metadata",
           "dynamic": false
         },
         {
-          "line": 243,
+          "line": 244,
           "title": "stocktake role denials are audited once and reads or missing sessions add no scope audit",
           "dynamic": false
         }
@@ -3143,7 +3143,7 @@
     },
     {
       "file": "apps/api/tests/test-db-security.test.cjs",
-      "sha256": "da53051f8aa6744eee622e135ee2b97cab00c34532009d14fbfa435c3547cf83",
+      "sha256": "283a92d4f5b298097dae39529af7fa85c4d50174ae801ffe3f474018af0620cf",
       "tiers": [
         "core",
         "module",
@@ -3290,7 +3290,7 @@
     },
     {
       "file": "apps/agent/tests/act-real-graph-registry.test.cjs",
-      "sha256": "dd50488ec573efd8af5383467710fb36ef3c66b0258c7f538f0e52126b77f6e6",
+      "sha256": "2f166c163055e6cabcc5e3690ccc91c34af6cb3fbcfc80e1a7d36cd1cbe03ed4",
       "tiers": [
         "core",
         "module",
@@ -3304,62 +3304,62 @@
         {
           "id": "95734374c5538f90",
           "title": "ACT GRAPH-01/02/10: actual Graph read ordering, persisted checkpoint, no business writes",
-          "line": 52
+          "line": 58
         },
         {
           "id": "d96fe65c7d0e15bf",
           "title": "ACT GRAPH-04: transient Registry Backend error gets one bounded read retry",
-          "line": 62
+          "line": 68
         },
         {
           "id": "a27333a6ff3b97ed",
           "title": "ACT GRAPH-05: INVALID_OUTPUT fails closed in Graph and persisted audit",
-          "line": 72
+          "line": 78
         },
         {
           "id": "1faaed69fb62a28e",
           "title": "ACT GRAPH-06: replay same requestId does not invoke duplicate reads",
-          "line": 81
+          "line": 89
         },
         {
           "id": "2bb38b4765bea2a2",
           "title": "ACT GRAPH-08: actor denied before any tool or inventory read",
-          "line": 89
+          "line": 97
         },
         {
           "id": "1cbcce003b898726",
           "title": "ACT GRAPH-09: second read fails after first verified, checkpoint HOLD and stop",
-          "line": 96
+          "line": 104
         }
       ],
       "declarations": [
         {
-          "line": 52,
+          "line": 58,
           "title": "ACT GRAPH-01/02/10: actual Graph read ordering, persisted checkpoint, no business writes",
           "dynamic": false
         },
         {
-          "line": 62,
+          "line": 68,
           "title": "ACT GRAPH-04: transient Registry Backend error gets one bounded read retry",
           "dynamic": false
         },
         {
-          "line": 72,
+          "line": 78,
           "title": "ACT GRAPH-05: INVALID_OUTPUT fails closed in Graph and persisted audit",
           "dynamic": false
         },
         {
-          "line": 81,
+          "line": 89,
           "title": "ACT GRAPH-06: replay same requestId does not invoke duplicate reads",
           "dynamic": false
         },
         {
-          "line": 89,
+          "line": 97,
           "title": "ACT GRAPH-08: actor denied before any tool or inventory read",
           "dynamic": false
         },
         {
-          "line": 96,
+          "line": 104,
           "title": "ACT GRAPH-09: second read fails after first verified, checkpoint HOLD and stop",
           "dynamic": false
         }
@@ -4020,7 +4020,7 @@
     },
     {
       "file": "apps/agent/tests/d4-live-bindings.test.cjs",
-      "sha256": "ad00ad00ec90763087f9ea65681172c54a0d14a53019c6c1a484b0e31e73c1ad",
+      "sha256": "f375ae9155b6ddf8312750a7be46a68e8ee82a8dcb418ed498919daf3329d653",
       "tiers": [
         "module",
         "full"
@@ -4033,82 +4033,82 @@
         {
           "id": "00474575745b6fe2",
           "title": "D4 live registry capabilities include all three real BACKEND READ handlers",
-          "line": 95
+          "line": 105
         },
         {
           "id": "f7e36d57eaaf7525",
           "title": "reorder reads committed CONSUME, supplier conversion/MOQ and database policy",
-          "line": 104
+          "line": 114
         },
         {
           "id": "91b23bb9dfe9fad3",
           "title": "Backend Decimal(18,4) supplier prices and fractional rates are preserved",
-          "line": 120
+          "line": 130
         },
         {
           "id": "6240edf3e8635ba9",
           "title": "stocktake read validates pending -3000ml and never treats it as committed",
-          "line": 127
+          "line": 137
         },
         {
           "id": "a80f474806bdc044",
           "title": "inbound PO read verifies receipt-to-lot provenance and pending is NOT physical",
-          "line": 140
+          "line": 150
         },
         {
           "id": "3eb310235556ba92",
           "title": "actor, ingredient scope, unknown endpoints and writes fail closed",
-          "line": 154
+          "line": 164
         },
         {
           "id": "fd11cb2ef9c2c0ca",
           "title": "reorder fails closed on missing policy, stale/expired lots or forged ledger",
-          "line": 166
+          "line": 176
         },
         {
           "id": "2f79e953be7a53f4",
           "title": "pure Backend reorder projection rejects bogus CONSUME and total mismatch",
-          "line": 173
+          "line": 187
         }
       ],
       "declarations": [
         {
-          "line": 95,
+          "line": 105,
           "title": "D4 live registry capabilities include all three real BACKEND READ handlers",
           "dynamic": false
         },
         {
-          "line": 104,
+          "line": 114,
           "title": "reorder reads committed CONSUME, supplier conversion/MOQ and database policy",
           "dynamic": false
         },
         {
-          "line": 120,
+          "line": 130,
           "title": "Backend Decimal(18,4) supplier prices and fractional rates are preserved",
           "dynamic": false
         },
         {
-          "line": 127,
+          "line": 137,
           "title": "stocktake read validates pending -3000ml and never treats it as committed",
           "dynamic": false
         },
         {
-          "line": 140,
+          "line": 150,
           "title": "inbound PO read verifies receipt-to-lot provenance and pending is NOT physical",
           "dynamic": false
         },
         {
-          "line": 154,
+          "line": 164,
           "title": "actor, ingredient scope, unknown endpoints and writes fail closed",
           "dynamic": false
         },
         {
-          "line": 166,
+          "line": 176,
           "title": "reorder fails closed on missing policy, stale/expired lots or forged ledger",
           "dynamic": false
         },
         {
-          "line": 173,
+          "line": 187,
           "title": "pure Backend reorder projection rejects bogus CONSUME and total mismatch",
           "dynamic": false
         }
@@ -4269,7 +4269,7 @@
     },
     {
       "file": "apps/agent/tests/d4-purchasing-intelligence.test.cjs",
-      "sha256": "2dc609ec360e33ed20b4ec9e4fdb7fe5488c5343b149823bd3945c964ab5f97f",
+      "sha256": "815bff467153e3fb4e496516a356308888853c9ce54a6c14bc15aa943f2461de",
       "tiers": [
         "core",
         "module",
@@ -4408,7 +4408,7 @@
     },
     {
       "file": "apps/agent/tests/d4-real-graph-planning.test.cjs",
-      "sha256": "3486b86b6d929b92a80f47c4fc7e586c62b15a57c0f598e76290f7fa538c3da2",
+      "sha256": "9191743b6fdc04d87dd714dfa2fd9952658c2b1dc969c5833b03b95ac4d25fa1",
       "tiers": [
         "module",
         "full"
@@ -4419,139 +4419,149 @@
       "reason": "Affected-module coverage: agent. Preserve complete setup and all listed assertions.",
       "cases": [
         {
-          "id": "d1b15db321f50c57",
-          "title": "D4 real StateGraph stocktake: dynamic Registry tools and persisted 12/9 L analysis",
+          "id": "4a350f9caf4899aa",
+          "title": "D4 real StateGraph holds uncertain legacy stocktake before procurement analysis",
           "line": 236
         },
         {
           "id": "5263678da7096465",
           "title": "D4 opt-in LLM-selected independent READ executes first inside the SAME StateGraph",
-          "line": 256
+          "line": 247
         },
         {
           "id": "dcb74f10b362d39d",
           "title": "D4 opt-in rejects an LLM WRITE tool before any procurement dispatch",
-          "line": 281
+          "line": 272
         },
         {
           "id": "c0e99798e8ad95ec",
           "title": "D4 no pending stocktake has different selected tools and no hypothetical inventory",
-          "line": 298
+          "line": 289
         },
         {
-          "id": "d07b36bd6c3c92ca",
-          "title": "D4 pending count still proves threshold-only 3L/6L without pretending to have verified demand forecast",
-          "line": 307
+          "id": "26e867986bba6b2f",
+          "title": "D4 verified inventory holds without verified demand forecast or a hypothetical stocktake",
+          "line": 298
         },
         {
           "id": "5a3bc3271f40d0ee",
           "title": "D4 missing supplier never mints purchase order or approval",
-          "line": 319
+          "line": 310
         },
         {
           "id": "9b9e1bd8d7d52ce7",
           "title": "D4 verified supplier unavailable removes reorder step and requires replanning",
-          "line": 325
+          "line": 316
         },
         {
           "id": "92dc3190b5333177",
           "title": "D4 tool failure rechecks/replans at most once then HOLD",
-          "line": 333
+          "line": 324
+        },
+        {
+          "id": "03266cb0a1400cd9",
+          "title": "D4 failed LLM-selected supplier read preserves independent inventory reads",
+          "line": 332
         },
         {
           "id": "4320cb6d2aec739e",
           "title": "D4 mid-run source drift stops before a business write",
-          "line": 341
+          "line": 354
         },
         {
           "id": "504c7a1f4d1d33f1",
           "title": "D4 denied actor never queries Registry or inventory",
-          "line": 348
+          "line": 361
         },
         {
           "id": "4dec5d1ce8b71847",
           "title": "D4 repeated PLAN is durable replay, never executes tools twice",
-          "line": 355
+          "line": 368
         },
         {
           "id": "28b94f1771d9f15b",
           "title": "Opt-in actual StateGraph owns draft, observes distinct ADMIN approval and verifies one PR on same graphId",
-          "line": 367
+          "line": 380
         },
         {
           "id": "eb4fb3559faa61c5",
           "title": "Opt-in StateGraph recovers a lost commit response via same reference and no duplicate PR",
-          "line": 401
+          "line": 414
         }
       ],
       "declarations": [
         {
           "line": 236,
-          "title": "D4 real StateGraph stocktake: dynamic Registry tools and persisted 12/9 L analysis",
+          "title": "D4 real StateGraph holds uncertain legacy stocktake before procurement analysis",
           "dynamic": false
         },
         {
-          "line": 256,
+          "line": 247,
           "title": "D4 opt-in LLM-selected independent READ executes first inside the SAME StateGraph",
           "dynamic": false
         },
         {
-          "line": 281,
+          "line": 272,
           "title": "D4 opt-in rejects an LLM WRITE tool before any procurement dispatch",
           "dynamic": false
         },
         {
-          "line": 298,
+          "line": 289,
           "title": "D4 no pending stocktake has different selected tools and no hypothetical inventory",
           "dynamic": false
         },
         {
-          "line": 307,
-          "title": "D4 pending count still proves threshold-only 3L/6L without pretending to have verified demand forecast",
+          "line": 298,
+          "title": "D4 verified inventory holds without verified demand forecast or a hypothetical stocktake",
           "dynamic": false
         },
         {
-          "line": 319,
+          "line": 310,
           "title": "D4 missing supplier never mints purchase order or approval",
           "dynamic": false
         },
         {
-          "line": 325,
+          "line": 316,
           "title": "D4 verified supplier unavailable removes reorder step and requires replanning",
           "dynamic": false
         },
         {
-          "line": 333,
+          "line": 324,
           "title": "D4 tool failure rechecks/replans at most once then HOLD",
           "dynamic": false
         },
         {
-          "line": 341,
+          "line": 332,
+          "title": "D4 failed LLM-selected supplier read preserves independent inventory reads",
+          "dynamic": false
+        },
+        {
+          "line": 354,
           "title": "D4 mid-run source drift stops before a business write",
           "dynamic": false
         },
         {
-          "line": 348,
+          "line": 361,
           "title": "D4 denied actor never queries Registry or inventory",
           "dynamic": false
         },
         {
-          "line": 355,
+          "line": 368,
           "title": "D4 repeated PLAN is durable replay, never executes tools twice",
           "dynamic": false
         },
         {
-          "line": 367,
+          "line": 380,
           "title": "Opt-in actual StateGraph owns draft, observes distinct ADMIN approval and verifies one PR on same graphId",
           "dynamic": false
         },
         {
-          "line": 401,
+          "line": 414,
           "title": "Opt-in StateGraph recovers a lost commit response via same reference and no duplicate PR",
           "dynamic": false
         }
       ],
-      "runtimeCaseCount": 13
+      "runtimeCaseCount": 14
     },
     {
       "file": "apps/agent/tests/exp-strict-acceptance-gate.test.cjs",
@@ -5060,7 +5070,7 @@
     },
     {
       "file": "apps/agent/tests/ingredient-agent-scan.test.cjs",
-      "sha256": "cb43c1582a2f72019392626ba1161797757ead5df5b4a9c673a6519a85ef47f6",
+      "sha256": "6b65cd9dec4c3e8df6cd66680a30b303b964d1f6487a42ceeb280a6ba09aea36",
       "tiers": [
         "module",
         "full"
@@ -5080,27 +5090,27 @@
         {
           "id": "ab2f58c965a824d6",
           "title": "Case 2: IngredientBatch expiring within <= 3 days logs SCAN_INGREDIENT_CRITICAL_EXPIRY and dedupes on same day",
-          "line": 290
+          "line": 291
         },
         {
           "id": "604f6befd70ca00e",
           "title": "Case 3: Low ingredient stock with no supplier or inactive supplier logs NO_SUPPLIER / SUPPLIERS_INACTIVE and creates 0 PRs",
-          "line": 346
+          "line": 347
         },
         {
           "id": "9dd301248f8893ae",
           "title": "Case 4: recommendationService.generateForIngredient falls back safely on LLM invalid supplier or error without leaking provider details",
-          "line": 401
+          "line": 402
         },
         {
           "id": "3ff90424b37352d9",
           "title": "Case 5: scanInventory with productIds resolves ingredientIds from active Recipe and scans those ingredients",
-          "line": 425
+          "line": 426
         },
         {
-          "id": "3263fcf96fe5a9fe",
-          "title": "Case 6: ingredientService.recordWaste triggers scanInventoryViaAgentService ONLY after $transaction commits, and 0 times on rollback",
-          "line": 448
+          "id": "2ffd533342a7dbd6",
+          "title": "Case 6: ingredientService.recordWaste triggers scanCommittedBusinessEvent ONLY after $transaction commits, and 0 times on rollback",
+          "line": 449
         }
       ],
       "declarations": [
@@ -5110,28 +5120,28 @@
           "dynamic": false
         },
         {
-          "line": 290,
+          "line": 291,
           "title": "Case 2: IngredientBatch expiring within <= 3 days logs SCAN_INGREDIENT_CRITICAL_EXPIRY and dedupes on same day",
           "dynamic": false
         },
         {
-          "line": 346,
+          "line": 347,
           "title": "Case 3: Low ingredient stock with no supplier or inactive supplier logs NO_SUPPLIER / SUPPLIERS_INACTIVE and creates 0 PRs",
           "dynamic": false
         },
         {
-          "line": 401,
+          "line": 402,
           "title": "Case 4: recommendationService.generateForIngredient falls back safely on LLM invalid supplier or error without leaking provider details",
           "dynamic": false
         },
         {
-          "line": 425,
+          "line": 426,
           "title": "Case 5: scanInventory with productIds resolves ingredientIds from active Recipe and scans those ingredients",
           "dynamic": false
         },
         {
-          "line": 448,
-          "title": "Case 6: ingredientService.recordWaste triggers scanInventoryViaAgentService ONLY after $transaction commits, and 0 times on rollback",
+          "line": 449,
+          "title": "Case 6: ingredientService.recordWaste triggers scanCommittedBusinessEvent ONLY after $transaction commits, and 0 times on rollback",
           "dynamic": false
         }
       ],
@@ -5139,7 +5149,7 @@
     },
     {
       "file": "apps/agent/tests/internal-auth.test.cjs",
-      "sha256": "9550043ad50a6842b05d1ac20967fb53d2c3cbc52317610e45afb15e59bae7b2",
+      "sha256": "34b4e6313d757eb6e97827b6b3990ae1be36c3d28077371cbdd7c53c14e92d32",
       "tiers": [
         "core",
         "module",
@@ -6359,7 +6369,7 @@
     },
     {
       "file": "apps/agent/tests/native-tool-planner.test.cjs",
-      "sha256": "9b6a089404382c79260d40b156885ac7851cf3da3af8c3a6394185c82a2cacdd",
+      "sha256": "6c9d345d17a6cb6548c2c659826c99df5bffb7e77ffe688f3b80eab657dc98b8",
       "tiers": [
         "module",
         "full"
@@ -6472,22 +6482,22 @@
         {
           "id": "3e10fbf962a7ade1",
           "title": "required probe refuses prose without fallback and excludes raw content from logs",
-          "line": 156
+          "line": 157
         },
         {
           "id": "3fb9a9f97a99caae",
           "title": "required policy retains multiple tools and model selects second tool",
-          "line": 174
+          "line": 175
         },
         {
           "id": "11ca1fdb04aef0d4",
           "title": "missing policy and empty required catalog fail before transport",
-          "line": 185
+          "line": 186
         },
         {
           "id": "da81e45f6024d74b",
           "title": "workflow forwards explicit optional context without executing handlers",
-          "line": 193
+          "line": 194
         }
       ],
       "declarations": [
@@ -6532,22 +6542,22 @@
           "dynamic": false
         },
         {
-          "line": 156,
+          "line": 157,
           "title": "required probe refuses prose without fallback and excludes raw content from logs",
           "dynamic": false
         },
         {
-          "line": 174,
+          "line": 175,
           "title": "required policy retains multiple tools and model selects second tool",
           "dynamic": false
         },
         {
-          "line": 185,
+          "line": 186,
           "title": "missing policy and empty required catalog fail before transport",
           "dynamic": false
         },
         {
-          "line": 193,
+          "line": 194,
           "title": "workflow forwards explicit optional context without executing handlers",
           "dynamic": false
         }
@@ -7600,7 +7610,7 @@
     },
     {
       "file": "apps/agent/tests/principal-guards.test.cjs",
-      "sha256": "f72cbedf64f9687cb7dd1cc97d9941e18c88b01cb88b3b6da988bd7b6b99f70d",
+      "sha256": "8c3cf0cda90c98020bfac0f59fb2b4e0ecdf8bcf2041eec3194b8d3de5be7b17",
       "tiers": [
         "smoke",
         "core",
@@ -7616,52 +7626,52 @@
         {
           "id": "f9be04f05524969a",
           "title": "worker scheduled/manual scans perform read-only analysis and system logs with zero purchase writes",
-          "line": 12
+          "line": 13
         },
         {
           "id": "0dd6b843d22e6da0",
           "title": "system scan requires configured identity before reading inventory",
-          "line": 20
+          "line": 24
         },
         {
           "id": "983d7b19320a1603",
           "title": "direct service writes reject unauthorized identities before dependencies",
-          "line": 27
+          "line": 31
         },
         {
           "id": "6ae3c5229cf3afd6",
           "title": "repository cannot fallback to ADMIN or write as customer",
-          "line": 35
+          "line": 39
         },
         {
           "id": "6715438ff37dc02e",
           "title": "authorized real service operations pass with mocked recommendation/persistence",
-          "line": 42
+          "line": 46
         }
       ],
       "declarations": [
         {
-          "line": 12,
+          "line": 13,
           "title": "worker scheduled/manual scans perform read-only analysis and system logs with zero purchase writes",
           "dynamic": false
         },
         {
-          "line": 20,
+          "line": 24,
           "title": "system scan requires configured identity before reading inventory",
           "dynamic": false
         },
         {
-          "line": 27,
+          "line": 31,
           "title": "direct service writes reject unauthorized identities before dependencies",
           "dynamic": false
         },
         {
-          "line": 35,
+          "line": 39,
           "title": "repository cannot fallback to ADMIN or write as customer",
           "dynamic": false
         },
         {
-          "line": 42,
+          "line": 46,
           "title": "authorized real service operations pass with mocked recommendation/persistence",
           "dynamic": false
         }
@@ -9764,7 +9774,7 @@
     },
     {
       "file": "apps/web/tests/agent-workspace.test.cjs",
-      "sha256": "136ae64a9cd5716462acb27366f5772a39dc3ddd5649b58868e71b05c630250e",
+      "sha256": "50b306e650ff3c86192c7d4b11ea4f15cb88ecc1d8089edea575086d18d031eb",
       "tiers": [
         "module",
         "full"
@@ -9852,7 +9862,7 @@
     },
     {
       "file": "apps/web/tests/auth-ui.test.cjs",
-      "sha256": "3adf19410c6332f0354f32a079005b99ee95fa83e4abb89185d638bdf87ca6f5",
+      "sha256": "95248e23aa369635ebef1c5343aed91826a24f90442e3f59220e987e310be08d",
       "tiers": [
         "core",
         "module",
@@ -9870,19 +9880,29 @@
           "line": 38
         },
         {
-          "id": "ddb0885554f4e7b7",
-          "title": "Register preserves trimming and validation; never submits invalid passwords",
+          "id": "b6b1b2f996fceceb",
+          "title": "Login maps network failures to Vietnamese notification without an inline duplicate",
           "line": 47
         },
         {
-          "id": "5c35e0f63daae7e2",
-          "title": "Auth forms retain navigation, autofill, password controls and live API errors",
-          "line": 59
+          "id": "f8900372d9b2801f",
+          "title": "Google sign-in reports credential, account and provider failures in Vietnamese",
+          "line": 56
+        },
+        {
+          "id": "ddb0885554f4e7b7",
+          "title": "Register preserves trimming and validation; never submits invalid passwords",
+          "line": 67
+        },
+        {
+          "id": "5f8cbf6c843bfa81",
+          "title": "Auth forms retain navigation and autofill; login errors are notified through toast",
+          "line": 79
         },
         {
           "id": "820ab2afde7617c6",
           "title": "Existing password visibility control preserves label, input linkage and keyboard button",
-          "line": 69
+          "line": 91
         }
       ],
       "declarations": [
@@ -9893,25 +9913,35 @@
         },
         {
           "line": 47,
+          "title": "Login maps network failures to Vietnamese notification without an inline duplicate",
+          "dynamic": false
+        },
+        {
+          "line": 56,
+          "title": "Google sign-in reports credential, account and provider failures in Vietnamese",
+          "dynamic": false
+        },
+        {
+          "line": 67,
           "title": "Register preserves trimming and validation; never submits invalid passwords",
           "dynamic": false
         },
         {
-          "line": 59,
-          "title": "Auth forms retain navigation, autofill, password controls and live API errors",
+          "line": 79,
+          "title": "Auth forms retain navigation and autofill; login errors are notified through toast",
           "dynamic": false
         },
         {
-          "line": 69,
+          "line": 91,
           "title": "Existing password visibility control preserves label, input linkage and keyboard button",
           "dynamic": false
         }
       ],
-      "runtimeCaseCount": 4
+      "runtimeCaseCount": 6
     },
     {
       "file": "apps/web/tests/design-system.test.cjs",
-      "sha256": "72262517dbbda6425a3d6ab3dd311afc62d0f92288d6ad5078528173d2f6469d",
+      "sha256": "8c2d9f24804f4a15b36cd1008756e7ac6ea0887f83bc63cdaeedb384686ab809",
       "tiers": [
         "module",
         "full"
@@ -10444,7 +10474,7 @@
     },
     {
       "file": "apps/web/tests/product-admin.test.cjs",
-      "sha256": "fa3707e9d5289439549fa3d201f71ecbc63e8d6b9e413a7c3bace6b0ad81ccec",
+      "sha256": "dbae313f54367c7db90f21d4df38e467a0173f6a726b3ce88f1be7589b03c8aa",
       "tiers": [
         "module",
         "full"
@@ -10468,32 +10498,37 @@
         {
           "id": "390d6e0cc4f1e24d",
           "title": "Product API uses configured transport, contract envelopes and exact update version; keeps null DTO classification",
-          "line": 50
+          "line": 52
         },
         {
           "id": "708922e61f1a12f0",
           "title": "Product API rejects malformed and unsuccessful responses instead of claiming success or empty data",
-          "line": 67
+          "line": 69
         },
         {
           "id": "1a76c5e421ddda58",
           "title": "Product form preserves null on edit by omitting classification, sends loaded version and allows zero price",
-          "line": 110
+          "line": 113
         },
         {
           "id": "db2d7f6f7cb4bd77",
           "title": "Product form blocks repeated submit after confirmed create and keeps explicit false classification",
-          "line": 120
+          "line": 123
+        },
+        {
+          "id": "7e3b4a0919b2c6d5",
+          "title": "Required-recipe product is saved as draft and success waits for active recipe setup",
+          "line": 135
         },
         {
           "id": "a477cc9135f0a3b3",
           "title": "Stale Product update keeps draft, requires confirmed reload and never retries with a new timestamp",
-          "line": 132
+          "line": 158
         },
         {
           "id": "ecdb7f0fa2bfcc3e",
           "title": "Duplicate SKU stays inline and retains Product draft without success notification",
-          "line": 144
+          "line": 170
         }
       ],
       "declarations": [
@@ -10508,37 +10543,42 @@
           "dynamic": false
         },
         {
-          "line": 50,
+          "line": 52,
           "title": "Product API uses configured transport, contract envelopes and exact update version; keeps null DTO classification",
           "dynamic": false
         },
         {
-          "line": 67,
+          "line": 69,
           "title": "Product API rejects malformed and unsuccessful responses instead of claiming success or empty data",
           "dynamic": false
         },
         {
-          "line": 110,
+          "line": 113,
           "title": "Product form preserves null on edit by omitting classification, sends loaded version and allows zero price",
           "dynamic": false
         },
         {
-          "line": 120,
+          "line": 123,
           "title": "Product form blocks repeated submit after confirmed create and keeps explicit false classification",
           "dynamic": false
         },
         {
-          "line": 132,
+          "line": 135,
+          "title": "Required-recipe product is saved as draft and success waits for active recipe setup",
+          "dynamic": false
+        },
+        {
+          "line": 158,
           "title": "Stale Product update keeps draft, requires confirmed reload and never retries with a new timestamp",
           "dynamic": false
         },
         {
-          "line": 144,
+          "line": 170,
           "title": "Duplicate SKU stays inline and retains Product draft without success notification",
           "dynamic": false
         }
       ],
-      "runtimeCaseCount": 8
+      "runtimeCaseCount": 9
     },
     {
       "file": "apps/web/tests/product-form-admin-route-guard.test.cjs",
@@ -10827,7 +10867,7 @@
     },
     {
       "file": "apps/web/tests/staff-po-receipt-ui-contract.test.cjs",
-      "sha256": "4b102b910d9362f55eb6208aaec1c5269b24ea2459bec56dcb47d64f779e4129",
+      "sha256": "fa23564b223265fabdedfc87db43825f0b0ce21aaf016900efb12b7ed342d6ad",
       "tiers": [
         "module",
         "full"
@@ -10945,7 +10985,7 @@
     },
     {
       "file": "apps/web/tests/stocktake-admin.test.cjs",
-      "sha256": "3e58a3951c47747dc8f0246250c9500826d09b1f1a82c7341497db3974362fdd",
+      "sha256": "7eda070d2278296e6b50ccd052b6af915d5bc8650d44edb4e0181b8427180e5b",
       "tiers": [
         "module",
         "full"
@@ -10958,33 +10998,33 @@
       "cases": [
         {
           "id": "c2319ebfa2608eac",
-          "title": "Contract maps create/get/count/submit/approve/reject/reopen without number cursor conversion",
+          "title": "Contract maps list/get/count/submit/approve/reject/reopen without number cursor conversion",
           "line": 14
         },
         {
           "id": "a58f442ab4c62944",
           "title": "Self approval, count zero, conflict and uncertainty are distinguished",
-          "line": 27
+          "line": 28
         },
         {
           "id": "bd74edc3bb0d1302",
           "title": "Stocktake UI preserves stable retry intent and uses verified reason categories",
-          "line": 38
+          "line": 39
         }
       ],
       "declarations": [
         {
           "line": 14,
-          "title": "Contract maps create/get/count/submit/approve/reject/reopen without number cursor conversion",
+          "title": "Contract maps list/get/count/submit/approve/reject/reopen without number cursor conversion",
           "dynamic": false
         },
         {
-          "line": 27,
+          "line": 28,
           "title": "Self approval, count zero, conflict and uncertainty are distinguished",
           "dynamic": false
         },
         {
-          "line": 38,
+          "line": 39,
           "title": "Stocktake UI preserves stable retry intent and uses verified reason categories",
           "dynamic": false
         }
@@ -11040,5 +11080,5 @@
       "runtimeCaseCount": 3
     }
   ],
-  "runtimeCaseCount": 952
+  "runtimeCaseCount": 956
 }

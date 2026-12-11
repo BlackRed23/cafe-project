@@ -112,6 +112,7 @@ export function evaluatePlanning(raw: unknown, now: Date): PlanningResult {
             per.forecastConfidence !== undefined && per.forecastConfidence !== risk.forecastConfidence ||
             per.demandWindowDays !== undefined && per.demandWindowDays !== risk.demandWindowDays ||
             per.observedConsumptionMovements !== undefined && per.observedConsumptionMovements !== risk.observedConsumptionMovements ||
+            per.forecast !== undefined && !isDeepStrictEqual(per.forecast, risk.forecast) ||
             per.pendingStocktakes !== undefined && per.pendingStocktakes !== risk.pendingStocktakes ||
             per.backendReadAt !== undefined && per.backendReadAt !== risk.asOf ||
             per.outstandingPurchaseRequestsTruncated !== undefined &&

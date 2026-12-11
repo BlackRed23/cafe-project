@@ -1,16 +1,16 @@
 import { z } from 'zod';
 import { ALLOWED_PRODUCT_UNITS } from '../../common/units';
 
-// unitSchema excludes 'ly' by design — only units in ALLOWED_PRODUCT_UNITS are accepted.
-// ALLOWED_PRODUCT_UNITS = ['gói', 'hộp', 'thùng', 'bao', 'kg', 'gram', 'chai']
-const unitSchema = z.enum(ALLOWED_PRODUCT_UNITS, {
-    message: 'Unit is not supported.'
+// Supplier packs and canonical inventory units; exclude prepared drink units.
+const unitSchema = z.enum([...ALLOWED_PRODUCT_UNITS, 'g', 'ml', 'lít', 'piece', 'lon', 'cái'] as const, {
+    message: 'Đơn vị tính không được hỗ trợ.'
 });
 
 // ─── Supplier ────────────────────────────────────────────────────────────────
 
 // Base object schema WITHOUT any .refine() / .superRefine() so that .partial()
 // can be safely called on it later.
+const orderCostSchema = z.number().int().min(0, 'Chi phí không được âm.').max(99999999999999, 'Giá trị vượt giới hạn.').nullable().optional();
 const supplierBaseSchema = z.object({
     name: z
         .string()
@@ -37,7 +37,12 @@ const supplierBaseSchema = z.object({
         .max(1000, 'Address must be at most 1000 characters.')
         .optional()
         .nullable(),
-    status: z.enum(['ACTIVE', 'INACTIVE']).optional()
+    status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+    shippingFee: orderCostSchema,
+    minimumOrderValue: orderCostSchema,
+    freeShippingThreshold: orderCostSchema,
+    neverFreeShipping: z.boolean().optional(),
+    paymentTerms: z.string().trim().max(500, 'Điều khoản thanh toán tối đa 500 ký tự.').nullable().optional()
 });
 
 // create: no extra refinements needed beyond field-level validation
@@ -58,20 +63,23 @@ const supplierProductBaseSchema = z.object({
     supplierId: z.string().trim().min(1, 'Supplier is required.'),
     productId: z.string().trim().min(1, 'Product is required.'),
     price: z.coerce.number().min(0, 'Price must be greater than or equal to 0.'),
+    termsBasis: z.literal('PURCHASE_UNIT').optional(),
     supplierSku: z.string().trim().optional().nullable(),
     minOrderQuantity: z.coerce
         .number()
         .int()
         .min(1, 'Min order quantity must be at least 1.')
         .optional(),
-    leadTimeDays: z.coerce
-        .number()
-        .int()
-        .min(0, 'Lead time days must be greater than or equal to 0.')
-        .optional(),
+    leadTimeDays: z.preprocess(
+        value => value === null || (typeof value === 'string' && !value.trim()) ? undefined : value,
+        z.coerce.number({ message: 'Vui lòng nhập thời gian giao hàng dự kiến (số ngày).' })
+            .int('Thời gian giao hàng phải là số nguyên.')
+            .min(0, 'Thời gian giao hàng không được âm.')
+            .max(2147483647, 'Thời gian giao hàng vượt giới hạn cho phép.')
+            .optional()
+    ),
     isPreferred: z.coerce.boolean().optional(),
-    // Conversion spec fields — all three must be provided together or all omitted.
-    // 'ly' is not in ALLOWED_PRODUCT_UNITS so it is rejected automatically.
+    // Backend derives the target from the actual inventory item.
     purchaseUnit: unitSchema.optional().nullable(),
     conversionQuantity: z.coerce
         .number()
@@ -87,23 +95,35 @@ const validateConversionFields = (
         purchaseUnit?: string | null;
         conversionQuantity?: number | null;
         conversionTargetUnit?: string | null;
+        termsBasis?: 'PURCHASE_UNIT';
+        price?: number;
+        minOrderQuantity?: number;
+        leadTimeDays?: number;
     },
     ctx: z.RefinementCtx
 ) => {
     const hasAny = Boolean(
         data.purchaseUnit || data.conversionQuantity || data.conversionTargetUnit
     );
-    const hasAll = Boolean(
-        data.purchaseUnit && data.conversionQuantity && data.conversionTargetUnit
-    );
+    const hasAll = Boolean(data.purchaseUnit && data.conversionQuantity);
 
     if (hasAny && !hasAll) {
         ctx.addIssue({
             code: 'custom',
             message:
-                'Nếu nhập quy cách, vui lòng nhập đủ đơn vị nhập hàng, số lượng quy đổi và đơn vị tồn kho nhận được.',
+                'Vui lòng nhập đơn vị đặt hàng và số lượng trong mỗi đơn vị.',
             path: ['conversionQuantity']
         });
+    }
+    if (data.termsBasis === 'PURCHASE_UNIT') {
+        if (!hasAny && !hasAll)
+            ctx.addIssue({ code: 'custom', message: 'Vui lòng nhập quy cách đặt hàng.', path: ['conversionQuantity'] });
+        if (data.price == null || !Number.isFinite(data.price) || data.price <= 0)
+            ctx.addIssue({ code: 'custom', message: 'Vui lòng nhập giá mỗi đơn vị đặt hàng lớn hơn 0.', path: ['price'] });
+        if (!Number.isSafeInteger(data.minOrderQuantity) || data.minOrderQuantity! <= 0)
+            ctx.addIssue({ code: 'custom', message: 'Vui lòng nhập số lượng đặt tối thiểu là số nguyên lớn hơn 0.', path: ['minOrderQuantity'] });
+        if (data.leadTimeDays === undefined)
+            ctx.addIssue({ code: 'custom', message: 'Vui lòng nhập thời gian giao hàng dự kiến (số ngày).', path: ['leadTimeDays'] });
     }
 };
 

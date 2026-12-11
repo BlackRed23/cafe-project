@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ALLOWED_PRODUCT_UNITS } from '../../common/units';
 
-const unitSchema = z.enum(ALLOWED_PRODUCT_UNITS, {
+const unitSchema = z.enum([...ALLOWED_PRODUCT_UNITS, 'ly', 'lon', 'cái'] as const, {
     message: 'Unit is not supported.'
 });
 
@@ -33,9 +33,11 @@ export const createProductSchema = z.object({
     expiry_info: z.string().trim().optional().nullable()
 });
 
-export const updateProductSchema = createProductSchema.partial().extend({
+export const updateProductFieldsSchema = createProductSchema.partial().extend({
     expectedUpdatedAt: z.string().datetime({ offset: true })
-}).refine((data) => Object.keys(data).some(key => key !== 'expectedUpdatedAt'), {
+});
+
+export const updateProductSchema = updateProductFieldsSchema.refine((data) => Object.keys(data).some(key => key !== 'expectedUpdatedAt'), {
     message: 'At least one field is required.'
 });
 

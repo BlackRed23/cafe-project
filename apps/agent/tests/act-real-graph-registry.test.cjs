@@ -14,6 +14,12 @@ try{
     ({AgentWorkflow,MockAgentRepository}=require('../fixtures/agent-workflow.ts'));
     ({createToolRegistry}=require('../src/tools/registry/tool-registry.ts'));
 }finally{if(previous)Module._extensions['.ts']=previous;else delete Module._extensions['.ts'];}
+const originalActFlag=process.env.AGENT_ACT_READ_EXECUTION;
+process.env.AGENT_ACT_READ_EXECUTION='YES';
+process.on('exit',()=>{
+    if(originalActFlag===undefined)delete process.env.AGENT_ACT_READ_EXECUTION;
+    else process.env.AGENT_ACT_READ_EXECUTION=originalActFlag;
+});
 const tools=[{name:'getIngredientAvailability',input:{ingredientId:'milk'},version:'1.0.0'},
     {name:'getIngredientBatches',input:{ingredientId:'milk'},version:'1.0.0'}];
 async function fixture({failAvailability,failBatches,deny=false}={}){
@@ -75,7 +81,9 @@ test('ACT GRAPH-05: INVALID_OUTPUT fails closed in Graph and persisted audit',as
     const r=await f.agent.runLangGraph(f.request);
     assert.equal(r.status,'HELD_POLICY');assert.equal(f.availabilityCalls,1);
     assert.equal(f.batchCalls,0);assert.equal(f.writeCalls,0);
-    assert.ok(r.trace.some(e=>e.node==='allowlisted_tools'&&e.status==='TOOL_REJECTED'&&e.code==='INVALID_OUTPUT'));
+    assert.ok(r.trace.some(e=>e.node==='act_executor'&&e.status==='ACT_HELD'&&e.code==='INVALID_OUTPUT'));
+    assert.ok(r.trace.some(e=>e.node==='observation'&&e.status==='OBS_FAILED'&&e.code==='INVALID_OUTPUT'));
+    assert.ok(r.trace.some(e=>e.node==='allowlisted_tools'&&e.status==='ACT_HELD'&&e.code==='INVALID_OUTPUT'));
     assert.equal(f.repo.snapshot().graphRuns[r.graphId].status,'HELD_POLICY');
 });
 test('ACT GRAPH-06: replay same requestId does not invoke duplicate reads',async()=>{
@@ -100,7 +108,9 @@ test('ACT GRAPH-09: second read fails after first verified, checkpoint HOLD and 
     assert.equal(f.availabilityCalls,1);assert.equal(f.batchCalls,1);
     assert.equal(f.writeCalls,0);
     assert.ok(r.trace.some(e=>e.node==='tool_registry'&&e.tool==='getIngredientAvailability'));
-    assert.ok(r.trace.some(e=>e.node==='allowlisted_tools'&&e.status==='TOOL_REJECTED'&&e.code==='NOT_FOUND'));
+    assert.ok(r.trace.some(e=>e.node==='act_executor'&&e.status==='ACT_HELD'&&e.code==='NOT_FOUND'));
+    assert.ok(r.trace.some(e=>e.node==='observation'&&e.status==='OBS_FAILED'&&e.code==='NOT_FOUND'));
+    assert.ok(r.trace.some(e=>e.node==='allowlisted_tools'&&e.status==='ACT_HELD'&&e.code==='NOT_FOUND'));
     assert.equal(r.trace.some(e=>e.node==='backend_execution'),false);
     const saved=f.repo.snapshot().graphRuns[r.graphId];
     assert.equal(saved.status,'HELD_POLICY');assert.deepEqual(saved.trace,r.trace);

@@ -134,7 +134,8 @@ export const createVNPayUrl = (input: CreateVNPayUrlInput): CreateVNPayUrlResult
 
     const signData = buildVNPaySignData(vnpParams);
     const secureHash = signVNPayParams(vnpParams, config.hashSecret);
-    const payUrl = `${config.url}?${signData}&vnp_SecureHash=${encodeURIComponent(secureHash)}`;
+    const separator = config.url.includes('?') ? '&' : '?';
+    const payUrl = `${config.url}${separator}${signData}&vnp_SecureHash=${encodeURIComponent(secureHash)}`;
 
     return {
         payUrl,

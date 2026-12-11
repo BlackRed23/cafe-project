@@ -35,7 +35,7 @@ export const ProductListPage: React.FC = () => {
   const [sortBy, setSortBy] = useState("default");
   
   const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 8;
+  const itemsPerPage = 9;
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -140,6 +140,9 @@ export const ProductListPage: React.FC = () => {
   // Pagination Logic
   const totalItems = processedProducts.length;
   const totalPages = Math.ceil(totalItems / itemsPerPage);
+  if (currentPage > Math.max(totalPages, 1)) {
+    setCurrentPage(Math.max(totalPages, 1));
+  }
   const startIndex = (currentPage - 1) * itemsPerPage;
   const endIndex = Math.min(startIndex + itemsPerPage, totalItems);
   const paginatedProducts = processedProducts.slice(startIndex, endIndex);

@@ -21,6 +21,7 @@ function evaluate(file, dependencies) {
     return exports;
 }
 const { HttpError } = evaluate('common/http-error.ts', {});
+const { packagedStockBalance } = evaluate('../../../packages/database/src/inventory-alert.ts', { 'node:crypto': require('node:crypto'), '@prisma/client': require('@prisma/client') });
 
 function fixture({ quantity = 20, reservedStock = 5, batchQuantity = 20, expirationDate = "2099-01-01", failAt } = {}) {
     let state = {
@@ -124,7 +125,8 @@ for (const delta of [4, -4, -15]) {
         const f = fixture();
         const result = await f.repo.adjustStock(f.stale, delta, 'count', 'admin', 'batch');
         const s = f.state();
-        assert.equal(result.quantity, 20 + delta);
+        assert.equal(result.inventory.quantity, 20 + delta);
+        assert.equal(result.replayed, false);
         assert.equal(s.batches[0].quantity, 20 + delta);
         assert.equal(s.inventory.reservedStock, 5);
         assert.equal(s.history[0].quantity, delta);
@@ -215,12 +217,13 @@ test('adjust validator preserves explicit batch selection and rejects empty ID',
 
 function loadService(repository, effects) {
     return evaluate('modules/inventory/inventory.service.ts', {
-        '@cafe-project/database': { prisma: {}, InventoryTransactionType: {} },
+        'node:crypto': require('node:crypto'),
+        '@cafe-project/database': { prisma: {}, InventoryTransactionType: {}, packagedStockBalance },
         '../../common/http-error': { HttpError },
         './inventory.repository': { inventoryRepository: repository },
         '../agent/agent.client': {
             createAgentLogViaAgentService: async () => { effects.push('log'); },
-            scanInventoryViaAgentService: async () => { effects.push('scan'); }
+            scanCommittedBusinessEvent: async () => { effects.push('scan'); }
         }
     });
 }
@@ -234,7 +237,7 @@ test('service passes batch ID and leaves stale-snapshot rejection to repository;
     };
     const service = loadService({
         findById: async () => ({ ...updated, quantity: 0 }),
-        adjustStock: async (...input) => { args = input; return updated; }
+        adjustStock: async (...input) => { args = input; return { inventory: updated, replayed: false }; }
     }, effects);
     const result = await service.adjustInventory({ inventoryId: 'inv', batchId: 'batch', quantity: -2 }, 'admin');
     assert.equal(args[4], 'batch');
@@ -255,11 +258,14 @@ test('inventory listing never provisions missing inventory or emits Agent writes
     let inventoryWrites = 0;
     const effects = [];
     const service = evaluate('modules/inventory/inventory.service.ts', {
+        'node:crypto': require('node:crypto'),
         '@cafe-project/database': { prisma: {
             purchaseRequestItem: { findMany: async () => [] },
-            inventoryTransaction: { groupBy: async () => [] },
+            $transaction: async callback => callback({}),
             supplierProduct: { findMany: async () => [] }
-        }, InventoryTransactionType: {} },
+        }, InventoryTransactionType: {},
+        demandWindow: (asOf, days) => ({ windowStart: new Date(asOf.getTime() - days * 86400000), windowEnd: asOf }),
+        readDemandLedger: async (_tx, kind, ids) => { assert.equal(kind, 'PRODUCT'); assert.equal(ids.length, 0); return { rows: [] }; } },
         '../../common/http-error': { HttpError },
         './inventory.repository': { inventoryRepository: {
             createMissingForActiveProducts: async () => { inventoryWrites++; throw new Error('GET must not provision stock'); },
@@ -267,7 +273,7 @@ test('inventory listing never provisions missing inventory or emits Agent writes
         } },
         '../agent/agent.client': {
             createAgentLogViaAgentService: async () => { effects.push('log'); },
-            scanInventoryViaAgentService: async () => { effects.push('scan'); }
+            scanCommittedBusinessEvent: async () => { effects.push('scan'); }
         }
     });
     assert.equal((await service.getInventories()).length, 0);
@@ -298,7 +304,9 @@ test('inventory HTTP routes preserve ADMIN-only writes before persistence (in-pr
         '../../common/validate': evaluate('common/validate.ts', { './response': response }),
         '../auth/auth.middleware': auth,
         './inventory.controller': controllers,
-        './inventory.validator': validators
+        './inventory.validator': validators,
+        './inventory-adjustment.service': { reconcileStock: async () => { throw Error('Unexpected reconciliation'); } },
+        '../../common/response': response
     });
     const app = express();
     app.use(express.json());

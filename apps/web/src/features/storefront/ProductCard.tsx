@@ -12,7 +12,7 @@ interface ProductCardProps {
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }) => {
-  const imgUrl = [product.imageUrl, product.image_url].find((url) => typeof url === "string" && url.trim())?.trim();
+  const imgUrl = product.imageUrl?.trim();
   const [failedImage, setFailedImage] = useState<string | undefined>();
   const isActive = product.isActive !== false && product.is_active !== false;
   const isOutOfStock = isProductOutOfStock(product);
@@ -44,7 +44,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }
             </span>
           </div>
         )}
-        <div className="absolute inset-0 z-20 bg-[#150d0a]/80 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col items-center justify-center p-5 text-center text-white pointer-events-none">
+        {imgUrl && failedImage !== imgUrl && (
+          <div className="absolute inset-0 z-20 bg-[#150d0a]/80 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col items-center justify-center p-5 text-center text-white pointer-events-none">
           <h4 className="font-bold font-serif text-base sm:text-lg mb-2 line-clamp-2 break-words [overflow-wrap:anywhere]">{product.name}</h4>
           {product.description && (
             <p className="text-[11px] sm:text-xs text-white/90 line-clamp-4 break-words [overflow-wrap:anywhere] leading-relaxed font-light max-w-[90%]">
@@ -59,7 +60,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }
             <Eye size={12} />
             Xem chi tiết
           </span>
-        </div>
+          </div>
+        )}
       </Link>
 
       {/* Product Info */}

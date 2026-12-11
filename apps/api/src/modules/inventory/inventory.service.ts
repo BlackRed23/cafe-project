@@ -1,9 +1,9 @@
 import { HttpError } from '../../common/http-error';
-import { prisma } from '@cafe-project/database';
+import { prisma, Prisma, demandWindow, readDemandLedger, readVerifiedDemandLedger, consumedLedgerQuantity, DemandHistoryError, packagedStockBalance } from '@cafe-project/database';
 import { inventoryRepository, type InventoryRecord, type InventoryTransactionRecord } from './inventory.repository';
 import type { AdjustInventoryInput, ImportInventoryInput, UpdateThresholdInput } from './inventory.validator';
-import { InventoryTransactionType } from '@cafe-project/database';
-import { scanInventoryViaAgentService, createAgentLogViaAgentService } from '../agent/agent.client';
+import { scanCommittedBusinessEvent, createAgentLogViaAgentService } from '../agent/agent.client';
+import { randomUUID } from 'node:crypto';
 export type InventoryStatus = 'OUT_OF_STOCK' | 'LOW_STOCK' | 'IN_STOCK';
 
 export type ThresholdWarning = {
@@ -56,6 +56,13 @@ export type InventoryTransactionDto = {
     createdBy: string | null;
     createdByEmail: string | null;
     createdAt: Date;
+    referenceType?: string | null;
+    referenceId?: string | null;
+    orderItemId?: string | null;
+    saleProductId?: string | null;
+    saleProductName?: string | null;
+    saleQuantity?: number | null;
+    saleUnit?: string | null;
 };
 
 export type InventoryMutationDto = {
@@ -80,16 +87,10 @@ const getStatus = (availableStock: number, minThreshold: number): InventoryStatu
 };
 
 const toInventoryDto = (inventory: InventoryRecord): InventoryDto => {
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-
     const batches = inventory.batches ?? [];
-    const sellableQuantity = batches.reduce((sum: number, batch) => {
-        if (batch.quantity > 0 && new Date(batch.expirationDate) >= startOfToday) {
-            return sum + batch.quantity;
-        }
-        return sum;
-    }, 0);
+    const balance = packagedStockBalance({ ...inventory, batches });
+    const sellableQuantity = balance.eligible;
+    const availableStock = balance.valid ? balance.available : 0;
 
     return {
         id: inventory.id,
@@ -102,12 +103,12 @@ const toInventoryDto = (inventory: InventoryRecord): InventoryDto => {
         quantity: inventory.quantity,
         stock: inventory.quantity,
         reservedStock: inventory.reservedStock,
-        availableStock: inventory.quantity - inventory.reservedStock,
+        availableStock,
         sellableQuantity,
         minThreshold: inventory.minThreshold,
         minStock: inventory.minThreshold,
         unit: inventory.unit,
-        status: getStatus(inventory.quantity - inventory.reservedStock, inventory.minThreshold),
+        status: getStatus(availableStock, inventory.minThreshold),
         createdAt: inventory.createdAt,
         updatedAt: inventory.updatedAt,
         batches
@@ -247,7 +248,7 @@ const getThresholdWarnings = (inputThreshold: number, leadTimeDemand: number, re
     return warnings;
 };
 
-export const getInventories = async (): Promise<InventoryDto[]> => {
+export const getInventories = async (salesAsOf = new Date()): Promise<InventoryDto[]> => {
     const inventories = await inventoryRepository.findMany();
 
     const openPRs = await prisma.purchaseRequestItem.findMany({
@@ -270,24 +271,20 @@ export const getInventories = async (): Promise<InventoryDto[]> => {
         }
     }
 
-    const productIds = inventories.map(inv => inv.productId);
+    const productIds = inventories.filter(inv => inv.product.requiresRecipe === false).map(inv => inv.productId);
     const salesWindowDays = 30;
     const bufferDays = 2;
     const delayBufferDays = 2;
-    const salesWindowStart = new Date();
-    salesWindowStart.setDate(salesWindowStart.getDate() - salesWindowDays);
-
-    const salesGroups = await prisma.inventoryTransaction.groupBy({
-        by: ['productId'],
-        where: {
-            productId: { in: productIds },
-            type: { in: [InventoryTransactionType.ORDER, InventoryTransactionType.SIMULATE_SALE] },
-            createdAt: { gte: salesWindowStart }
-        },
-        _sum: { quantity: true }
-    });
-
-    const salesMap = new Map<string | null, number>(salesGroups.map((g) => [g.productId, Math.abs(Number(g._sum.quantity ?? 0))]));
+    const { windowStart: salesWindowStart, windowEnd } = demandWindow(salesAsOf, salesWindowDays);
+    const salesHistory = await prisma.$transaction(tx =>
+        readDemandLedger(tx, 'PRODUCT', productIds, salesWindowStart, windowEnd),
+        { isolationLevel: 'RepeatableRead', timeout: 4000 });
+    const salesMap = new Map<string, Prisma.Decimal>();
+    for (const row of salesHistory.rows) {
+        if (row.productId) {
+            salesMap.set(row.productId, (salesMap.get(row.productId) ?? new Prisma.Decimal(0)).minus(row.quantity));
+        }
+    }
 
     const supplierProducts = await prisma.supplierProduct.findMany({
         where: {
@@ -307,7 +304,17 @@ export const getInventories = async (): Promise<InventoryDto[]> => {
     return inventories.map(inv => {
         const dto = toInventoryDto(inv);
         const openPR = openPRMap.get(inv.id);
-        
+        const requestFields = {
+            hasOpenPurchaseRequest: !!openPR,
+            openPurchaseRequestId: openPR?.id,
+            openPurchaseRequestCode: openPR?.requestNumber,
+            openPurchaseRequestStatus: openPR?.status
+        };
+        // Keep physical inventory visible. An incomplete demand history must
+        // not produce an apparently verified suggested threshold.
+        if (inv.product.requiresRecipe !== false || salesHistory.truncated ||
+            salesHistory.unverifiedItemIds.has(inv.productId)) return { ...dto, ...requestFields };
+
         const totalSalesInWindow = Number(salesMap.get(inv.productId) ?? 0);
         const avgDailySales = totalSalesInWindow / salesWindowDays;
         const baseDailySales = avgDailySales > 0 ? avgDailySales : 1;
@@ -322,10 +329,7 @@ export const getInventories = async (): Promise<InventoryDto[]> => {
 
         return {
             ...dto,
-            hasOpenPurchaseRequest: !!openPR,
-            openPurchaseRequestId: openPR?.id,
-            openPurchaseRequestCode: openPR?.requestNumber,
-            openPurchaseRequestStatus: openPR?.status,
+            ...requestFields,
             safetyStock,
             leadTimeDemand,
             recommendedThreshold
@@ -339,11 +343,44 @@ export const getInventoryById = async (id: string): Promise<InventoryDto> => {
 
 export const getInventoryTransactions = async (): Promise<InventoryTransactionDto[]> => {
     const transactions = await inventoryRepository.findTransactions();
+    // Order ingredient movements store orderItemId, not a productId. Resolve
+    // the original sold product once for the entire read, without inferring
+    // from timestamps, today's recipe, or free-text transaction reasons.
+    const orderItemIds = [...new Set(transactions
+        .filter(row => row.ingredientId && row.referenceType === 'Order' && row.orderItemId)
+        .map(row => row.orderItemId!))];
+    const orderItems = orderItemIds.length
+        ? await prisma.orderItem.findMany({
+            where: { id: { in: orderItemIds } },
+            select: { id: true, productId: true, quantity: true, product: { select: { name: true, servingUnit: true } } }
+        })
+        : [];
+    const itemsById = new Map(orderItems.map(item => [item.id, item]));
 
-    return transactions.map(toTransactionDto);
+    return transactions.map(row => {
+        const orderItem = row.referenceType === 'Order' && row.orderItemId
+            ? itemsById.get(row.orderItemId) : undefined;
+        const isRecipeSimulation = Boolean(row.ingredientId && row.referenceType === 'SimulateSaleRecipe' &&
+            row.referenceId && row.productId && row.product?.name);
+        const simulatedCups = isRecipeSimulation
+            ? /\[sim-cups:(\d+)\]/.exec(row.reason || '') : null;
+        const dto = toTransactionDto(row);
+        return {
+            ...dto,
+            referenceType: row.referenceType,
+            referenceId: row.referenceId,
+            orderItemId: row.orderItemId,
+            saleProductId: orderItem?.productId ?? (isRecipeSimulation ? row.productId : null),
+            saleProductName: orderItem?.product.name ?? (isRecipeSimulation ? row.product?.name ?? null : null),
+            saleQuantity: orderItem?.quantity ??
+                (simulatedCups && Number(simulatedCups[1]) > 0 ? Number(simulatedCups[1]) : null),
+            saleUnit: orderItem?.product.servingUnit ?? (isRecipeSimulation ? row.product?.servingUnit ?? null : null)
+        };
+    });
 };
 
 export const importInventory = async (input: ImportInventoryInput, userId: string): Promise<InventoryMutationDto> => {
+    const eventId = randomUUID();
     const inventory = await ensureInventoryExists(input.inventoryId);
     const stockBefore = inventory.quantity;
     let importQuantity = input.quantity ?? 0;
@@ -387,11 +424,11 @@ export const importInventory = async (input: ImportInventoryInput, userId: strin
         throw new HttpError(400, 'Số lượng phải lớn hơn 0.');
     }
 
-    const updatedInventory = await inventoryRepository.importStock(inventory, importQuantity, appendConversionNote(normalizeNote(input.note), conversionNote), userId, input.batchCode, input.expirationDate);
+    const updatedInventory = await inventoryRepository.importStock(inventory, importQuantity, appendConversionNote(normalizeNote(input.note), conversionNote), userId, input.batchCode, input.expirationDate, eventId);
     const dto = toInventoryDto(updatedInventory);
-    const availableStockAfter = dto.quantity - dto.reservedStock;
-    const isLow = availableStockAfter < dto.minThreshold;
-    const isWarning = availableStockAfter === dto.minThreshold;
+    const availableStockAfter = dto.availableStock;
+    const isLow = dto.minThreshold > 0 && availableStockAfter <= dto.minThreshold;
+    const isWarning = dto.minThreshold > 0 && availableStockAfter > dto.minThreshold && availableStockAfter <= dto.minThreshold * 1.5;
 
     createAgentLogViaAgentService({
         action: 'INVENTORY_IMPORTED',
@@ -412,25 +449,19 @@ export const importInventory = async (input: ImportInventoryInput, userId: strin
         creator: userId ? { connect: { id: userId } } : undefined
     }).catch(console.error);
 
-    scanInventoryViaAgentService({
-        productIds: [inventory.productId],
-        triggerType: 'INVENTORY_IMPORTED',
-        sourceType: 'INVENTORY',
-        sourceId: inventory.id,
-        note: 'Inventory imported'
-    }, userId).catch((error) => {
+    scanCommittedBusinessEvent('INVENTORY_IMPORTED', eventId, userId).catch((error) => {
         console.error('[AI_AGENT] Failed to scan inventory after inventory import', error);
     });
 
     let message = 'Nhập kho thành công. Đủ hàng.';
     if (isLow) message = 'Số lượng sau nhập vẫn chưa đủ an toàn.';
-    else if (isWarning) message = 'Nhập kho thành công nhưng đang chạm ngưỡng.';
+    else if (isWarning) message = 'Nhập kho thành công nhưng tồn khả dụng vẫn ở mức sắp hết.';
 
     const warningsArr: ThresholdWarning[] = [];
     if (isLow) {
         warningsArr.push({ level: 'warning', message: 'Số lượng sau nhập vẫn chưa đủ an toàn.' });
     } else if (isWarning) {
-        warningsArr.push({ level: 'warning', message: 'Nhập kho thành công nhưng đang chạm ngưỡng.' });
+        warningsArr.push({ level: 'warning', message: 'Nhập kho thành công nhưng tồn khả dụng vẫn ở mức sắp hết.' });
     }
 
     return {
@@ -449,18 +480,19 @@ export const importInventory = async (input: ImportInventoryInput, userId: strin
 };
 
 export const adjustInventory = async (input: AdjustInventoryInput, userId: string): Promise<InventoryMutationDto> => {
+    const eventId = randomUUID();
     const inventory = await ensureInventoryExists(input.inventoryId);
 
     if (input.quantity === 0) {
         throw new HttpError(400, 'Số lượng điều chỉnh không được bằng 0.');
     }
 
-    const updatedInventory = await inventoryRepository.adjustStock(inventory, input.quantity, normalizeNote(input.note), userId, input.batchId);
+    const { inventory: updatedInventory } = await inventoryRepository.adjustStock(inventory, input.quantity, normalizeNote(input.note), userId, input.batchId, eventId);
     const dto = toInventoryDto(updatedInventory);
 
-    const availableStockAfter = dto.quantity - dto.reservedStock;
-    const isLow = availableStockAfter < dto.minThreshold;
-    const isWarning = availableStockAfter === dto.minThreshold;
+    const availableStockAfter = dto.availableStock;
+    const isLow = dto.minThreshold > 0 && availableStockAfter <= dto.minThreshold;
+    const isWarning = dto.minThreshold > 0 && availableStockAfter > dto.minThreshold && availableStockAfter <= dto.minThreshold * 1.5;
 
     createAgentLogViaAgentService({
         action: 'INVENTORY_ADJUSTED',
@@ -481,21 +513,14 @@ export const adjustInventory = async (input: AdjustInventoryInput, userId: strin
         creator: userId ? { connect: { id: userId } } : undefined
     }).catch(console.error);
 
-    if (availableStockAfter <= dto.minThreshold || input.quantity < 0) {
-        scanInventoryViaAgentService({
-            productIds: [inventory.productId],
-            triggerType: 'INVENTORY_ADJUSTED',
-            sourceType: 'INVENTORY',
-            sourceId: inventory.id,
-            note: 'Inventory adjusted below threshold or downward'
-        }, userId).catch((error) => {
-            console.error('[AI_AGENT] Failed to scan inventory after inventory adjustment', error);
-        });
-    }
+    // Positive adjustments also reset the red episode when stock recovers.
+    scanCommittedBusinessEvent('INVENTORY_ADJUSTED', eventId, userId).catch((error) => {
+        console.error('[AI_AGENT] Failed to scan inventory after inventory adjustment', error);
+    });
 
     let message = 'Điều chỉnh thành công. Đủ hàng.';
-    if (isLow) message = 'Số lượng sau điều chỉnh thấp hơn ngưỡng, cần nhập hàng.';
-    else if (isWarning) message = 'Số lượng sau điều chỉnh chạm ngưỡng.';
+    if (isLow) message = 'Tồn khả dụng sau điều chỉnh đã chạm hoặc thấp hơn ngưỡng, cần xem xét nhập hàng.';
+    else if (isWarning) message = 'Tồn khả dụng sau điều chỉnh ở mức sắp hết.';
 
     const warningsArr: ThresholdWarning[] = [];
     if (isLow) warningsArr.push({ level: 'warning', message: 'Số lượng sau điều chỉnh thấp hơn ngưỡng, cần nhập hàng.' });
@@ -517,9 +542,18 @@ export const updateInventoryThreshold = async (input: UpdateThresholdInput): Pro
         throw new HttpError(400, 'Ngưỡng không được âm.');
     }
 
-    const suggestion = await getInventoryThresholdSuggestion(input.inventoryId);
+    let warnings: ThresholdWarning[];
+    try {
+        const suggestion = await getInventoryThresholdSuggestion(input.inventoryId);
+        warnings = getThresholdWarnings(input.minThreshold, suggestion.leadTimeDemand, suggestion.recommendedThreshold);
+    } catch (error) {
+        // A missing/unverified demand history prevents an automatic suggestion,
+        // not the manager's existing manual threshold-setting operation.
+        if (!(error instanceof HttpError) || error.statusCode !== 409 ||
+            !['DEMAND_PROVENANCE_UNVERIFIED', 'DEMAND_HISTORY_TRUNCATED', 'DEMAND_SUBJECT_UNSUPPORTED'].includes(error.code ?? '')) throw error;
+        warnings = [{ level: 'warning', message: 'Lưu ngưỡng do người quản lý thiết lập; chưa có đề xuất ngưỡng từ lịch sử tiêu hao đã xác minh.' }];
+    }
     const updatedInventory = await inventoryRepository.updateThreshold(inventory, input.minThreshold);
-    const warnings = getThresholdWarnings(input.minThreshold, suggestion.leadTimeDemand, suggestion.recommendedThreshold);
     const dto = toInventoryDto(updatedInventory);
 
     return {
@@ -531,8 +565,10 @@ export const updateInventoryThreshold = async (input: UpdateThresholdInput): Pro
     };
 };
 
-export const getInventoryThresholdSuggestion = async (inventoryId: string) => {
+export const getInventoryThresholdSuggestion = async (inventoryId: string, salesAsOf = new Date()) => {
     const inventory = await ensureInventoryExists(inventoryId);
+    if (inventory.product.requiresRecipe !== false)
+        throw new HttpError(409, 'Chỉ tính ngưỡng nhập cho sản phẩm quản lý kho trực tiếp.', 'DEMAND_SUBJECT_UNSUPPORTED');
     const salesWindowDays = 30;
     const bufferDays = 2;
     const delayBufferDays = 2;
@@ -543,19 +579,16 @@ export const getInventoryThresholdSuggestion = async (inventoryId: string) => {
     const leadTimeDays = primarySupplierProduct?.leadTimeDays || 3;
     const effectiveLeadTimeDays = leadTimeDays + delayBufferDays;
 
-    const salesWindowStart = new Date();
-    salesWindowStart.setDate(salesWindowStart.getDate() - salesWindowDays);
+    const { windowStart: salesWindowStart, windowEnd } = demandWindow(salesAsOf, salesWindowDays);
+    const salesTransactions = await prisma.$transaction(tx =>
+        readVerifiedDemandLedger(tx, 'PRODUCT', inventory.productId, salesWindowStart, windowEnd),
+        { isolationLevel: 'RepeatableRead', timeout: 4000 }).catch(error => {
+            if (error instanceof DemandHistoryError) throw new HttpError(409,
+                'Chưa đủ dữ liệu tiêu hao đã xác minh để đề xuất ngưỡng tồn kho.', error.code);
+            throw error;
+        });
 
-    const salesTransactions = await prisma.inventoryTransaction.aggregate({
-        where: {
-            productId: inventory.productId,
-            type: { in: [InventoryTransactionType.ORDER, InventoryTransactionType.SIMULATE_SALE] },
-            createdAt: { gte: salesWindowStart }
-        },
-        _sum: { quantity: true }
-    });
-
-    const totalSalesInWindow = Math.abs(Number(salesTransactions._sum.quantity ?? 0));
+    const totalSalesInWindow = consumedLedgerQuantity(salesTransactions).toNumber();
     const avgDailySales = totalSalesInWindow / salesWindowDays;
     const baseDailySales = avgDailySales > 0 ? avgDailySales : 1;
     
@@ -587,7 +620,7 @@ export const getInventoryThresholdSuggestion = async (inventoryId: string) => {
         currentStock: inventory.quantity,
         stock: inventory.quantity,
         reservedStock: inventory.reservedStock,
-        availableStock: inventory.quantity - inventory.reservedStock,
+        availableStock: toInventoryDto(inventory).availableStock,
         currentThreshold: inventory.minThreshold,
         salesWindowDays,
         totalSalesInWindow,

@@ -91,16 +91,7 @@ export const inventoryRepository = {
             where: {
                 product: {
                     isActive: true,
-                    recipes: {
-                        none: {
-                            isActive: true
-                        }
-                    },
-                    category: {
-                        name: {
-                            not: 'Thức uống pha chế'
-                        }
-                    }
+                    requiresRecipe: false
                 }
             },
             include: inventoryInclude,
@@ -143,7 +134,7 @@ export const inventoryRepository = {
         }));
     },
 
-    async importStock(inventory: InventoryRecord, quantity: number, note: string | null, userId: string, batchCode?: string, expirationDate?: string): Promise<InventoryRecord> {
+    async importStock(inventory: InventoryRecord, quantity: number, note: string | null, userId: string, batchCode?: string, expirationDate?: string, eventId?: string): Promise<InventoryRecord> {
         assertStockDelta(quantity, true);
         const expiry = expirationDate ? new Date(expirationDate) : null;
         if (!expiry || !Number.isFinite(expiry.getTime())) {
@@ -180,6 +171,8 @@ export const inventoryRepository = {
                     performedBy: userId,
                     type: InventoryTransactionType.IMPORT,
                     quantity,
+                    referenceType: 'InventoryImport',
+                    referenceId: eventId,
                     reason: note,
                     legacyBatchId: batch.id
                 }
@@ -198,22 +191,47 @@ export const inventoryRepository = {
         });
     },
 
-    async adjustStock(inventory: InventoryRecord, quantity: number, note: string | null, userId: string, batchId?: string): Promise<InventoryRecord> {
+    async adjustStock(inventory: InventoryRecord, quantity: number, note: string | null, userId: string, batchId?: string, eventId?: string,
+        reconciliation?: { requestKey: string; expectedQuantity: number; expectedUpdatedAt: string }): Promise<{ inventory: InventoryRecord; replayed: boolean }> {
         assertStockDelta(quantity);
         if (!batchId) {
             throw new HttpError(409, 'Cần chọn lô để điều chỉnh; tồn kho không có lô cần được đối soát trước.');
         }
         return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             await tx.$queryRaw`SELECT "id" FROM "Inventory" WHERE "id" = ${inventory.id} FOR UPDATE`;
-            const current = await tx.inventory.findUnique({ where: { id: inventory.id } });
+            const current = await tx.inventory.findUnique({ where: { id: inventory.id }, include: inventoryInclude });
             if (!current) throw new HttpError(404, 'Không tìm thấy tồn kho.');
+            if (reconciliation) {
+                const prior = await tx.inventoryTransaction.findUnique({ where: { idempotencyKey: reconciliation.requestKey } });
+                if (prior) {
+                    if (prior.referenceId !== eventId || prior.productId !== current.productId ||
+                        prior.legacyBatchId !== batchId || prior.performedBy !== userId) {
+                        throw new HttpError(409, 'Mã yêu cầu đã được sử dụng cho nội dung khác.');
+                    }
+                    return { inventory: current, replayed: true };
+                }
+                if (current.product.requiresRecipe !== false || !current.product.isActive || current.product.deletedAt) {
+                    throw new HttpError(409, 'Chỉ đối chiếu sản phẩm đóng gói quản lý tồn trực tiếp.');
+                }
+                if (current.updatedAt.toISOString() !== reconciliation.expectedUpdatedAt ||
+                    (current.batches ?? []).reduce((sum, row) => sum + row.quantity, 0) !== current.quantity) {
+                    throw new HttpError(409, 'Tồn kho đã thay đổi hoặc không khớp tổng lô. Hãy tải lại và kiểm đếm.');
+                }
+            }
             const batch = await tx.inventoryBatch.findFirst({ where: { id: batchId, inventoryId: current.id } });
             if (!batch) throw new HttpError(400, 'Lô không thuộc tồn kho cần điều chỉnh.');
+            if (reconciliation && batch.quantity !== reconciliation.expectedQuantity) {
+                throw new HttpError(409, 'Tồn lô đã thay đổi. Hãy kiểm đếm lại.');
+            }
             if (!Number.isFinite(new Date(batch.expirationDate).getTime()) || new Date(batch.expirationDate).getTime() <= Date.now()) {
                 throw new HttpError(409, 'Lô đã hết hạn hoặc không có hạn hợp lệ; cần đối soát riêng.');
             }
             if (current.quantity + quantity < current.reservedStock || current.quantity + quantity < 0 || batch.quantity + quantity < 0) {
                 throw new HttpError(409, 'Điều chỉnh vượt tồn kho khả dụng hoặc số lượng của lô.');
+            }
+            if (reconciliation && (current.batches ?? []).filter(row => row.expirationDate.getTime() > Date.now())
+                .reduce((sum, row) => sum + row.quantity, 0) + quantity < current.reservedStock) {
+                throw new HttpError(409, 'Điều chỉnh làm thiếu hàng đang giữ cho đơn.');
             }
 
             // Evaluate reservation protection in the UPDATE as well as under the row lock.
@@ -236,6 +254,9 @@ export const inventoryRepository = {
                     performedBy: userId,
                     type: InventoryTransactionType.ADJUSTMENT,
                     quantity,
+                    referenceType: 'InventoryAdjustment',
+                    referenceId: eventId,
+                    idempotencyKey: reconciliation?.requestKey,
                     reason: note,
                     legacyBatchId: batch.id
                 }
@@ -250,7 +271,7 @@ export const inventoryRepository = {
                 throw new Error('Inventory update failed.');
             }
 
-            return updatedInventory;
+            return { inventory: updatedInventory, replayed: false };
         });
     },
 

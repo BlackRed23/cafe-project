@@ -15,7 +15,6 @@ import systemSettingRoutes from './modules/system-setting/system-setting.route';
 import { productSupplierRoutes, supplierProductRoutes, supplierRoutes } from './modules/supplier/supplier.route';
 import userRoutes from './modules/user/user.route';
 import dashboardRoutes from './modules/dashboard/dashboard.route';
-import uploadRoutes from './modules/upload/upload.route';
 import { env } from './common/env';
 import { errorHandler } from './common/error-handler';
 import { observeHttp } from './common/http-observability';
@@ -78,7 +77,6 @@ app.use('/api/simulate-sale', simulateSaleRoutes);
 app.use('/api/system-settings', systemSettingRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/dashboard', dashboardRoutes);
-app.use('/api/upload', uploadRoutes);
 app.use('/api/ingredient-batches', ingredientBatchRoutes);
 app.use('/api/stocktakes', stocktakeRoutes);
 app.get('/health', (_req: Request, res: Response) => {

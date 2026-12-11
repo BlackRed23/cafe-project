@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '@cafe-project/database';
 
 /** Internal Agent HTTP denial evidence. Never stores service tokens or raw URL. */
-export type AgentSecurityDenial = 'INVALID_INTERNAL_TOKEN' | 'INTERNAL_PRINCIPAL_FORBIDDEN';
+export type AgentSecurityDenial = 'INVALID_INTERNAL_TOKEN' | 'INTERNAL_PRINCIPAL_FORBIDDEN' |
+    'BUSINESS_EVENT_UNVERIFIED';
 
 export async function recordAgentInternalDenial(
     reasonCode: AgentSecurityDenial, method: unknown

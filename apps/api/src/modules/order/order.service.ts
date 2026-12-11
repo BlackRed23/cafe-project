@@ -9,7 +9,7 @@ import type {
     OrderFiltersInput,
     OrderStatusInput
 } from './order.validator';
-import { scanInventoryViaAgentService, createAgentLogViaAgentService } from '../agent/agent.client';
+import { createAgentLogViaAgentService } from '../agent/agent.client';
 
 export type OrderDto = ReturnType<typeof toOrderDto>;
 
@@ -343,7 +343,7 @@ export const updateOrderStatus = async (id: string, input: OrderStatusInput, use
             createAgentLogViaAgentService({
                 action: 'ORDER_COMPLETED',
                 result: 'SUCCESS',
-                reasoning: `Đơn hàng ${updatedOrder.id.slice(-6)} đã hoàn thành. Tồn kho thật đã được trừ.`,
+                reasoning: `Đơn hàng ${updatedOrder.id.slice(-6)} đã hoàn thành.`,
                 input: {
                     orderId: updatedOrder.id,
                     orderNumber: updatedOrder.id,
@@ -351,19 +351,11 @@ export const updateOrderStatus = async (id: string, input: OrderStatusInput, use
                     triggerType: 'ORDER_COMPLETED'
                 },
                 output: {
-                    description: `Đơn hàng ${updatedOrder.id.slice(-6)} đã hoàn thành. Tồn kho thật đã được trừ.`
+                    description: `Đơn hàng ${updatedOrder.id.slice(-6)} đã hoàn thành.`
                 },
                 creator: userId ? { connect: { id: userId } } : undefined
             }).catch(console.error);
 
-            scanInventoryViaAgentService({
-                productIds,
-                triggerType: 'ORDER_COMPLETED',
-                sourceType: 'ORDER',
-                sourceId: id
-            }, userId).catch((error) => {
-                console.error('[AI_AGENT] Failed to scan inventory after order completed', error);
-            });
         }
 
         return toOrderDto(updatedOrder, true);

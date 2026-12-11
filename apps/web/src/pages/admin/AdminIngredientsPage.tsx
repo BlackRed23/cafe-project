@@ -2,6 +2,9 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { ingredientsApi } from "../../api/ingredients.api";
 import { agentLogsApi } from "../../api/agentLogs.api";
+import { agentWorkspaceApi } from "../../api/agentWorkspace.api";
+import type { WorkflowRunEvidence } from "../../features/agent/agentWorkspace.types";
+import { WorkflowEvidenceDetail } from "./AdminAgentWorkspacePage";
 import type { AgentLog } from "../../types/agentLog.types";
 import type {
   Ingredient,
@@ -17,6 +20,7 @@ import { Modal } from "../../components/common/Modal";
 import { EmptyState } from "../../components/common/EmptyState";
 import { ErrorState } from "../../components/common/ErrorState";
 import { ingredientPatch, ingredientError, availableStock } from "../../features/ingredients/ingredientFeedback";
+import { knownAgentReasonText, purchasingConditionText, runStatusLabel } from "../../features/agent/agentWorkspace.presentation";
 import "../../features/ingredients/ingredients.css";
 import { lotError, lotImportExpiryError } from "../../features/inventory/lotFeedback";
 import { useRef } from "react";
@@ -42,6 +46,12 @@ const WASTE_REASON_LABELS: Record<WasteReason, string> = {
   CUSTOMER_CANCELLED: "Khách hủy sau khi pha",
 };
 
+const INGREDIENTS_PAGE_SIZE = 50;
+const PACKAGE_UNITS = ['c\u00e1i', 'ly', 'chai', 'lon', 'h\u1ed9p', 'g\u00f3i', 'bao', 'th\u00f9ng', 'vi\u00ean'] as const;
+const UNIT_NAMES: Record<string, string> = { g: 'g (gram)', kg: 'kg (kilogram)', ml: 'ml (mililít)', l: 'l (lít)' };
+const availableImportUnits=(base:string):string[]=>[...new Set([base,...(base==='g'?['kg']:base==='ml'?['l']:base==='kg'?['g']:base==='l'?['ml']:[]),...PACKAGE_UNITS])];
+const packagingConversion=(base:string,unit:string)=>base!==unit && PACKAGE_UNITS.some(x=>x===unit);
+
 export const AdminIngredientsPage: React.FC = () => {
   const toast = useToast();
   const { isAdmin } = useAuth();
@@ -52,6 +62,7 @@ export const AdminIngredientsPage: React.FC = () => {
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [currentPage, setCurrentPage] = useState(1);
   const [onlyLowStock, setOnlyLowStock] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -72,6 +83,7 @@ export const AdminIngredientsPage: React.FC = () => {
   const [importTarget, setImportTarget] = useState<Ingredient | null>(null);
   const [importQty, setImportQty] = useState("");
   const [importUnit, setImportUnit] = useState("");
+  const [packFactor, setPackFactor] = useState("");
   const [importCostMode, setImportCostMode] = useState<"unitCost" | "totalCost">("totalCost");
   const [importCostVal, setImportCostVal] = useState("");
   const [importBatchCode, setImportBatchCode] = useState("");
@@ -90,9 +102,44 @@ export const AdminIngredientsPage: React.FC = () => {
   const [submittingWaste, setSubmittingWaste] = useState(false);
 
   // AI Agent Scan state
+  const scanLock = useRef(false);
   const [isScanningAgent, setIsScanningAgent] = useState(false);
   const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [historyTarget, setHistoryTarget] = useState<{ id: string; name: string } | null>(null);
+  const [historyResult, setHistoryResult] = useState<{ ingredientId: string; runs: WorkflowRunEvidence[]; error: boolean } | null>(null);
+  const [historyAuditId, setHistoryAuditId] = useState("");
+  useEffect(() => {
+    if (!historyTarget || !isAdmin) return;
+    let active = true;
+    const ingredientId = historyTarget.id;
+    agentWorkspaceApi.workflowRuns(ingredientId).then(data => {
+      if (!active) return;
+      const runs = data.runs.filter(run => run.ingredients.some(item => item.id === ingredientId));
+      setHistoryResult({ ingredientId, runs, error: false });
+      setHistoryAuditId(runs[0]?.auditId ?? "");
+    }).catch(() => {
+      if (active) setHistoryResult({ ingredientId, runs: [], error: true });
+    });
+    return () => { active = false; };
+  }, [historyTarget, isAdmin]);
+  const historyRun = historyResult?.ingredientId === historyTarget?.id
+    ? historyResult?.runs.find(run => run.auditId === historyAuditId) : undefined;
   const [scanResults, setScanResults] = useState<AgentLog[]>([]);
+  const [scanEvidence, setScanEvidence] = useState<{
+    ingredientName: string;
+    baseUnit?: string;
+    forecast?: WorkflowRunEvidence['perception'][number];
+    stockoutBeforeLeadTime?: boolean;
+    sessionId?: string;
+    status?: string;
+    graphId?: string;
+    reason?: string;
+    checkpointDurable?: boolean;
+    registeredBackendReads?: number;
+    proposalId?: string;
+    conditions?: string[];
+    stock?: { stockBase: string; targetBase: string; shortageBase: string };
+  } | null>(null);
   const [scanSummary, setScanSummary] = useState<{
     createdCount: number;
     duplicateCount: number;
@@ -125,14 +172,18 @@ export const AdminIngredientsPage: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [loadData]);
 
-  const handleScanIngredients = async () => {
+  const handleScanIngredients = useCallback(async (ingredient: Ingredient) => {
+    if (!isAdmin || !ingredient.isActive || scanLock.current) return;
+    scanLock.current = true;
     setIsScanningAgent(true);
     setScanModalOpen(false);
+    setScanEvidence(null);
     toast.info("AI Agent đang quét kho nguyên liệu pha chế...");
     try {
       const res = await agentLogsApi.scanInventory({
         triggerType: "MANUAL_ADMIN_SCAN",
         scope: "INGREDIENT",
+        ingredientIds: [ingredient.id],
       });
 
       if (res.cooldownRemainingSeconds) {
@@ -142,6 +193,54 @@ export const AdminIngredientsPage: React.FC = () => {
 
       if (res.activeScanSessionId) {
         toast.warning("AI Agent đang thực hiện phiên quét khác, vui lòng chờ hoàn tất.");
+        return;
+      }
+
+      const graphLog = (res.results || []).find(log => log.action.startsWith("AGENT_LANGGRAPH_"));
+      if (res.graph || graphLog || res.sessionStatus?.startsWith("GRAPH_")) {
+        const reason = graphLog?.reason;
+        setScanEvidence({
+          ingredientName: ingredient.name,
+          baseUnit: ingredient.baseUnit,
+          sessionId: res.scanSessionId,
+          status: res.sessionStatus,
+          graphId: res.graph?.id,
+          reason: reason && /^[A-Z0-9_]{1,100}$/.test(reason) ? reason : undefined,
+          checkpointDurable: res.graph?.checkpointDurable,
+          registeredBackendReads: res.graph?.registeredBackendReads,
+          proposalId: res.graph?.proposalReference?.proposalId,
+          conditions: [...new Set([
+            ...(res.graph?.d4Recommendation?.reasons ?? []),
+            ...(res.graph?.d4Recommendation?.reviewWarnings ?? [])
+          ])].filter(code => /^[A-Z0-9_]{1,100}$/.test(code)),
+          stock: res.graph?.d4Recommendation?.confirmed ?? undefined,
+        });
+        setScanResults(graphLog ? [graphLog] : []);
+        setScanModalOpen(true);
+        if (res.scanSessionId && res.graph?.id) {
+          const graphId = res.graph.id;
+          try {
+            const evidence = await agentWorkspaceApi.workflowRuns(ingredient.id);
+            const run = evidence.runs.find(item => item.graphId === graphId && item.scanSessionId === res.scanSessionId);
+            const forecast = run?.perception.find(item => item.ingredientId === ingredient.id);
+            if (forecast) setScanEvidence(current => current?.sessionId === res.scanSessionId && current
+              ? { ...current, forecast, stockoutBeforeLeadTime: run?.stockoutBeforeLeadTime } : current);
+          } catch { /* Keep the scan result; do not invent historical forecast data. */ }
+        }
+        if (res.sessionStatus === "GRAPH_READONLY_VERIFIED") {
+          toast.success("Đã xác minh phiên phân tích chỉ đọc. Xem nhật ký AI Agent.");
+        } else if (res.sessionStatus === "AWAITING_APPROVAL") {
+          toast.info("Đề xuất đang chờ người quản lý xem xét.");
+        } else if (reason === "PROVIDER_UNAVAILABLE") {
+          toast.warning("Dịch vụ mô hình AI tạm thời không khả dụng. Chưa xác nhận được việc sử dụng công cụ.");
+        } else {
+          toast.info("Đã nhận trạng thái phiên phân tích. Xem nhật ký trước khi kết luận nghiệp vụ.");
+        }
+        await loadData();
+        return;
+      }
+      if ((res.results || []).some(log => log.reason === "AI_DISABLED" || log.result === "SKIPPED_DISABLED")) {
+        toast.warning("AI Agent đang tắt trong cài đặt hệ thống; chưa thực hiện phân tích.");
         return;
       }
 
@@ -189,7 +288,8 @@ export const AdminIngredientsPage: React.FC = () => {
         failedCount > 0;
 
       if (res.agentWarning) {
-        toast.warning("Không kết nối được AI Agent service.");
+        const warningLog = (res.results || []).find(log => log.action === "AGENT_SERVICE_UNAVAILABLE");
+        toast.warning(knownAgentReasonText(warningLog?.reason) || "Chưa xác nhận được kết quả AI Agent. Kiểm tra nhật ký trước khi quét lại.");
       } else if (createdCount > 0) {
         toast.success(`AI Agent đã tạo ${createdCount} phiếu yêu cầu nhập nguyên liệu.`);
         setScanModalOpen(true);
@@ -212,11 +312,12 @@ export const AdminIngredientsPage: React.FC = () => {
     } catch (err) {
       toast.error(ingredientError(err) || "AI Agent quét nguyên liệu thất bại.");
     } finally {
+      scanLock.current = false;
       setIsScanningAgent(false);
       window.dispatchEvent(new CustomEvent("refresh-notifications"));
       window.dispatchEvent(new CustomEvent("agent-logs-updated"));
     }
-  };
+  }, [isAdmin, loadData, toast]);
 
   const openCreateModal = () => {
     setFormError("");
@@ -232,7 +333,7 @@ export const AdminIngredientsPage: React.FC = () => {
     setFormOpen(true);
   };
 
-  const openEditModal = (ing: Ingredient) => {
+  const openEditModal = useCallback((ing: Ingredient) => {
     setFormError("");
     setActive(ing.isActive);
     setEditingIng(ing);
@@ -244,7 +345,7 @@ export const AdminIngredientsPage: React.FC = () => {
     setMinThreshold(String(ing.minThreshold));
     setShelfLifeDays(ing.shelfLifeDays ? String(ing.shelfLifeDays) : "");
     setFormOpen(true);
-  };
+  }, []);
 
   const handleSaveIngredient = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -286,17 +387,18 @@ export const AdminIngredientsPage: React.FC = () => {
     }
   };
 
-  const openImportModal = (ing: Ingredient) => {
+  const openImportModal = useCallback((ing: Ingredient) => {
     if (importIntent.current) return;
     setImportTarget(ing);
     setImportQty("");
     setImportUnit(ing.baseUnit);
+    setPackFactor("");
     setImportCostMode("totalCost");
     setImportCostVal("");
     setImportBatchCode("");
     setImportExpiry('');
     setImportNote("");
-  };
+  }, []);
 
   const handleImportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -314,17 +416,29 @@ export const AdminIngredientsPage: React.FC = () => {
       return;
     }
 
+    const chosenUnit=importUnit||importTarget.baseUnit;
+    const packaged=packagingConversion(importTarget.baseUnit,chosenUnit);
+    const factor=Number(packFactor);
+    if(packaged && (!packFactor.trim()||!Number.isFinite(factor)||factor<=0)){toast.error("Vui lòng nhập quy cách cho 1 "+chosenUnit+".");return;}
+    const unrounded=qty*factor;
+    if(packaged&&(!Number.isFinite(unrounded)||unrounded<=0||unrounded>99999999999.999||Math.abs(unrounded*1000-Math.round(unrounded*1000))>0.0001)){toast.error("Số lượng quy đổi không hợp lệ hoặc vượt 3 chữ số thập phân.");return;}
+    const baseQuantity=packaged?Math.round(unrounded*1000)/1000:qty;
+    const conversionNote=packaged?"Quy cách: 1 "+chosenUnit+" = "+factor+" "+importTarget.baseUnit+"; "+qty+" "+chosenUnit+" = "+baseQuantity+" "+importTarget.baseUnit+".":"";
+    const fullNote=[conversionNote,importNote.trim()].filter(Boolean).join(" | ");
+    if(fullNote.length>1000){toast.error("Ghi chú và quy cách vượt 1000 ký tự.");return;}
+    const convertedCost=packaged&&importCostMode==="unitCost"?cost*qty:cost;
+    if(!Number.isFinite(convertedCost)||convertedCost<0){toast.error("Chi phí quy đổi không hợp lệ.");return;}
     submitLock.current = true;
     setSubmittingImport(true);
     try {
       const payload = {
         requestId: crypto.randomUUID(),
-        quantity: qty,
-        unit: importUnit || importTarget.baseUnit,
-        ...(importCostMode === "totalCost" ? { totalCost: cost } : { unitCost: cost }),
+        quantity: packaged?baseQuantity:qty,
+        unit: packaged?importTarget.baseUnit:chosenUnit,
+        ...(packaged?{totalCost:convertedCost}:importCostMode==="totalCost"?{totalCost:cost}:{unitCost:cost}),
         batchCode: importBatchCode.trim() || undefined,
         expirationDate: importExpiry || undefined,
-        note: importNote.trim() || undefined,
+        note: fullNote || undefined,
       };
       importIntent.current ??= { ingredientId: importTarget.id, payload };
       const res = await ingredientsApi.importStock(importIntent.current.ingredientId, importIntent.current.payload);
@@ -351,14 +465,14 @@ export const AdminIngredientsPage: React.FC = () => {
     }
   };
 
-  const openWasteModal = (ing: Ingredient) => {
+  const openWasteModal = useCallback((ing: Ingredient) => {
     setConfirmedWaste(false);
     setWasteTarget(ing);
     setWasteQty("");
     setWasteReason("EXPIRED");
     setWasteBatchId("");
     setWasteNote("");
-  };
+  }, []);
 
   const handleWasteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -395,6 +509,117 @@ export const AdminIngredientsPage: React.FC = () => {
     }
   };
 
+  // Render one page only, then keep the rows stable while editing a separate form.
+  const pageCount = Math.max(1, Math.ceil(ingredients.length / INGREDIENTS_PAGE_SIZE));
+  const displayedPage = Math.min(currentPage, pageCount);
+  const pageIngredients = React.useMemo(
+    () => ingredients.slice((displayedPage - 1) * INGREDIENTS_PAGE_SIZE, displayedPage * INGREDIENTS_PAGE_SIZE),
+    [ingredients, displayedPage]
+  );
+  const ingredientRows = React.useMemo(() => pageIngredients.map((ing) => (
+                  <tr key={ing.id} className="hover:bg-slate-50/60 transition-colors">
+                    <td className="py-3.5 px-4">
+                      <p className="font-bold text-slate-800">{ing.name}</p>
+                      <span className="text-xs text-slate-400 font-mono">
+                        {ing.sku} • ĐV chuẩn: {ing.baseUnit}
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-semibold text-slate-700">
+                      {ing.quantity.toLocaleString("vi-VN")} {ing.baseUnit}
+                    </td>
+                    <td className="py-3.5 px-4 text-right text-amber-700 font-medium">
+                      {ing.reserved.toLocaleString("vi-VN")} {ing.baseUnit}
+                    </td>
+                    <td className="ingredients-available py-3.5 px-4 text-right font-bold text-slate-900">
+                      {availableStock(ing).toLocaleString("vi-VN")} {ing.baseUnit}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-semibold text-amber-800">
+                      {ing.costPerBaseUnit.toLocaleString("vi-VN", {
+                        minimumFractionDigits: 0,
+                        maximumFractionDigits: 4,
+                      })}
+                      đ / {ing.baseUnit}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-bold text-emerald-700">
+                      {formatCurrency(ing.stockValue)}
+                    </td>
+                    <td className="py-3.5 px-4 text-center">
+                      {ing.status === "OUT_OF_STOCK" ? (
+                        <span className="ingredients-status ingredients-status-danger px-2.5 py-1 rounded-full text-xs font-bold">
+                          Hết hàng
+                        </span>
+                      ) : ing.status === "LOW_STOCK" ? (
+                        <span className="ingredients-status ingredients-status-warning px-2.5 py-1 rounded-full text-xs font-bold">
+                          Sắp hết (&le; {ing.minThreshold})
+                        </span>
+                      ) : (
+                        <span className="ingredients-status ingredients-status-success px-2.5 py-1 rounded-full text-xs font-bold">
+                          Đủ hàng
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          onClick={() => openImportModal(ing)}
+                          title="Nhập kho có giá vốn"
+                          className="ingredients-row-action ingredients-import px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
+                        >
+                          <PackagePlus size={14} /> Nhập
+                        </button>
+                        <button
+                          onClick={() => openWasteModal(ing)}
+                          title="Ghi nhận hao hụt"
+                          className="ingredients-row-action ingredients-waste px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
+                        >
+                          <Flame size={14} /> Hao hụt
+                        </button>
+                        {isAdmin && ing.isActive && (
+                          <button
+                            type="button"
+                            disabled={isScanningAgent}
+                            onClick={() => void handleScanIngredients(ing)}
+                            aria-label={`Quét AI nguyên liệu ${ing.name}`}
+                            title="Quét nguyên liệu bằng AI Agent"
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--admin-line)] bg-[var(--admin-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--admin-ink)] transition-colors hover:border-[var(--admin-accent)] hover:bg-[var(--admin-panel)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--admin-accent)] disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
+                          >
+                            <Bot size={14} /> Quét AI
+                          </button>
+                        )}
+                        {isAdmin && (
+                          <button type="button"
+                            onClick={() => { setHistoryResult(null); setHistoryAuditId(""); setHistoryTarget({ id: ing.id, name: ing.name }); }}
+                            aria-label={`Xem kết quả quét AI đã lưu của ${ing.name}`}
+                            title="Xem lại kết quả phân tích đã lưu"
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--admin-line)] px-2.5 py-1.5 text-xs font-semibold text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]">
+                            <Eye size={14} /> Kết quả AI
+                          </button>
+                        )}
+                        {isAdmin && (
+                          <button
+                            onClick={() => openEditModal(ing)}
+                            aria-label={`Sửa nguyên liệu ${ing.name}`}
+                            title="Sửa nguyên liệu"
+                            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                          >
+                            <Edit2 size={15} />
+                          </button>
+                        )}
+                        <Link
+                          to={`/admin/ingredients/${ing.id}`}
+                          aria-label={`Chi tiết lô và lịch sử ${ing.name}`}
+                          title="Chi tiết lô & lịch sử"
+                          className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-amber-800"
+                        >
+                          <Eye size={15} />
+                        </Link>
+                      </div>
+                    </td>
+                  </tr>
+                )),
+    [pageIngredients, isAdmin, isScanningAgent, openImportModal, openWasteModal, handleScanIngredients, openEditModal]
+  );
+
   const totalInventoryValue = ingredients.reduce((s, i) => s + (i.stockValue || 0), 0);
   const lowStockCount = ingredients.filter(
     (i) => i.status === "LOW_STOCK" || i.status === "OUT_OF_STOCK"
@@ -402,7 +627,7 @@ export const AdminIngredientsPage: React.FC = () => {
 
   return (
     <div className="inventory-workspace ingredients-workspace flex flex-col gap-5">
-      <label className="ingredient-confirm"><input type="checkbox" checked={includeInactive} onChange={e => setIncludeInactive(e.target.checked)} />Hiển thị cả nguyên liệu ngừng hoạt động</label>
+      <label className="ingredient-confirm"><input type="checkbox" checked={includeInactive} onChange={e => { setIncludeInactive(e.target.checked); setCurrentPage(1); }} />Hiển thị cả nguyên liệu ngừng hoạt động</label>
       {/* Header */}
       <div className="inventory-heading ingredients-heading flex flex-col gap-4">
         <div>
@@ -416,14 +641,7 @@ export const AdminIngredientsPage: React.FC = () => {
         </div>
         {isAdmin && (
           <div className="ingredients-actions flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={handleScanIngredients}
-              isLoading={isScanningAgent}
-              className="ingredients-agent-action flex items-center gap-1.5"
-            >
-              <Bot size={16} /> Quét nguyên liệu bằng AI Agent
-            </Button>
+            <span className="text-sm text-slate-500">Quét AI để phân tích mới; Kết quả AI để xem lại phiên đã lưu.</span>
             <Button
               onClick={openCreateModal}
               className="ingredients-create-action flex items-center gap-1.5"
@@ -495,14 +713,14 @@ export const AdminIngredientsPage: React.FC = () => {
             aria-label="Tìm nguyên liệu"
             placeholder="Tìm theo tên hoặc mã SKU nguyên liệu..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }}
           />
         </div>
         <label className="ingredients-low-stock inline-flex items-center gap-2 text-sm font-medium cursor-pointer">
           <input
             type="checkbox"
             checked={onlyLowStock}
-            onChange={(e) => setOnlyLowStock(e.target.checked)}
+            onChange={(e) => { setOnlyLowStock(e.target.checked); setCurrentPage(1); }}
             className="ingredients-stock-checkbox"
           />
           Chỉ hiện nguyên liệu chạm ngưỡng thấp
@@ -536,91 +754,30 @@ export const AdminIngredientsPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {ingredients.map((ing) => (
-                  <tr key={ing.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-3.5 px-4">
-                      <p className="font-bold text-slate-800">{ing.name}</p>
-                      <span className="text-xs text-slate-400 font-mono">
-                        {ing.sku} • ĐV chuẩn: {ing.baseUnit}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-semibold text-slate-700">
-                      {ing.quantity.toLocaleString("vi-VN")} {ing.baseUnit}
-                    </td>
-                    <td className="py-3.5 px-4 text-right text-amber-700 font-medium">
-                      {ing.reserved.toLocaleString("vi-VN")} {ing.baseUnit}
-                    </td>
-                    <td className="ingredients-available py-3.5 px-4 text-right font-bold text-slate-900">
-                      {availableStock(ing).toLocaleString("vi-VN")} {ing.baseUnit}
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-semibold text-amber-800">
-                      {ing.costPerBaseUnit.toLocaleString("vi-VN", {
-                        minimumFractionDigits: 0,
-                        maximumFractionDigits: 4,
-                      })}
-                      đ / {ing.baseUnit}
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-bold text-emerald-700">
-                      {formatCurrency(ing.stockValue)}
-                    </td>
-                    <td className="py-3.5 px-4 text-center">
-                      {ing.status === "OUT_OF_STOCK" ? (
-                        <span className="ingredients-status ingredients-status-danger px-2.5 py-1 rounded-full text-xs font-bold">
-                          Hết hàng
-                        </span>
-                      ) : ing.status === "LOW_STOCK" ? (
-                        <span className="ingredients-status ingredients-status-warning px-2.5 py-1 rounded-full text-xs font-bold">
-                          Sắp hết (&le; {ing.minThreshold})
-                        </span>
-                      ) : (
-                        <span className="ingredients-status ingredients-status-success px-2.5 py-1 rounded-full text-xs font-bold">
-                          Đủ hàng
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-4 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          onClick={() => openImportModal(ing)}
-                          title="Nhập kho có giá vốn"
-                          className="ingredients-row-action ingredients-import px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
-                        >
-                          <PackagePlus size={14} /> Nhập
-                        </button>
-                        <button
-                          onClick={() => openWasteModal(ing)}
-                          title="Ghi nhận hao hụt"
-                          className="ingredients-row-action ingredients-waste px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
-                        >
-                          <Flame size={14} /> Hao hụt
-                        </button>
-                        {isAdmin && (
-                          <button
-                            onClick={() => openEditModal(ing)}
-                            aria-label={`Sửa nguyên liệu ${ing.name}`}
-                            title="Sửa nguyên liệu"
-                            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                          >
-                            <Edit2 size={15} />
-                          </button>
-                        )}
-                        <Link
-                          to={`/admin/ingredients/${ing.id}`}
-                          aria-label={`Chi tiết lô và lịch sử ${ing.name}`}
-                          title="Chi tiết lô & lịch sử"
-                          className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-amber-800"
-                        >
-                          <Eye size={15} />
-                        </Link>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {ingredientRows}
               </tbody>
             </table>
           </div>
         )}
       </div>
+      {!isLoading && !loadError && ingredients.length > 0 && (
+        <nav aria-label="Phân trang danh sách nguyên liệu" className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ing-line)] bg-[var(--ing-paper)] px-4 py-3">
+          <p className="text-xs text-[var(--ing-muted)]">
+            Hiển thị {(displayedPage - 1) * INGREDIENTS_PAGE_SIZE + 1}–{Math.min(displayedPage * INGREDIENTS_PAGE_SIZE, ingredients.length)} / {ingredients.length} nguyên liệu
+          </p>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--ing-ink)]">
+            <button type="button" onClick={() => setCurrentPage(page => Math.max(1, page - 1))} disabled={displayedPage <= 1}
+              className="rounded-md border border-[var(--ing-line)] bg-[var(--ing-soft)] px-3 py-2 font-semibold transition-colors hover:bg-[var(--ing-paper)] disabled:cursor-not-allowed disabled:opacity-50">
+              Trang trước
+            </button>
+            <span aria-live="polite" className="tabular-nums">Trang {displayedPage} / {pageCount}</span>
+            <button type="button" onClick={() => setCurrentPage(page => Math.min(pageCount, page + 1))} disabled={displayedPage >= pageCount}
+              className="rounded-md border border-[var(--ing-line)] bg-[var(--ing-soft)] px-3 py-2 font-semibold transition-colors hover:bg-[var(--ing-paper)] disabled:cursor-not-allowed disabled:opacity-50">
+              Trang tiếp
+            </button>
+          </div>
+        </nav>
+      )}
       <p className="ingredients-table-hint">Cuộn ngang để xem đầy đủ tồn kho và thao tác.</p>
       </section>
 
@@ -663,16 +820,23 @@ export const AdminIngredientsPage: React.FC = () => {
                 <option value="cái">cái</option>
                 <option value="gói">gói</option>
                 <option value="viên">viên</option>
+                <option value="ly">ly</option>
+                <option value="chai">chai</option>
+                <option value="lon">lon</option>
+                <option value="hộp">hộp</option>
+                <option value="bao">bao</option>
+                <option value="thùng">thùng</option>
               </select>
             </div>
           </div>
-          <label className="block text-sm">Phân loại hạn dùng
+          <label className="block text-sm">Có bắt buộc theo dõi hạn sử dụng?
             <select className="w-full border rounded-lg p-2.5 mt-1" value={expiryClassification} onChange={e => setExpiryClassification(e.target.value as ExpiryClassification | '')}>
-              <option value="" disabled={!!editingIng?.expiryClassification}>Chưa phân loại — giữ nguyên dữ liệu cũ</option>
-              <option value="PERISHABLE">PERISHABLE · Dễ hỏng, bắt buộc hạn dùng</option>
-              <option value="NON_PERISHABLE">NON_PERISHABLE · Có thể không ghi hạn dùng</option>
+              <option value="" disabled={!!editingIng?.expiryClassification}>{editingIng ? "Chưa phân loại — giữ nguyên dữ liệu cũ" : "Chưa chọn — vui lòng chọn Có hoặc Không"}</option>
+              <option value="PERISHABLE">Có — bắt buộc nhập ngày hết hạn</option>
+              <option value="NON_PERISHABLE">Không — không bắt buộc nhập ngày hết hạn</option>
             </select>
           </label>
+          <p className="text-xs leading-relaxed text-[var(--ing-muted)]">Chọn Không nghĩa là không bắt buộc nhập ngày hết hạn. Nếu vẫn khai báo hạn bảo quản, hệ thống có thể tự tính ngày hết hạn cho lô nhập.</p>
           <div className="grid grid-cols-3 gap-3">
             <Input
               label={`Giá vốn / 1 ${baseUnit} (đ)`}
@@ -713,7 +877,13 @@ export const AdminIngredientsPage: React.FC = () => {
       >
         {importTarget && (
           <form onSubmit={handleImportSubmit} className="ingredient-dialog space-y-4">
-            <p className="text-sm">Phân loại: {importTarget.expiryClassification ?? 'Chưa phân loại (giữ nguyên)'}. NON_PERISHABLE có thể bỏ hạn dùng; hạn bảo quản đã lưu vẫn có thể tạo hạn dùng theo Backend. Mỗi lần nhập dùng một mã yêu cầu, giữ nguyên khi kết quả chưa rõ.</p>
+            <p className="text-sm leading-relaxed">
+              Hạn dùng: {importTarget.expiryClassification === "PERISHABLE" ? "Có — bắt buộc nhập ngày hết hạn." :
+                importTarget.expiryClassification === "NON_PERISHABLE" ? "Không — không bắt buộc nhập ngày hết hạn." :
+                  "Chưa phân loại — cần xác định chính sách trước khi nhập."}
+              {importTarget.shelfLifeDays ? " Đã lưu hạn bảo quản " + importTarget.shelfLifeDays + " ngày; hệ thống vẫn có thể tự tính hạn dùng." : ""}
+              {" "}Nếu chưa rõ kết quả nhập, hãy thử lại bằng mã yêu cầu cũ.
+            </p>
             {importUncertain && <p role="status" className="ingredient-error">Chưa rõ kết quả nhập kho. Mã yêu cầu và nội dung đã khóa; thử lại cùng mã, không tạo lần nhập mới.</p>}
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
               Tồn hiện tại: <b>{importTarget.quantity.toLocaleString("vi-VN")} {importTarget.baseUnit}</b> •
@@ -741,16 +911,22 @@ export const AdminIngredientsPage: React.FC = () => {
                 </label>
                 <select
                   value={importUnit}
-                  onChange={(e) => setImportUnit(e.target.value)}
+                  onChange={(e) => { setImportUnit(e.target.value); setPackFactor(""); }}
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
                 >
-                  <option value={importTarget.baseUnit}>{importTarget.baseUnit}</option>
-                  {importTarget.baseUnit === "g" && <option value="kg">kg (1 kg = 1000 g)</option>}
-                  {importTarget.baseUnit === "ml" && <option value="l">lít (1 l = 1000 ml)</option>}
+                  {availableImportUnits(importTarget.baseUnit).map(unit=><option key={unit} value={unit}>{UNIT_NAMES[unit]??unit}</option>)}
                 </select>
               </div>
             </div>
 
+            {packagingConversion(importTarget.baseUnit,importUnit) && (
+              <div className="rounded-md border border-[var(--ing-line)] bg-[var(--ing-soft)] p-3">
+                <label className="block text-sm font-medium">Quy cách: 1 {importUnit} = bao nhieu {importTarget.baseUnit}?
+                  <input type="number" min="0.001" step="0.001" required value={packFactor} onChange={e=>setPackFactor(e.target.value)} className="mt-2 w-full rounded-md border border-[var(--ing-line)] bg-[var(--ing-paper)] px-3 py-2.5 text-[var(--ing-ink)]" />
+                </label>
+                <p className="mt-2 text-xs leading-relaxed text-[var(--ing-muted)]">Phải nhập tỷ lệ quy đổi theo quy cách thực tế. {Number(packFactor)>0&&Number(importQty)>0&&"Quy đổi: "+importQty+" "+importUnit+" = "+(Number(importQty)*Number(packFactor)).toLocaleString("vi-VN",{maximumFractionDigits:3})+" "+importTarget.baseUnit+"."}</p>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">
@@ -913,6 +1089,22 @@ export const AdminIngredientsPage: React.FC = () => {
         )}
       </Modal>
 
+      <Modal isOpen={!!historyTarget && isAdmin} onClose={() => setHistoryTarget(null)}
+        title={`Kết quả AI đã lưu — ${historyTarget?.name ?? ""}`} size="lg">
+        <div className="space-y-3 text-sm">
+          <p>Chọn phiên phân tích để xem lại kết quả tại thời điểm quét. Thao tác này không chạy AI lần nữa và không thay đổi tồn kho.</p>
+          {historyResult?.ingredientId !== historyTarget?.id ? <p role="status">Đang tải kết quả đã lưu…</p> :
+            historyResult?.error ? <p role="alert">Không tải được kết quả. Kiểm tra kết nối hoặc quyền truy cập rồi mở lại.</p> :
+            historyResult?.runs.length ? <>
+              <label className="block font-semibold" htmlFor="ingredient-ai-history">Phiên phân tích (tối đa 30 phiên gần nhất của tài khoản này)</label>
+              <select id="ingredient-ai-history" value={historyAuditId} onChange={event => setHistoryAuditId(event.target.value)}
+                className="w-full rounded-md border border-[var(--admin-line)] bg-[var(--admin-panel)] p-2 text-[var(--admin-ink)]">
+                {historyResult.runs.map(run => <option key={run.auditId} value={run.auditId}>{formatDate(run.recordedAt)} · {runStatusLabel(run.status)}</option>)}
+              </select>
+              {historyRun && <div className="agent-workspace"><WorkflowEvidenceDetail run={historyRun} /></div>}
+            </> : <p>Chưa tìm thấy phiên phân tích đã lưu có thể đối chiếu cho nguyên liệu này.</p>}
+        </div>
+      </Modal>
       {/* AI Agent Scan Result Modal */}
       <Modal
         isOpen={scanModalOpen}
@@ -921,7 +1113,35 @@ export const AdminIngredientsPage: React.FC = () => {
         size="lg"
       >
         <div className="space-y-4 text-sm">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {scanEvidence ? (
+            <div className="space-y-2 rounded-xl border border-slate-200 p-4">
+              <p className="font-bold">{scanEvidence.ingredientName}</p>
+              <p className="font-semibold">{scanEvidence.status === "GRAPH_READONLY_HELD" || scanEvidence.status === "HELD_POLICY" ? "Agent đã dừng trước khi ra quyết định mua; xem kết quả bên dưới." : runStatusLabel(scanEvidence.status ?? null)}</p>
+              {scanEvidence.stock && <div className="space-y-1">
+                <p>Tồn có thể sử dụng: <b>{scanEvidence.stock.stockBase} {scanEvidence.baseUnit}</b></p>
+                <p>Mức tồn kho cần duy trì: <b>{scanEvidence.stock.targetBase} {scanEvidence.baseUnit}</b></p>
+                <p>Thiếu hụt trước khi đối chiếu hàng đang đặt: <b>{scanEvidence.stock.shortageBase} {scanEvidence.baseUnit}</b></p>
+                <p>Thời gian còn đủ dùng ước tính: <b>{scanEvidence.forecast?.projectedDaysRemaining == null ? "Chưa có dữ liệu đã lưu" : new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 }).format(scanEvidence.forecast.projectedDaysRemaining) + " ngày"}</b></p>
+                {scanEvidence.forecast?.forecastConfidence === "LOW" && <p className="font-medium">Lịch sử tiêu hao còn ít, dự báo có độ tin cậy thấp; chưa thể xác nhận đủ hàng cho một số ngày cụ thể.</p>}
+                {scanEvidence.stockoutBeforeLeadTime && <p className="font-medium">Có nguy cơ hết hàng trước thời điểm giao dự kiến.</p>}
+                <p className="text-xs">Mức tồn mục tiêu là lượng cần duy trì theo ngưỡng tối thiểu và chính sách dự trữ, không phải lượng được phép mua ngay.</p>
+              </div>}
+              {!!scanEvidence.conditions?.length && <div className="space-y-1">
+                <p className="font-semibold">AI Agent phát hiện và hướng xử lý cho người quản lý</p>
+                <ul className="list-disc space-y-1 pl-5">{scanEvidence.conditions.map(code => <li key={code}>{purchasingConditionText(code)}</li>)}</ul>
+                <p className="font-medium">Xem bằng chứng phân tích và đối chiếu yêu cầu nhập hàng trước khi quyết định.</p>
+              </div>}
+              {!scanEvidence.conditions?.length && scanEvidence.reason && <p>Lý do: {knownAgentReasonText(scanEvidence.reason) || "Xem Nhật ký AI Agent để kiểm tra nguyên nhân và bằng chứng."}</p>}
+              {scanEvidence.proposalId && <p>AI Agent đã tạo đề xuất nhập nguyên liệu dựa trên nhu cầu hiện tại. Đề xuất đang chờ người quản lý phê duyệt.</p>}
+              <details className="space-y-1"><summary className="cursor-pointer font-semibold">Xem mã và bằng chứng kỹ thuật</summary>
+                <p>Phiên quét: {scanEvidence.sessionId || "Chưa ghi nhận"}</p>
+                <p className="break-all">Mã phiên phân tích: {scanEvidence.graphId || "Chưa ghi nhận"}</p>
+                <p>Lưu tiến trình: {scanEvidence.checkpointDurable === true ? "Đã xác nhận lưu" : "Chưa xác nhận"}</p>
+                <p>Lượt truy vấn công cụ đã xác minh: {scanEvidence.registeredBackendReads ?? "Chưa ghi nhận"}</p>
+              </details>
+              <p className="text-xs text-slate-500">Kết quả phân tích không đồng nghĩa với việc đã phê duyệt hoặc tạo yêu cầu mua hàng.</p>
+            </div>
+          ) : <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50">
               <span className="text-xs font-bold uppercase text-emerald-700">Tạo phiếu nhập</span>
               <p className="text-xl font-black text-emerald-800 mt-1">{scanSummary.createdCount}</p>
@@ -940,7 +1160,7 @@ export const AdminIngredientsPage: React.FC = () => {
                 {scanSummary.noSupplierCount + scanSummary.failedCount}
               </p>
             </div>
-          </div>
+          </div>}
 
           <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl">
             {scanResults
@@ -968,10 +1188,13 @@ export const AdminIngredientsPage: React.FC = () => {
                         ? "Đã có PR"
                         : log.reason === "NO_SUPPLIER" || log.reason === "SUPPLIERS_INACTIVE"
                         ? "Thiếu NCC"
-                        : log.status}
+                        : log.status === "FAILED" ? "Chưa hoàn tất"
+                        : log.status === "SKIPPED" ? "Cần xem xét"
+                        : log.status === "RUNNING" ? "Đang xử lý"
+                        : log.status === "SUCCESS" ? "Đã ghi nhận" : "Chưa xác định"}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600">{log.message || log.reasoning}</p>
+                  <p className="text-xs text-slate-600">{log.action.startsWith("AGENT_LANGGRAPH_") ? knownAgentReasonText(log.reason) || "Cần xem kết quả phân tích trong nhật ký." : log.message || knownAgentReasonText(log.reason) || "Chưa có nội dung xử lý được xác minh."}</p>
                   {log.purchaseRequestId && (
                     <Link
                       to={`/admin/purchase-requests/${log.purchaseRequestId}`}
@@ -985,8 +1208,9 @@ export const AdminIngredientsPage: React.FC = () => {
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-            <Link to="/admin/agent-logs">
-              <Button variant="outline">Xem Nhật ký AI Agent</Button>
+            {scanEvidence?.proposalId && <Link to="/admin/agent"><Button variant="outline">Xem đề xuất</Button></Link>}
+            <Link to={scanEvidence?.sessionId ? `/admin/agent-logs?scanSessionId=${encodeURIComponent(scanEvidence.sessionId)}` : "/admin/agent-logs"}>
+              <Button variant="outline">Xem bằng chứng phân tích</Button>
             </Link>
             <Link to="/admin/purchase-requests">
               <Button className="bg-amber-800 hover:bg-amber-900 text-white">

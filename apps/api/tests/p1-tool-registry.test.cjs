@@ -21,7 +21,7 @@ const contracts = load('../../agent/src/tools/contracts/tool-contracts.ts', {
     zod: { z }, '../selection/tool-business-read': businessRead,
 });
 const { TOOL_CONTRACTS, ToolError } = contracts;
-const adapterDeps = { '../contracts/tool-contracts': contracts };
+const adapterDeps = { '../contracts/tool-contracts': contracts, 'node:util': require('node:util') };
 const { createReadToolAdapter } = load('../../agent/src/tools/registry/tool-registry.ts', adapterDeps);
 const available = { ingredientId: 'beans', baseUnit: 'g', quantity: 10, reserved: 2, available: 8, active: true, rowVersion: 1 };
 const batch = { ingredientId: 'beans', baseUnit: 'g', batches: [{ id: 'b', quantityRemaining: 10, expirationDate: null, receivedAt: '2026-01-01T00:00:00.000Z' }] };
@@ -37,8 +37,11 @@ function fixture(overrides = {}, create = createReadToolAdapter) {
 }
 const rejects = (promise, code) => assert.rejects(promise, e => e.code === code && e.message === code);
 
-test('P1 catalog: ten strict input/output contracts; five bound facade tools; writes absent', () => {
-    assert.equal(Object.keys(TOOL_CONTRACTS).length, 10);
+test('P1 catalog: fourteen strict input/output contracts; five bound facade tools; writes absent', () => {
+    assert.equal(Object.keys(TOOL_CONTRACTS).length, 14);
+    assert.equal(TOOL_CONTRACTS.getPurchaseDraftPlan.category, 'CALCULATION');
+    assert.equal(fixture().tools.getPurchaseDraftPlan, undefined);
+    assert.equal(TOOL_CONTRACTS.getProductInventoryEvidence.status, 'IMPLEMENTED');
     assert.equal(Object.keys(fixture().tools).length, 5);
     for (const c of Object.values(TOOL_CONTRACTS)) {
         assert.ok(c.input && c.output && c.permission && c.service && c.purpose);

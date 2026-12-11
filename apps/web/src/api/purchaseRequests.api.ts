@@ -1,5 +1,5 @@
-import { apiClient, unwrapApiData, unwrapApiField, unwrapApiList } from "./client";
-import type { PurchaseRequest, PurchaseRequestEmailPreview, PurchaseRequestItem } from "../types/purchaseRequest.types";
+import { apiClient, unwrapApiField, unwrapApiList } from "./client";
+import type { PurchaseRequest, PurchaseRequestItem } from "../types/purchaseRequest.types";
 import { fixVietnameseMojibakeText } from "../utils/textEncoding";
 
 const cleanText = (value: unknown): string =>
@@ -92,18 +92,6 @@ const normalizePurchaseRequest = (request: PurchaseRequestWire): PurchaseRequest
   };
 };
 
-const normalizeEmailPreview = (preview: PurchaseRequestEmailPreview): PurchaseRequestEmailPreview => ({
-  ...preview,
-  to: cleanOptionalText(preview.to),
-  emailTo: cleanOptionalText(preview.emailTo),
-  subject: cleanOptionalText(preview.subject),
-  emailSubject: cleanOptionalText(preview.emailSubject),
-  body: cleanOptionalText(preview.body),
-  emailBody: cleanOptionalText(preview.emailBody),
-  emailStatus: cleanOptionalText(preview.emailStatus),
-  lastEmailError: cleanOptionalText(preview.lastEmailError) ?? preview.lastEmailError,
-});
-
 export const purchaseRequestsApi = {
   getPurchaseRequests: async (params?: { status?: string }): Promise<PurchaseRequest[]> => {
     const response = await apiClient.get("/purchase-requests", { params });
@@ -132,16 +120,6 @@ export const purchaseRequestsApi = {
 
   rejectPurchaseRequest: async (id: string, payload: { reason: string }): Promise<PurchaseRequest> => {
     const response = await apiClient.patch(`/purchase-requests/${id}/reject`, payload);
-    return normalizePurchaseRequest(unwrapApiField<PurchaseRequestWire>(response.data, "purchaseRequest"));
-  },
-
-  getEmailPreview: async (id: string): Promise<PurchaseRequestEmailPreview> => {
-    const response = await apiClient.get(`/purchase-requests/${id}/email-preview`);
-    return normalizeEmailPreview(unwrapApiData<PurchaseRequestEmailPreview>(response.data));
-  },
-
-  sendEmail: async (id: string, payload: { to: string; subject: string; body: string }): Promise<PurchaseRequest> => {
-    const response = await apiClient.post(`/purchase-requests/${id}/send-email`, payload);
     return normalizePurchaseRequest(unwrapApiField<PurchaseRequestWire>(response.data, "purchaseRequest"));
   },
 

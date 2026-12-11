@@ -5,7 +5,7 @@
     "scripts": {
         "lint": "eslint --config ../../packages/eslint-config/node-eslint.config.js . --ignore-pattern tests --ignore-pattern fixtures --ignore-pattern inline-tests",
         "check-types": "tsc --noEmit",
-        "dev": "nodemon src/index.ts",
+        "dev": "nodemon --exec \"node --env-file=.env -r ts-node/register\" src/index.ts",
         "build": "tsc",
         "start": "node dist/index.js"
     },

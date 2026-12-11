@@ -394,7 +394,7 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
                   }
 
                   return (
-                    <tr key={batch.id} className={`hover:bg-slate-50 transition-colors ${rowClass}`}>
+                    <tr key={batch.id} className={`transition-colors hover:bg-[var(--admin-soft)] ${rowClass}`}>
                       <td className="px-4 py-3 font-medium text-slate-900">{batch.batchCode}</td>
                       <td className="px-4 py-3">{batch.quantity}</td>
                       <td className="px-4 py-3">{expDate.toLocaleDateString("vi-VN")}</td>

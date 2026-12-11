@@ -26,6 +26,8 @@ import { AdminDashboardPage } from "../pages/admin/AdminDashboardPage";
 import { AdminProductsPage } from "../pages/admin/AdminProductsPage";
 import { AdminProductFormPage } from "../pages/admin/AdminProductFormPage";
 import { AdminIngredientsPage } from "../pages/admin/AdminIngredientsPage";
+import { AdminInventoryPage } from "../pages/admin/AdminInventoryPage";
+import { AdminInventoryDetailPage } from "../pages/admin/AdminInventoryDetailPage";
 import { AdminIngredientDetailPage } from "../pages/admin/AdminIngredientDetailPage";
 import { AdminInventoryTransactionsPage } from "../pages/admin/AdminInventoryTransactionsPage";
 import { AdminSuppliersPage } from "../pages/admin/AdminSuppliersPage";
@@ -34,7 +36,6 @@ import { AdminOrderDetailPage } from "../pages/admin/AdminOrderDetailPage";
 import { AdminSimulateSalePage } from "../pages/admin/AdminSimulateSalePage";
 import { AdminPurchaseRequestsPage } from "../pages/admin/AdminPurchaseRequestsPage";
 import { AdminPurchaseRequestDetailPage } from "../pages/admin/AdminPurchaseRequestDetailPage";
-import { AdminPurchasingWorkspace } from "../pages/admin/AdminPurchasingWorkspace";
 import { AdminAgentLogsPage } from "../pages/admin/AdminAgentLogsPage";
 import { AdminAgentWorkspacePage } from "../pages/admin/AdminAgentWorkspacePage";
 import { AdminUsersPage } from "../pages/admin/AdminUsersPage";
@@ -43,7 +44,12 @@ import { AdminCategoriesPage } from "../pages/admin/AdminCategoriesPage";
 import { AdminSystemSettingsPage } from "../pages/admin/AdminSystemSettingsPage";
 
 import { AdminIngredientBatchesPage } from "../pages/admin/AdminIngredientBatchesPage";
-import { AdminStocktakesPage } from "../pages/admin/AdminStocktakesPage";
+const LegacyStocktakeRedirect = () => {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  params.set("tab", "stocktake-history");
+  return <Navigate to={{ pathname: "/admin/inventory", search: params.toString() }} replace />;
+};
 
 
 const ScrollToTop: React.FC = () => {
@@ -54,6 +60,13 @@ const ScrollToTop: React.FC = () => {
   }, [pathname]);
 
   return null;
+};
+
+const PurchasingRedirect: React.FC = () => {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  params.set('tab', 'orders');
+  return <Navigate to={'/admin/purchase-requests?' + params.toString()} replace />;
 };
 
 export const AppRoutes: React.FC = () => {
@@ -128,11 +141,12 @@ export const AppRoutes: React.FC = () => {
           <Route index element={<Navigate to="/admin/dashboard" replace />} />
           <Route path="dashboard" element={<AdminDashboardPage />} />
           <Route path="products" element={<AdminProductsPage />} />
+          <Route path="recipes" element={<AdminProductsPage view="recipes" />} />
           <Route path="products/create" element={<AdminOnlyRoute><AdminProductFormPage /></AdminOnlyRoute>} />
           <Route path="products/:id/edit" element={<AdminOnlyRoute><AdminProductFormPage /></AdminOnlyRoute>} />
           <Route path="ingredients" element={<AdminIngredientsPage />} />
           <Route path="ingredients/:id" element={<AdminIngredientDetailPage />} />
-          <Route path="stocktakes" element={<AdminStocktakesPage />} />
+          <Route path="stocktakes" element={<LegacyStocktakeRedirect />} />
 
           <Route
             path="ingredient-batches"
@@ -140,16 +154,16 @@ export const AppRoutes: React.FC = () => {
           />
 
           <Route path="categories" element={<AdminCategoriesPage />} />
-          <Route path="inventory" element={<Navigate to="/admin/ingredients" replace />} />
+          <Route path="inventory" element={<AdminInventoryPage />} />
           <Route path="inventory/transactions" element={<AdminInventoryTransactionsPage />} />
-          <Route path="inventory/:inventoryId" element={<Navigate to="/admin/ingredients" replace />} />
+          <Route path="inventory/:inventoryId" element={<AdminInventoryDetailPage />} />
           <Route path="suppliers" element={<AdminOnlyRoute><AdminSuppliersPage /></AdminOnlyRoute>} />
           <Route path="orders" element={<AdminOrdersPage />} />
           <Route path="orders/:id" element={<AdminOrderDetailPage />} />
           <Route path="simulate-sale" element={<AdminOnlyRoute><AdminSimulateSalePage /></AdminOnlyRoute>} />
           <Route path="purchase-requests" element={<AdminPurchaseRequestsPage />} />
           <Route path="purchase-requests/:id" element={<AdminPurchaseRequestDetailPage />} />
-          <Route path="purchasing" element={<AdminPurchasingWorkspace />} />
+          <Route path="purchasing" element={<PurchasingRedirect />} />
           <Route path="agent-logs" element={<AdminAgentLogsPage />} />
           <Route path="agent" element={<AdminAgentWorkspacePage />} />
           <Route path="users" element={<AdminOnlyRoute><AdminUsersPage /></AdminOnlyRoute>} />

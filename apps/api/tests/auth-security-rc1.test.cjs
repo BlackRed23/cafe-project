@@ -128,6 +128,31 @@ test('Google ID token requires trusted signature, audience, issuer, expiry, veri
     await assert.rejects(loginWithGoogle({ access_token: 'fake-access-token' }), { statusCode: 401 });
     accessSubject = base.sub;
     assert.equal((await loginWithGoogle({ access_token: 'fake-access-token' })).user.id, signedIn.user.id);
+
+    // The verified Google subject remains the identity when an authorized
+    // administrator has changed the persisted role. OAuth cannot choose it.
+    const linked = rows.get(signedIn.user.id);
+    for (const role of ['CUSTOMER', 'STAFF', 'ADMIN']) {
+        linked.role = role;
+        const fromIdToken = await loginWithGoogle({ id_token: idToken({ role: 'ADMIN' }) });
+        const fromAccessToken = await loginWithGoogle({ access_token: 'fake-access-token' });
+        for (const result of [fromIdToken, fromAccessToken]) {
+            assert.equal(result.user.id, signedIn.user.id);
+            assert.equal(result.user.role, role);
+            assert.equal(verifyAuthToken(result.accessToken).role, role);
+        }
+        await assert.rejects(loginWithGoogle({ id_token: idToken({ sub: 'different-subject' }) }), { statusCode: 403 });
+        linked.isActive = false;
+        await assert.rejects(loginWithGoogle({ id_token: idToken() }), { statusCode: 403 });
+        linked.isActive = true;
+    }
+    linked.role = 'OWNER';
+    await assert.rejects(loginWithGoogle({ id_token: idToken() }), { statusCode: 403 });
+    linked.role = 'ADMIN';
+    linked.provider = 'local';
+    await assert.rejects(loginWithGoogle({ id_token: idToken() }), { statusCode: 403 });
+    linked.provider = 'google';
+    linked.role = 'CUSTOMER';
 });
 
 test('application JWT enforces algorithm, expiry and typed claims', () => {

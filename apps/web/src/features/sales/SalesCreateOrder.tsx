@@ -8,6 +8,7 @@ import type {
   PaymentMethod,
 } from "../../types/order.types";
 import type { Product } from "../../types/product.types";
+import { isProductOutOfStock } from "../../utils/productStock";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { Modal } from "../../components/common/Modal";
@@ -176,7 +177,7 @@ function SalesCreateForm({
           setProducts(
             rows.filter(
               (p) =>
-                p.isActive !== false && p.is_active !== false && !p.deletedAt,
+                !isProductOutOfStock(p),
             ),
           );
       })
@@ -298,8 +299,6 @@ function SalesCreateForm({
             >
               <option value="CASH">Tiền mặt</option>
               <option value="BANK_TRANSFER">Chuyển khoản</option>
-              <option value="VIET_QR">VietQR</option>
-              <option value="MOMO">MoMo</option>
               <option value="VNPAY">VNPAY</option>
             </select>
           </label>

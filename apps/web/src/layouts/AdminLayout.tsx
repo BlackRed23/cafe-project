@@ -7,19 +7,20 @@ import { systemSettingsApi } from "../api/systemSettings.api";
 
 const TITLE_MAP: Record<string, string> = {
   "/admin/dashboard": "Dashboard",
-  "/admin/products": "Thực đơn pha chế & Công thức (BOM)",
-  "/admin/products/create": "Thêm món pha chế mới",
-  "/admin/ingredients": "Kho Nguyên liệu & Giá vốn",
+  "/admin/products": "Quản lý sản phẩm",
+  "/admin/recipes": "Thực đơn pha chế",
+  "/admin/products/create": "Thêm sản phẩm mới",
+  "/admin/ingredients": "Nguyên liệu & Giá vốn",
   "/admin/stocktakes": "Phiên kiểm kê nguyên liệu",
-  "/admin/inventory": "Kho Nguyên liệu & Giá vốn",
+  "/admin/inventory": "Kho hàng",
   "/admin/inventory/transactions": "Lịch sử giao dịch kho nguyên liệu",
   "/admin/suppliers": "Nhà cung cấp nguyên liệu",
   "/admin/orders": "Quản lý đơn hàng",
   "/admin/simulate-sale": "Mô phỏng bán hàng (Trừ kho nguyên liệu BOM)",
-  "/admin/purchase-requests": "Yêu cầu nhập nguyên liệu",
+  "/admin/purchase-requests": "Quản lý mua hàng",
   "/admin/purchasing": "Mua hàng & đối soát chứng từ",
   "/admin/agent-logs": "Nhật ký AI Agent",
-  "/admin/agent": "Trung tâm AI Agent",
+  "/admin/agent": "Giám sát AI Agent",
   "/admin/system-settings": "Cài đặt hệ thống",
 };
 
@@ -27,6 +28,7 @@ function getTitle(pathname: string): string {
   if (TITLE_MAP[pathname]) return TITLE_MAP[pathname];
   if (pathname.startsWith("/admin/products/") && pathname.includes("/edit")) return "Chỉnh sửa sản phẩm";
   if (pathname.startsWith("/admin/ingredients/")) return "Chi tiết nguyên liệu & Giá vốn";
+  if (pathname.startsWith("/admin/inventory/") && pathname !== "/admin/inventory/transactions") return "Chi tiết kho sản phẩm";
   if (pathname.startsWith("/admin/orders/")) return "Chi tiết đơn hàng";
   if (pathname.startsWith("/admin/purchase-requests/")) return "Chi tiết yêu cầu mua hàng";
   return "Quản trị hệ thống";

@@ -92,25 +92,11 @@ export interface PurchaseRequest {
     status?: string;
   };
   supplierId?: string;
+  supplierHoldReason?: string | null;
   requester?: { id: string; name: string; email: string } | null;
   approver?: { id: string; name: string; email: string } | null;
   approvedAt?: string | null;
   createdAt?: string;
   created_at?: string;
   updatedAt?: string;
-}
-
-export interface PurchaseRequestEmailPreview {
-  to?: string;
-  emailTo?: string;
-  subject?: string;
-  emailSubject?: string;
-  body?: string;
-  emailBody?: string;
-  canSend?: boolean;
-  emailStatus?: string;
-  retryCount?: number;
-  lastEmailError?: string | null;
-  sentAt?: string;
-  emailSentAt?: string;
 }

@@ -1,9 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { AgentHttpError } from '../../errors/http-error';
 
+// gửi đề xuất nhập hàng đến backend để sử lý   
+
 type Snapshot = {
     supplierId: string; ingredientId?: string; inventoryId?: string; quantity: number;
     unit: string; baseUnit: string; unitsPerPack: string; unitPrice: string;
+    planningPeriod?: 'WEEKLY' | 'MONTHLY' | 'CUSTOM'; planningDays?: number;
+    planningStartedAt?: string; planningEndsAt?: string;
+    planningPolicy?: 'INGREDIENT_TARGET_STOCK_V1';
     notes: string; emailContent: string | null;
 };
 type Reference = { version: number; contentHash: string };

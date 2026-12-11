@@ -2,9 +2,9 @@ name: Cafe Project CI-CD (TC2.4-2.6)
 
 on:
   push:
-    branches: [main, production, '**']
+    branches: ['**']
   pull_request:
-    branches: [main, production, '**']
+    branches: [main, production]
   workflow_dispatch:
   schedule:
     - cron: '0 19 * * 0'
@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: cafe-ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref_name == 'production' && vars.CI_DEPLOY_BRANCH == 'production' && vars.CI_ENABLE_STAGING == 'true') }}
+  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref_name == 'production') }}
 
 env:
   CI: 'true'
@@ -32,7 +32,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -41,56 +40,25 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - name: Verify CI reuse policy
-        run: python3 -B scripts/ci/reuse-check.test.py
-      - name: Verify reusable CI evidence
-        id: reuse
-        if: >-
-          (github.event_name == 'push' && github.ref == 'refs/heads/production') ||
-          (github.event_name == 'pull_request' && github.base_ref == 'production' &&
-          github.head_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository)
-        timeout-minutes: 2
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/reuse-check.py lookup build
+      - name: Verify CI policy
+        run: python3 -B scripts/ci/policy.test.py
+      - name: Verify deployment safeguards (offline)
+        run: bash deploy/deploy-azure.test.sh
       - run: npm ci
-        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
       - name: Validate Prisma schema and generate local client
-        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
         run: |
           npx prisma validate --schema packages/database/prisma/schema
           npm run generate -w @cafe-project/database
       - name: TypeScript checks
-        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
         run: npm run check-types
       - name: Production build
-        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
         run: npm run build
-      - name: Record fresh CI evidence
-        id: record
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.reuse.outputs.reused != 'true'
-        continue-on-error: true
-        run: python3 scripts/ci/reuse-check.py record build
-      - name: Upload fresh CI evidence
-        if: steps.record.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ci-reuse-build-v1-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ci-reuse-build/evidence.json
-          if-no-files-found: error
-          retention-days: 2
 
   # Rubric stage 2: lint/static analysis. Do not hide existing lint debt.
   lint:
     name: '02 / Lint'
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -99,41 +67,21 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - name: Verify reusable CI evidence
-        id: reuse
-        if: >-
-          (github.event_name == 'push' && github.ref == 'refs/heads/production') ||
-          (github.event_name == 'pull_request' && github.base_ref == 'production' &&
-          github.head_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository)
-        timeout-minutes: 2
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/reuse-check.py lookup lint
-      - run: npm ci
-        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
+      - name: Install dependencies
+        timeout-minutes: 7
+        run: |
+          npm ci \
+            --prefer-offline \
+            --foreground-scripts \
+            --fetch-retries=2 \
+            --fetch-timeout=60000 \
+            --timing
       - name: ESLint (no auto-fix or suppression)
-        if: steps.reuse.outcome != 'success' || steps.reuse.outputs.reused != 'true'
-        run: npm run lint
-      - name: Record fresh CI evidence
-        id: record
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.reuse.outputs.reused != 'true'
-        continue-on-error: true
-        run: python3 scripts/ci/reuse-check.py record lint
-      - name: Upload fresh CI evidence
-        if: steps.record.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ci-reuse-lint-v1-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ci-reuse-lint/evidence.json
-          if-no-files-found: error
-          retention-days: 2
+        run: npm run lint -- --continue=always
 
   # Tests are checked out with source; selection and byte guards fail closed.
   test:
     name: '03 / Selected regression'
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -152,6 +100,8 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - name: Check regression inventory and integrity before installing dependencies
+        run: node scripts/ci/run-regression.cjs full --list
       - run: npm ci
       - name: Build dependencies and prepare browser
         run: |
@@ -170,8 +120,7 @@ jobs:
           set -euo pipefail
           tier=smoke
           if [[ "$EVENT" == pull_request ]]; then tier=pr; fi
-          if [[ "$REF_NAME" == main && "$EVENT" == push ]]; then tier=core; fi
-          if [[ "$EVENT" == push && "$REF_NAME" == production ]]; then tier=full; fi
+          if [[ "$EVENT" == push && ( "$REF_NAME" == main || "$REF_NAME" == production ) ]]; then tier=full; fi
           if [[ "$EVENT" == schedule || "$EVENT" == release || "$EVENT" == workflow_dispatch ]]; then tier=full; fi
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
           node scripts/ci/run-regression.cjs "$tier" 2>&1 | tee "$RUNNER_TEMP/regression.log"
@@ -199,7 +148,6 @@ jobs:
   # Rubric stage 4: dependency, secret and configuration scanning.
   security:
     name: '04 / Security scanning'
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -209,10 +157,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-          cache: npm
-      - run: npm ci
       - name: npm production dependency audit
-        run: npm audit --omit=dev --audit-level=high
+        run: npm audit --package-lock-only --omit=dev --audit-level=high
       - name: Prepare tracked source scan (exclude installed vendor build recipes)
         shell: bash
         run: |
@@ -231,7 +177,7 @@ jobs:
 
   production-release-gate:
     name: 'Production release / Full regression required'
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_name == 'production' && vars.CI_DEPLOY_BRANCH == 'production' && vars.CI_ENABLE_STAGING == 'true')
+    if: github.event_name == 'push' && github.ref_name == 'production'
     needs: [build, lint, test, security]
     runs-on: ubuntu-latest
     steps:
@@ -298,65 +244,24 @@ jobs:
             exit 2
           }
           printf 'Published image `%s@%s` for source commit `%s`.\n' "$IMAGE" "$DIGEST" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-
-  # render-deploy:
-  #   name: '06 / Render deploy + smoke + rollback'
-  #   needs: [build, lint, test, security, docker, production-release-gate]
-  #   if: >-
-  #     github.event_name == 'push' &&
-  #     github.ref_name == 'production' &&
-  #     vars.CI_DEPLOY_BRANCH == 'production' &&
-  #     vars.CI_ENABLE_STAGING == 'true'
-  #   runs-on: ubuntu-latest
-  #   environment: production
-  #   concurrency:
-  #     group: cafe-render-production
-  #     cancel-in-progress: false
-  #   timeout-minutes: 75
-  #   steps:
-  #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-  #       with:
-  #         persist-credentials: false
-  #         fetch-depth: 0
-  #     - name: Deploy verified source to production Render services
-  #       env:
-  #         RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
-  #         RENDER_API_SERVICE_ID: ${{ vars.RENDER_API_SERVICE_ID }}
-  #         RENDER_AGENT_SERVICE_ID: ${{ vars.RENDER_AGENT_SERVICE_ID }}
-  #         RENDER_WEB_SERVICE_ID: ${{ vars.RENDER_WEB_SERVICE_ID }}
-  #         CI_PUBLIC_API_URL: ${{ vars.CI_PUBLIC_API_URL }}
-  #         CI_DEPLOY_BRANCH: ${{ vars.CI_DEPLOY_BRANCH }}
-  #         GH_TOKEN: ${{ github.token }}
-  #       run: python3 deploy/deploy-render.py
-
-  # deploy:
-  #   runs-on: ubuntu-latest
-  #   if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-  #   steps:
-  #     - name: Deploy to Azure VPS via SSH
-  #       uses: appleboy/ssh-action@v1.0.3
-  #       with:
-  #         host: ${{ secrets.VPS_HOST }}
-  #         username: ${{ secrets.VPS_USERNAME }}
-  #         key: ${{ secrets.VPS_SSH_KEY }}
-  #         script: |
-  #           set -euo pipefail
-  #           cd /opt/coffee-app/cafe-project
-  #           git fetch origin main
-  #           git reset --hard origin/main
-  #           docker compose up -d --build web api agent
-  #           docker image prune -f
+          printf '%s@%s\n' "$IMAGE" "$DIGEST" > "image-${{ matrix.app }}.txt"
+      - name: Upload verified digest
+        if: github.event_name == 'push' && github.ref_name == 'production'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-${{ matrix.app }}
+          path: image-${{ matrix.app }}.txt
+          if-no-files-found: error
   azure-deploy:
     name: '06 / Azure VPS deploy + smoke test'
-    needs: [build, lint, test, security, docker, production-release-gate]
+    needs: [docker, production-release-gate]
     if: >-
       github.event_name == 'push' &&
       github.ref_name == 'production' &&
-      vars.CI_DEPLOY_BRANCH == 'production' &&
-      vars.CI_ENABLE_STAGING == 'true'
+      vars.CI_ENABLE_AZURE_DEPLOY == 'true'
 
     runs-on: ubuntu-latest
-    environment: production
+    environment: Production
 
     concurrency:
       group: cafe-azure-production
@@ -365,47 +270,41 @@ jobs:
     timeout-minutes: 75
 
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          merge-multiple: true
+      - name: Verify image digest records
+        id: images
+        shell: bash
+        run: |
+          set -euo pipefail
+          for app in api agent web; do
+            ref="$(cat "image-$app.txt")"
+            [[ "$ref" =~ ^ghcr\.io/[a-z0-9._-]+/cafe-$app@sha256:[a-f0-9]{64}$ ]] || exit 2
+            echo "${app}_image=$ref" >> "$GITHUB_OUTPUT"
+          done
       - name: Deploy verified source to Azure VPS
-        uses: appleboy/ssh-action@v1.0.3
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262 # v1.0.3
         env:
           DEPLOY_SHA: ${{ github.sha }}
+          API_IMAGE: ${{ steps.images.outputs.api_image }}
+          AGENT_IMAGE: ${{ steps.images.outputs.agent_image }}
+          WEB_IMAGE: ${{ steps.images.outputs.web_image }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          fingerprint: ${{ secrets.VPS_SSH_FINGERPRINT }}
           port: 22
           command_timeout: 60m
-          envs: DEPLOY_SHA
+          envs: DEPLOY_SHA,API_IMAGE,AGENT_IMAGE,WEB_IMAGE
           script: |
-            set -euo pipefail
-
+            set -eu
             cd /opt/coffee-app/cafe-project
-
-            echo "=== Fetch source ==="
             git fetch origin production
+            test "$(git rev-parse origin/production)" = "$DEPLOY_SHA"
             git checkout --detach "$DEPLOY_SHA"
-
-            echo "=== Validate Docker Compose ==="
-            docker compose config --quiet
-
-            echo "=== Deploy services ==="
-            docker compose up -d --build web api agent
-
-            echo "=== Smoke test API ==="
-            curl --fail --retry 15 --retry-connrefused \
-              --retry-delay 5 http://localhost:5000/health
-
-            echo "=== Smoke test Agent ==="
-            curl --fail --retry 15 --retry-connrefused \
-              --retry-delay 5 http://localhost:5055/health
-
-            echo "=== Smoke test Web ==="
-            curl --fail --retry 15 --retry-connrefused \
-              --retry-delay 5 http://localhost:8080/
-
-            echo "=== Container status ==="
-            docker compose ps
-
-            echo "=== Deployment successful ==="
-            git rev-parse HEAD
+            bash deploy/deploy-azure.sh

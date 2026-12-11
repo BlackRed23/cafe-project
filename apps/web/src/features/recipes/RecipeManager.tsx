@@ -21,10 +21,11 @@ interface Props {
   disabled?: boolean;
   onBusyChange?: (busy: boolean) => void;
   onChanged?: () => void;
+  onRecipeSaved?: (active: boolean) => void;
 }
-const emptyDraft = (): RecipeDraft => ({ yieldQuantity: 1, laborCost: 0, overheadCost: 0, note: '', ingredients: [] });
+const emptyDraft = (): RecipeDraft => ({ yieldQuantity: 1, laborCost: 0, overheadCost: 0, note: '', ingredients: [{ ingredientId: '', quantity: NaN, unit: '' }] });
 
-export function RecipeManager({ productId, productName, disabled = false, onBusyChange, onChanged }: Props) {
+export function RecipeManager({ productId, productName, disabled = false, onBusyChange, onChanged, onRecipeSaved }: Props) {
   const { isAdmin } = useAuth();
   const toast = useToast();
   const [versions, setVersions] = useState<Recipe[]>([]);
@@ -105,6 +106,7 @@ export function RecipeManager({ productId, productName, disabled = false, onBusy
         setPreview(null);
         toast.success(action === 'create' ? `Đã tạo công thức phiên bản ${result.version}.` : `Đã kích hoạt công thức phiên bản ${result.version}.`);
         onChanged?.();
+        onRecipeSaved?.(result.isActive);
         setReload(value => value + 1);
       }
       setConfirmation(null);
@@ -134,11 +136,64 @@ export function RecipeManager({ productId, productName, disabled = false, onBusy
       {ambiguous && <Alert tone="warning">Nội dung đang nhập được giữ nguyên. Tải lại danh sách trước khi gửi lại thao tác ghi.</Alert>}
       {loading && <div role="status"><Loading message="Đang tải công thức và nguyên liệu…" /></div>}
       {!loading && ready && <>
-        <div className="recipe-active"><span className="recipe-eyebrow">Đang áp dụng</span><h3>{active ? `Phiên bản ${active.version}` : 'Chưa có công thức đang hoạt động'}</h3>{active && <p>{active.ingredients.length} nguyên liệu · {active.yieldQuantity} phần / mẻ · {formatCurrency(active.costSummary.unitCost)} / phần</p>}</div>
+        <div className="recipe-active">
+          <span className="recipe-eyebrow">Đang áp dụng</span>
+          <h3>{active ? 'Phiên bản ' + active.version : 'Chưa có công thức đang hoạt động'}</h3>
+          {active && (
+            <>
+              <p>{active.ingredients.length} nguyên liệu · {active.yieldQuantity} phần / mẻ · {formatCurrency(active.costSummary.unitCost)} / phần</p>
+              <section aria-label="Định lượng nguyên liệu công thức hiện hành" className="mt-4 border-t border-[var(--recipe-line)] pt-4">
+                <h4 className="text-sm font-semibold text-[var(--recipe-ink)]">Nguyên liệu & định lượng mỗi mẻ</h4>
+                {active.ingredients.length > 0 ? (
+                  <ul className="mt-2 divide-y divide-[var(--recipe-line)]">
+                    {active.ingredients.map((row, index) => {
+                      const name = row.ingredientName || ingredients.find(item => item.id === row.ingredientId)?.name || row.ingredientSku || row.ingredientId;
+                      const hasConversion = Number.isFinite(row.quantityBase) && !!row.baseUnit &&
+                        (row.baseUnit !== row.unit || row.quantityBase !== row.quantity);
+                      return (
+                        <li key={row.id ?? (row.ingredientId + '-' + index)} className="py-3 first:pt-1">
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                            <span className="min-w-0 break-words text-sm font-medium text-[var(--recipe-ink)]">
+                              {index + 1}. {name}
+                            </span>
+                            <strong className="shrink-0 text-sm font-semibold tabular-nums text-[var(--recipe-ink)]">
+                              {row.quantity.toLocaleString('vi-VN', { maximumFractionDigits: 6 })} {row.unit}
+                            </strong>
+                          </div>
+                          {(hasConversion || row.isOptional || row.allowSubstitute || row.note || row.lineCost != null) && (
+                            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 break-words text-xs leading-relaxed text-[var(--recipe-muted)]">
+                              {hasConversion && <span>Quy đổi: {row.quantityBase!.toLocaleString('vi-VN', { maximumFractionDigits: 6 })} {row.baseUnit}</span>}
+                              {row.isOptional && <span>Nguyên liệu tùy chọn</span>}
+                              {row.allowSubstitute && <span>Cho phép thay thế</span>}
+                              {row.lineCost != null && <span>Giá vốn nguyên liệu: {formatCurrency(row.lineCost)}</span>}
+                              {row.note && <span className="w-full whitespace-pre-wrap">Ghi chú nguyên liệu: {row.note}</span>}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <div className="mt-2 text-sm text-[var(--recipe-muted)]">Phiên bản này chưa có chi tiết nguyên liệu trong dữ liệu trả về.</div>
+                )}
+                {active.note && (
+                  <div className="mt-3 border-t border-[var(--recipe-line)] pt-3">
+                    <div className="text-xs font-semibold text-[var(--recipe-ink)]">Ghi chú công thức đã lưu</div>
+                    <div className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--recipe-muted)]">{active.note}</div>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+        </div>
         <div className="recipe-section-title"><h3>{isAdmin ? 'Soạn phiên bản mới' : 'Thử định lượng & xem chi phí'}</h3><p>Xem trước không lưu và không thay đổi tồn kho.</p></div>
         <fieldset disabled={blocked} className="recipe-editor">
           <div className="recipe-fields">
             {(['yieldQuantity', 'laborCost', 'overheadCost'] as const).map(key => <Input key={key} label={key === 'yieldQuantity' ? 'Sản lượng (phần / mẻ)' : key === 'laborCost' ? 'Chi phí nhân công (VND)' : 'Chi phí chung (VND)'} type="number" min={key === 'yieldQuantity' ? '0.000001' : '0'} step="any" value={Number.isNaN(draft[key]) ? '' : draft[key]} onChange={event => change({ ...draft, [key]: event.target.value === '' ? NaN : Number(event.target.value) })} error={errors[key]} />)}
+          </div>
+          <div>
+            <h4 className="text-sm font-semibold text-[var(--recipe-ink)]">Thành phần công thức (cho mỗi mẻ)</h4>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--recipe-muted)]">Chọn nguyên liệu, nhập định lượng và đơn vị cho từng dòng. Công thức hiện hành phía trên vẫn giữ nguyên cho đến khi xác nhận tạo phiên bản mới.</p>
           </div>
           {errors.ingredients && <Alert tone="danger">{errors.ingredients}</Alert>}
           {!ingredients.some(item => item.isActive) && <Alert tone="warning">Chưa có nguyên liệu đang hoạt động để chọn.</Alert>}
@@ -157,8 +212,26 @@ export function RecipeManager({ productId, productName, disabled = false, onBusy
               </div>;
             })}
           </div>
-          <Button type="button" variant="outline" onClick={() => change({ ...draft, ingredients: [...draft.ingredients, { ingredientId: '', quantity: NaN, unit: '' }] })}>+ Thêm nguyên liệu</Button>
-          <Input label="Ghi chú phiên bản" maxLength={1000} value={draft.note ?? ''} onChange={event => change({ ...draft, note: event.target.value })} />
+          <button
+            type="button"
+            onClick={() => change({ ...draft, ingredients: [...draft.ingredients, { ingredientId: '', quantity: NaN, unit: '' }] })}
+            className="inline-flex w-full items-center justify-center rounded-md border border-[var(--recipe-line)] bg-[var(--recipe-soft)] px-4 py-3 text-sm font-semibold text-[var(--recipe-ink)] transition-colors hover:border-[var(--recipe-green)] hover:bg-[var(--recipe-paper)] hover:text-[var(--recipe-ink)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--recipe-green)] motion-reduce:transition-none"
+          >
+            + Thêm nguyên liệu
+          </button>
+          <label htmlFor="recipe-instructions" className="grid gap-2 text-sm font-semibold text-[var(--recipe-ink)]">
+            Cách pha chế / Ghi chú phiên bản
+            <textarea
+              id="recipe-instructions"
+              rows={4}
+              maxLength={1000}
+              value={draft.note ?? ''}
+              onChange={event => change({ ...draft, note: event.target.value })}
+              placeholder="Nhập các bước pha chế, thời gian hoặc lưu ý phục vụ cho phiên bản công thức mới..."
+              className="w-full resize-y rounded-md border border-[var(--recipe-line)] bg-[var(--recipe-paper)] px-3 py-2.5 text-sm font-normal leading-relaxed text-[var(--recipe-ink)] placeholder:text-[var(--recipe-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--recipe-green)]"
+            />
+            <span className="text-xs font-normal text-[var(--recipe-muted)]">Thông tin này được lưu trong ghi chú của phiên bản mới, không thay đổi công thức đang áp dụng khi chưa xác nhận.</span>
+          </label>
           <div className="recipe-actions"><Button type="button" variant="outline" isLoading={busy === 'preview'} onClick={() => void request('preview')}>Xem trước chi phí</Button>{isAdmin && <Button type="button" disabled={ambiguous} onClick={() => { if (validate()) setConfirmation('create'); }}>Tạo phiên bản mới</Button>}</div>
         </fieldset>
         {preview && <section className="recipe-cost" aria-label="Chi phí xem trước"><h3>Chi phí dự kiến</h3><p className="recipe-cost-total">{formatCurrency(preview.unitCost)} <small>/ phần</small></p><dl>{[['Nguyên liệu', preview.ingredientsCost], ['Nguyên liệu tùy chọn', preview.optionalIngredientsCost], ['Nhân công', preview.laborCost], ['Chi phí chung', preview.overheadCost], ['Tổng chi phí / mẻ', preview.totalBatchCost]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{formatCurrency(Number(value))}</dd></div>)}</dl><ul>{preview.breakdown.map((row, index) => <li key={row.ingredientId ?? index}>{row.ingredientName ?? ingredients.find(item => item.id === row.ingredientId)?.name ?? 'Nguyên liệu'} · {row.quantityBase} {row.baseUnit} · {formatCurrency(row.lineCost ?? 0)}</li>)}</ul><p>Xem trước theo giá nguyên liệu hiện tại; chưa lưu công thức.</p></section>}

@@ -17,7 +17,7 @@ const originalLoad = Module._load;
 Module._extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(fs.readFileSync(file,'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, file);
 Module._load = function(request, parent, main) {
     if (parent?.filename.includes(`${path.sep}api${path.sep}src${path.sep}`) && request.endsWith('/env')) return { env: { jwtSecret, jwtExpiresIn: '1h', nodeEnv: 'test' } };
-    if(request === '@cafe-project/database') return { prisma: { user: { findUnique: async ({where}) => users[where.id] || null } } };
+    if(request === '@cafe-project/database') return { ...require('@prisma/client'), prisma: { user: { findUnique: async ({where}) => users[where.id] || null } } };
     if(request === 'dotenv') return { config() {} };
     if(parent?.filename.endsWith('server.ts') && request === './services/agent.service') return { agentService: service };
     if(request === './agent-failure-log.service') return { agentFailureLogService: { createServiceUnavailableLog: async (...args) => { fallback.push(args); return {}; }, listLogs: async () => [] } };

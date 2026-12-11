@@ -1,5 +1,5 @@
 import { apiClient, unwrapApiData } from './client';
-import type { StocktakeCreate, StocktakeCount, StocktakeData } from '../types/stocktake.types';
+import type { StocktakeCount, StocktakeData, StocktakeList, StocktakeView } from '../types/stocktake.types';
 const path = (id: string) => `/stocktakes/${encodeURIComponent(id)}`;
 const verified = (response: { data: unknown }): StocktakeData => {
   const data = unwrapApiData<StocktakeData>(response.data as Parameters<typeof unwrapApiData<StocktakeData>>[0]);
@@ -9,7 +9,15 @@ const verified = (response: { data: unknown }): StocktakeData => {
   return data;
 };
 export const stocktakesApi = {
-  create: async (body: StocktakeCreate) => verified(await apiClient.post('/stocktakes', body)),
+  list: async (params: { view: StocktakeView; q: string; page: number }) => {
+    const response = await apiClient.get('/stocktakes', { params });
+    const data = unwrapApiData<StocktakeList>(response.data);
+    if (!data?.summary || !Array.isArray(data.items) || !Number.isInteger(data.total) ||
+        !Number.isInteger(data.page) || !Number.isInteger(data.pageSize) || data.pageSize < 1) {
+      throw new Error('Invalid stocktake list response');
+    }
+    return data;
+  },
   get: async (id: string) => verified(await apiClient.get(path(id))),
   save: async (id: string, body: StocktakeCount) => verified(await apiClient.post(`${path(id)}/entries`, body)),
   submit: async (id: string, requestId: string) => verified(await apiClient.post(`${path(id)}/submit`, {requestId})),

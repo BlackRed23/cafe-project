@@ -1,5 +1,5 @@
 import { apiClient, unwrapApiData, unwrapApiList } from "./client";
-import type { Inventory, InventoryTransaction } from "../types/inventory.types";
+import type { Inventory, InventoryTransaction, StockReconcileInput } from "../types/inventory.types";
 
 type InventoryWire = Inventory & { inventoryId?: string; productImageUrl?: string };
 type InventoryMutationWire = { inventory?: InventoryWire; warnings?: Array<{ message: string }>; message?: string };
@@ -53,7 +53,9 @@ const normalizeInventory = (inventory: InventoryWire): Inventory => {
   const quantity = Number(inventory?.quantity ?? inventory?.stock ?? 0);
   const reservedStock = Number(inventory?.reservedStock ?? inventory?.reserved_stock ?? 0);
   const availableStock = Number(inventory?.availableStock ?? inventory?.available_stock ?? quantity - reservedStock);
-  const minThreshold = Number(inventory?.minThreshold ?? inventory?.min_threshold ?? inventory?.minStock ?? inventory?.min_stock ?? 0);
+  const rawThreshold = inventory?.minThreshold ?? inventory?.min_threshold ?? inventory?.minStock ?? inventory?.min_stock;
+  const minThreshold = rawThreshold === undefined || rawThreshold === null || !Number.isFinite(Number(rawThreshold))
+    ? null : Number(rawThreshold);
   const productId = inventory?.productId ?? inventory?.product_id;
   const productName = inventory?.productName ?? inventory?.product_name ?? inventory?.product?.name ?? "Sản phẩm";
   const unit = inventory?.unit ?? inventory?.product?.unit;
@@ -69,6 +71,7 @@ const normalizeInventory = (inventory: InventoryWire): Inventory => {
     product_id: inventory?.product_id ?? productId,
     productName,
     product_name: inventory?.product_name ?? productName,
+    sku: inventory?.productSku ?? inventory?.sku ?? inventory?.product?.sku,
     quantity,
     stock: quantity,
     reservedStock,
@@ -87,9 +90,11 @@ const normalizeInventory = (inventory: InventoryWire): Inventory => {
     product: inventory?.product ?? {
       id: productId,
       name: productName,
+      sku: inventory?.productSku ?? inventory?.sku,
       unit,
+      requiresRecipe: inventory?.product?.requiresRecipe,
+      isActive: inventory?.product?.isActive,
       imageUrl: inventory?.productImageUrl,
-      image_url: inventory?.productImageUrl,
     },
   };
 };
@@ -135,6 +140,13 @@ const resolveInventoryId = async (productIdOrInventoryId: string): Promise<strin
 };
 
 export const inventoryApi = {
+  reconcileStock: async (input: StockReconcileInput) => {
+    const response = await apiClient.post('/inventories/reconcile', input);
+    const result = unwrapApiData<{ replayed: boolean; difference: string; requestId: string }>(response.data);
+    if (result?.requestId !== input.requestId || typeof result.difference !== 'string' ||
+        typeof result.replayed !== 'boolean') throw new Error('Chưa xác minh được kết quả điều chỉnh.');
+    return result;
+  },
   getInventories: async (): Promise<Inventory[]> => {
     const response = await apiClient.get("/inventories");
     return unwrapApiList<InventoryWire>(response.data, "inventories").map(normalizeInventory);
@@ -142,7 +154,10 @@ export const inventoryApi = {
 
   getLowStockInventories: async (): Promise<Inventory[]> => {
     const inventories = await inventoryApi.getInventories();
-    return inventories.filter((i) => (i.availableStock ?? i.quantity) < (i.minThreshold ?? i.min_threshold ?? 5));
+    return inventories.filter((i) => {
+      const threshold = i.minThreshold ?? i.min_threshold;
+      return threshold !== null && threshold !== undefined && (i.availableStock ?? i.quantity) < threshold;
+    });
   },
 
   getInventoryById: async (id: string): Promise<Inventory> => {

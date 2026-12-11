@@ -13,7 +13,7 @@ require('ts-node').register({ project: 'apps/agent/tsconfig.json', transpileOnly
 const { AgentWorkflow, MockAgentRepository } = require('../fixtures/agent-workflow.ts');
 const { createToolRegistry } = require('../src/tools/registry/tool-registry.ts');
 
-async function fixture({ stocktake = true, suppliers = true, inbound = false,
+async function fixture({ stocktake = false, suppliers = true, inbound = false,
     deny = false, toolFailure = false, drift = false,
     supplierUnavailable = false, unverifiedForecast = false,
     supplierConfirmed = false, purchaseFlow = false, crashAfterPrCommit = false,
@@ -233,24 +233,15 @@ async function run(opts) {
     return { f, result, stored };
 }
 
-test('D4 real StateGraph stocktake: dynamic Registry tools and persisted 12/9 L analysis', async () => {
-    const { f, result, stored } = await run();
+test('D4 real StateGraph holds uncertain legacy stocktake before procurement analysis', async () => {
+    const { f, result, stored } = await run({ stocktake: true });
     assert.equal(result.status, 'HELD_POLICY');
-    assert.equal(result.d4Recommendation.confirmed.shortageBase, '3000');
-    assert.equal(result.d4Recommendation.hypothetical.shortageBase, '6000');
-    assert.equal(result.d4ThresholdScenario.confirmed.shortageBase, '3000');
-    assert.equal(result.d4ThresholdScenario.hypothetical.shortageBase, '6000');
-    assert.equal(result.d4ThresholdScenario.targetBasis, 'INGREDIENT_MIN_THRESHOLD_NOT_FORECAST');
-    assert.equal(result.d4ThresholdScenario.planBasis, 'D4_READ_PLAN_EXECUTED');
-    assert.equal(result.d4Recommendation.confirmed.stockBase, '12000');
-    assert.equal(result.d4Recommendation.hypothetical.stockBase, '9000');
-    assert.ok(result.d4Recommendation.reasons.includes('PENDING_STOCKTAKE_HUMAN_REVIEW'));
-    assert.ok(f.calls.includes('getStocktakeStatus'));
-    assert.equal(stored.trace.filter(e => e.node === 'd4_registry_execution' &&
-        e.status === 'REGISTERED_READ_VERIFIED').length, 5);
-    assert.ok(stored.trace.some(e => e.node === 'd4_planning' && e.d4Plan?.steps.length === 5));
-    assert.ok(stored.trace.some(e => e.node === 'd4_evaluation' && e.d4Recommendation));
-    assert.equal(result.d4Recommendation.authorizedToPurchase, false);
+    assert.equal(result.d4Recommendation, undefined);
+    assert.equal(result.d4ThresholdScenario, undefined);
+    assert.deepEqual(f.calls, []);
+    assert.ok(stored.trace.some(e => e.code === 'STOCKTAKE_UNCERTAIN'));
+    assert.ok(!stored.trace.some(e => e.node === 'd4_registry_execution'));
+    assert.equal(f.writes, 0);
 });
 
 test('D4 opt-in LLM-selected independent READ executes first inside the SAME StateGraph', async () => {
@@ -269,7 +260,7 @@ test('D4 opt-in LLM-selected independent READ executes first inside the SAME Sta
         assert.ok(stored.trace.some(event => event.node === 'd4_registry_execution' &&
             event.tool === 'findIngredientSuppliers' &&
             event.status === 'REGISTERED_READ_VERIFIED'));
-        assert.ok(f.calls.includes('getStocktakeStatus'));
+        assert.ok(!f.calls.includes('getStocktakeStatus'));
         assert.equal(f.writes, 0);
         assert.equal(result.status, 'HELD_POLICY');
     } finally {
@@ -304,16 +295,16 @@ test('D4 no pending stocktake has different selected tools and no hypothetical i
     assert.equal(result.d4Plan.steps.length, 4);
 });
 
-test('D4 pending count still proves threshold-only 3L/6L without pretending to have verified demand forecast', async () => {
-    const { result } = await run({ unverifiedForecast:true });
+test('D4 verified inventory holds without verified demand forecast or a hypothetical stocktake', async () => {
+    const { f, result } = await run({ unverifiedForecast:true });
     assert.equal(result.status, 'HELD_POLICY');
     assert.equal(result.d4Plan.status, 'HOLD');
     assert.equal(result.d4Recommendation.confirmed, null);
     assert.ok(result.d4Recommendation.reasons.includes('TRUSTED_PROVENANCE_MISSING_OR_STALE'));
-    assert.equal(result.d4ThresholdScenario.confirmed.shortageBase, '3000');
-    assert.equal(result.d4ThresholdScenario.hypothetical.shortageBase, '6000');
-    assert.equal(result.d4ThresholdScenario.targetBasis, 'INGREDIENT_MIN_THRESHOLD_NOT_FORECAST');
-    assert.equal(result.d4ThresholdScenario.noPurchaseOrApprovalAuthority, true);
+    assert.equal(result.d4ThresholdScenario, undefined);
+    assert.equal(result.d4Recommendation.authorizedToPurchase, false);
+    assert.equal(f.writes, 0);
+    assert.ok(!f.calls.includes('getStocktakeStatus'));
 });
 
 test('D4 missing supplier never mints purchase order or approval', async () => {
@@ -336,6 +327,28 @@ test('D4 tool failure rechecks/replans at most once then HOLD', async () => {
     assert.ok(f.calls.filter(s => s === 'findIngredientSuppliers').length <= 2);
     assert.ok(result.trace.some(e => e.node === 'd4_replanning'));
     assert.equal(result.d4Recommendation.authorizedToPurchase, false);
+});
+
+test('D4 failed LLM-selected supplier read preserves independent inventory reads', async () => {
+    const previous = process.env.AGENT_GRAPH_LLM_READ_PLANNER;
+    process.env.AGENT_GRAPH_LLM_READ_PLANNER = 'YES';
+    try {
+        const { f, result, stored } = await run({
+            llmSelection: 'findIngredientSuppliers', toolFailure: true
+        });
+        assert.equal(f.calls[0], 'findIngredientSuppliers');
+        assert.equal(result.status, 'HELD_POLICY');
+        for (const tool of ['getIngredientAvailability', 'getIngredientBatches']) {
+            assert.ok(f.calls.includes(tool), `Independent read omitted: ${tool}`);
+            assert.ok(stored.trace.some(e => e.tool === tool && e.status === 'REGISTERED_READ_VERIFIED'));
+        }
+        assert.ok(f.calls.filter(tool => tool === 'findIngredientSuppliers').length <= 2);
+        assert.equal(result.d4Recommendation.authorizedToPurchase, false);
+        assert.equal(f.writes, 0);
+    } finally {
+        if (previous === undefined) delete process.env.AGENT_GRAPH_LLM_READ_PLANNER;
+        else process.env.AGENT_GRAPH_LLM_READ_PLANNER = previous;
+    }
 });
 
 test('D4 mid-run source drift stops before a business write', async () => {

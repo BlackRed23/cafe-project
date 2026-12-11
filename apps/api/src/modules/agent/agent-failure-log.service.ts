@@ -3,6 +3,8 @@ import { prisma, type AgentLog, type Prisma } from '@cafe-project/database';
 type AgentFailureInput = {
     triggerType?: string;
     productIds?: string[];
+    ingredientIds?: string[];
+    scope?: 'ALL' | 'PRODUCT' | 'INGREDIENT';
     productId?: string;
     sourceType?: string;
     sourceId?: string;
@@ -82,7 +84,10 @@ export const agentFailureLogService = {
     async createServiceUnavailableLog(input: AgentFailureInput = {}, error: unknown, userId?: string) {
         const errorMessage = safeErrorMessage(error);
         const reason = failureReason(error);
-        const message = 'Không kết nối được AI Agent service.';
+        const timedOut = reason === 'AGENT_SERVICE_TIMEOUT';
+        const message = timedOut
+            ? 'AI Agent chưa phản hồi trong thời gian cho phép. Chưa xác nhận được kết quả kiểm tra.'
+            : 'Hiện chưa kết nối được với AI Agent. Chưa xác nhận được kết quả xử lý.';
         const output = {
             failed: true,
             reason,
@@ -90,10 +95,13 @@ export const agentFailureLogService = {
             errorMessage,
             productId: input.productId,
             productIds: input.productIds,
+            ingredientIds: input.ingredientIds,
             notification: {
                 type: 'error',
-                title: 'Agent xử lý thất bại',
-                description: 'Backend không kết nối được AI Agent service. Vui lòng kiểm tra process apps/agent.',
+                title: timedOut ? 'Chưa nhận được kết quả kiểm tra' : 'Chưa kết nối được AI Agent',
+                description: timedOut
+                    ? 'Yêu cầu đã quá thời gian chờ. Hãy kiểm tra nhật ký phiên trước khi quét lại để tránh xử lý trùng.'
+                    : 'Không nhận được phản hồi từ dịch vụ AI Agent. Hãy kiểm tra kết nối và nhật ký trước khi thử lại.',
                 actionLabel: 'Xem nhật ký Agent',
                 actionUrl: '/admin/agent-logs'
             }
@@ -106,12 +114,14 @@ export const agentFailureLogService = {
                     triggerType: input.triggerType,
                     productId: input.productId,
                     productIds: input.productIds,
+                    ingredientIds: input.ingredientIds,
+                    scope: input.scope,
                     sourceType: input.sourceType,
                     sourceId: input.sourceId,
                     note: input.note
                 }),
                 output: serializeAgentLogField(output),
-                reasoning: 'apps/api could not reach the separate apps/agent HTTP service.',
+                reasoning: message,
                 result: 'FAILED',
                 fallback_used: false,
                 error_message: errorMessage,
@@ -131,6 +141,8 @@ export const agentFailureLogService = {
         const action = asString(query.action);
         const productId = asString(query.productId);
         const and: Prisma.AgentLogWhereInput[] = [];
+        const logId = asString(query.logId);
+        if (logId) and.push({ id: logId });
         if (action) and.push({ action });
         if (status === 'FAILED') and.push({ OR: [{ result: 'FAILED' }, { error_message: { not: null } }] });
         if (productId) {

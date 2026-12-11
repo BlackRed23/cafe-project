@@ -650,34 +650,33 @@ const LegacyAdminDashboardPage: React.FC = () => {
               {trendingCoffee.map((prod, idx) => {
                 const img =
                   prod.imageUrl ||
-                  prod.image_url ||
                   "/images/product-fallback.jpg";
                 return (
                   <div
                     key={prod.id}
-                    className="flex items-center gap-3 p-3 bg-slate-50/60 border border-slate-100 rounded-xl hover:border-amber-200 hover:bg-amber-50/20 transition-all"
+                    className="flex items-center gap-3 rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-3 transition-colors duration-150 hover:border-[var(--admin-accent)] hover:bg-[var(--admin-panel)] motion-reduce:transition-none"
                   >
-                    <span className="text-xs font-black text-amber-800 w-5 text-center flex-shrink-0">
+                    <span className="w-5 flex-shrink-0 text-center text-xs font-black text-[var(--admin-accent)]">
                       {idx + 1}
                     </span>
                     <img
                       src={img}
                       alt={prod.name}
-                      className="w-10 h-10 object-cover rounded-lg border border-slate-100 flex-shrink-0"
+                      className="h-10 w-10 flex-shrink-0 rounded-md border border-[var(--admin-line)] object-cover"
                       onError={(e) => {
                         e.currentTarget.src =
                           "/images/product-fallback.jpg";
                       }}
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-slate-800 truncate">{prod.name}</p>
-                      <span className="text-[10px] text-slate-400">
+                      <p className="truncate text-xs font-bold text-[var(--admin-ink)]">{prod.name}</p>
+                      <span className="text-[10px] text-[var(--admin-muted)]">
                         {formatCurrency(prod.price)}
                       </span>
                     </div>
                     <div className="text-right flex-shrink-0">
-                      <span className="text-xs font-black text-amber-800 block">{prod.soldCount}</span>
-                      <span className="text-[9px] text-slate-400">đã bán</span>
+                      <span className="block text-xs font-black text-[var(--admin-primary)]">{prod.soldCount}</span>
+                      <span className="text-[9px] text-[var(--admin-muted)]">đã bán</span>
                     </div>
                   </div>
                 );

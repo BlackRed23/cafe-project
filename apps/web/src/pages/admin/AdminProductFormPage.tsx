@@ -3,7 +3,6 @@ import { useNavigate, useParams, Link } from "react-router-dom";
 import { RecipeManager } from "../../features/recipes/RecipeManager";
 import { productsApi } from "../../api/products.api";
 import { categoriesApi } from "../../api/categories.api";
-import { uploadApi } from "../../api/upload.api";
 import type { Category } from "../../types/category.types";
 import { Input } from "../../components/common/Input";
 import { Button } from "../../components/common/Button";
@@ -14,14 +13,18 @@ import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { productFailure, validateProduct } from "../../features/products/productFeedback";
 import "../../features/products/products.css";
 import { formatCurrency } from "../../utils/formatCurrency";
+import { saleUnavailableMessage } from "../../utils/productStock";
+import type { Product } from "../../types/product.types";
 import {
   ArrowLeft,
   Save,
   Image,
   Info,
   UploadCloud,
+  X,
+  Undo2,
 } from "lucide-react";
-import { ALLOWED_PRODUCT_UNITS, isAllowedProductUnit } from "../../constants/units";
+import { ALLOWED_SALE_UNITS, isAllowedSaleUnit } from "../../constants/units";
 
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
 export const AdminProductFormPage: React.FC = () => <LegacyAdminProductFormPage />;
@@ -45,6 +48,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
   const [imageUrl, setImageUrl] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [isActive, setIsActive] = useState(false);
+  const [loadedProduct, setLoadedProduct] = useState<Product | null>(null);
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState<string>();
   const [nutritionFacts, setNutritionFacts] = useState("");
   const [usageInstructions, setUsageInstructions] = useState("");
@@ -52,11 +56,16 @@ const LegacyAdminProductFormPage: React.FC = () => {
   const [origin, setOrigin] = useState("");
   const [certifications, setCertifications] = useState("");
   const [expiryInfo, setExpiryInfo] = useState("");
-  const [selectedImageName, setSelectedImageName] = useState("");
+  const [selectedImage, setSelectedImage] = useState<File | null>(null);
+  const [removeImage, setRemoveImage] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState("");
+  const displayedImage = selectedImage ? previewUrl : removeImage ? "" : imageUrl;
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
-  const [isUploadingImage, setIsUploadingImage] = useState(false);
 
   const [isSavingRecipe, setIsSavingRecipe] = useState(false);
+  const [createdProductId, setCreatedProductId] = useState<string | null>(null);
+  const [isFinishingRecipeSetup, setIsFinishingRecipeSetup] = useState(false);
+  const [activateAfterRecipe, setActivateAfterRecipe] = useState(false);
 
   const [errors, setErrors] = useState<ReturnType<typeof validateProduct>>({});
   const [apiError, setApiError] = useState<string | null>(null);
@@ -83,6 +92,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
         setIsFetching(true);
         try {
           const product = await productsApi.getProductById(id);
+          setLoadedProduct(product);
           setExpectedUpdatedAt(product.updatedAt);
           setName(product.name);
           setSku(product.sku ?? "");
@@ -90,9 +100,11 @@ const LegacyAdminProductFormPage: React.FC = () => {
           setDescription(product.description || "");
           setPrice(product.price);
           setCostPrice(product.costPrice ?? 0);
-          setUnit(isAllowedProductUnit(product.unit) ? product.unit : "");
-          setImageUrl(product.image_url || product.imageUrl || "");
-          setSelectedImageName("");
+          setUnit(isAllowedSaleUnit(product.unit) ? product.unit : "");
+          setImageUrl(product.imageUrl || "");
+          setSelectedImage(null);
+          setPreviewUrl("");
+          setRemoveImage(false);
           setImageUploadError(null);
           setCategoryId(product.category_id || product.categoryId || "");
           setIsActive(product.isActive === true);
@@ -116,7 +128,12 @@ const LegacyAdminProductFormPage: React.FC = () => {
     }
   }, [id, isEdit, addToast]);
 
-  const handleImageChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  useEffect(() => {
+    if (!previewUrl) return;
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
+
+  const handleImageChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
 
@@ -124,36 +141,31 @@ const LegacyAdminProductFormPage: React.FC = () => {
 
     setImageUploadError(null);
 
-    if (!file.type.startsWith("image/")) {
-      const message = "Vui lòng chọn file hình ảnh hợp lệ.";
-      setSelectedImageName("");
+    if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.type)) {
+      const message = "Vui lòng chọn ảnh JPG, PNG, WebP hoặc GIF.";
       setImageUploadError(message);
       addToast("error", message);
       return;
     }
 
-    if (file.size > MAX_IMAGE_SIZE) {
-      const message = "Ảnh quá lớn, vui lòng chọn ảnh nhỏ hơn 5MB.";
-      setSelectedImageName("");
+    if (file.size === 0 || file.size > MAX_IMAGE_SIZE) {
+      const message = "Ảnh phải có dung lượng lớn hơn 0 và không vượt quá 5 MB.";
       setImageUploadError(message);
       addToast("error", message);
       return;
     }
 
-    setSelectedImageName(file.name);
-    setIsUploadingImage(true);
-    addToast("info", "Đang upload ảnh...");
+    setSelectedImage(file);
+    setPreviewUrl(URL.createObjectURL(file));
+  };
 
-    try {
-      const uploadedUrl = await uploadApi.uploadImage(file);
-      setImageUrl(uploadedUrl);
-      addToast("success", "Upload ảnh thành công.");
-    } catch (err) {
-      const message = productFailure(err).message || "Upload ảnh thất bại, vui lòng thử lại.";
-      setImageUploadError(message);
-      addToast("error", message);
-    } finally {
-      setIsUploadingImage(false);
+  const handleRemoveDisplayedImage = () => {
+    setImageUploadError(null);
+    if (selectedImage) {
+      setSelectedImage(null);
+      setPreviewUrl("");
+    } else if (imageUrl) {
+      setRemoveImage(true);
     }
   };
 
@@ -161,10 +173,6 @@ const LegacyAdminProductFormPage: React.FC = () => {
     e.preventDefault();
     if (submitLock.current || needsReload || (isEdit && !expectedUpdatedAt)) return;
     setApiError(null);
-    if (isUploadingImage) {
-      addToast('warning', 'Vui lòng đợi tải ảnh hoàn tất trước khi lưu.');
-      return;
-    }
     const newErrors = validateProduct({ name, sku, description, price, unit, categoryId, requiresRecipe, isActive });
     if (Object.keys(newErrors).length > 0) {
       setErrors(newErrors);
@@ -175,7 +183,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
     setErrors({});
     submitLock.current = true;
     setIsLoading(true);
-    addToast("info", "Đang lưu sản phẩm...");
+    addToast("info", selectedImage ? "Đang lưu sản phẩm và hình ảnh..." : "Đang lưu sản phẩm...");
 
     const payload = {
       name: name.trim(),
@@ -184,8 +192,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
       description: description.trim(),
       price,
       unit,
-      image_url: imageUrl.trim(),
-      imageUrl: imageUrl.trim(),
+      ...(removeImage && !selectedImage ? { imageUrl: null } : {}),
       category_id: categoryId || undefined,
       categoryId: categoryId || undefined,
       isActive,
@@ -202,10 +209,19 @@ const LegacyAdminProductFormPage: React.FC = () => {
       const successMessage = isEdit ? "Cập nhật sản phẩm thành công." : "Tạo sản phẩm thành công.";
 
       if (isEdit && id) {
-        const saved = await productsApi.updateProduct(id, { ...payload, expectedUpdatedAt: expectedUpdatedAt! });
+        const saved = await productsApi.updateProduct(id, { ...payload, expectedUpdatedAt: expectedUpdatedAt! }, selectedImage ?? undefined);
         setExpectedUpdatedAt(saved.updatedAt);
+        if (saved.isActive && saved.canSell === false) addToast("warning", "Đã lưu cho phép bán, nhưng sản phẩm đang tạm ngưng: " + saleUnavailableMessage(saved));
+      } else if (requiresRecipe === true) {
+        const saved = await productsApi.createProduct({ ...payload, isActive: false }, selectedImage ?? undefined);
+        setActivateAfterRecipe(isActive);
+        setCreatedProductId(saved.id);
+        setIsSaved(true);
+        confirmed = true;
+        addToast("info", "Đã lưu bản nháp pha chế. Hãy hoàn tất và lưu công thức hợp lệ bên dưới; sản phẩm chưa được bật bán.");
+        return;
       } else {
-        await productsApi.createProduct(payload);
+        await productsApi.createProduct(payload, selectedImage ?? undefined);
       }
 
       confirmed = true;
@@ -222,6 +238,38 @@ const LegacyAdminProductFormPage: React.FC = () => {
     } finally {
       submitLock.current = confirmed;
       setIsLoading(false);
+    }
+  };
+
+  const handleRecipeSaved = async (active: boolean) => {
+    if (!active || !createdProductId || isFinishingRecipeSetup) return;
+    setIsFinishingRecipeSetup(true);
+    try {
+      if (activateAfterRecipe) {
+        const latest = await productsApi.getProductById(createdProductId);
+        if (!latest.updatedAt) {
+          const message = "Không nhận được phiên bản sản phẩm mới nhất. Tải lại sản phẩm trước khi bật bán.";
+          setApiError(message);
+          addToast("error", message);
+          return;
+        }
+        const saved = await productsApi.updateProduct(createdProductId, { expectedUpdatedAt: latest.updatedAt, isActive: true });
+        if (saved.canSell === false) {
+          addToast("warning", "Đã bật quyền bán, nhưng sản phẩm đang tạm ngưng: " + saleUnavailableMessage(saved));
+          navigate("/admin/products?group=PREPARED", { replace: true });
+          return;
+        }
+      }
+      addToast("success", activateAfterRecipe
+        ? "Đã tạo sản phẩm pha chế, lưu công thức hợp lệ và bật bán."
+        : "Đã tạo sản phẩm pha chế và lưu công thức hợp lệ.");
+      navigate("/admin/products?group=PREPARED", { replace: true });
+    } catch (err) {
+      const message = productFailure(err).message;
+      setApiError(message);
+      addToast("error", message);
+    } finally {
+      setIsFinishingRecipeSetup(false);
     }
   };
 
@@ -269,6 +317,11 @@ const LegacyAdminProductFormPage: React.FC = () => {
 
         <div className="p-6 sm:p-8">
           {apiError && <Alert tone="danger" title="Chưa thể lưu sản phẩm">{apiError}</Alert>}
+          {createdProductId && <Alert tone="info" title="Hoàn tất sản phẩm pha chế">
+            Sản phẩm đã được lưu ở trạng thái ngưng bán. Tạo và lưu một công thức có ít nhất một nguyên liệu đang hoạt động, định lượng hợp lệ và sản lượng lớn hơn 0 để hoàn tất.
+            {activateAfterRecipe ? " Sau khi công thức hợp lệ, sản phẩm sẽ được bật bán tự động." : " Sản phẩm sẽ tiếp tục ở trạng thái ngưng bán."}
+            {isFinishingRecipeSetup && <span role="status"> Đang kiểm tra và hoàn tất sản phẩm…</span>}
+          </Alert>}
           {(needsReload || (isEdit && !expectedUpdatedAt)) && (
             <Alert tone="warning" title="Cần tải lại dữ liệu">
               Công thức hoặc sản phẩm có thể đã thay đổi. Sao chép nội dung cần giữ trước khi tải lại.
@@ -276,7 +329,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
             </Alert>
           )}
           <form onSubmit={handleSubmit} className="space-y-5" noValidate>
-            <fieldset disabled={isLoading || isSaved || isSavingRecipe || isUploadingImage} className="space-y-5">
+            <fieldset disabled={isLoading || isSaved || isSavingRecipe} className="space-y-5">
             <Input
               label="Tên sản phẩm"
               maxLength={255}
@@ -330,7 +383,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
                   className="block w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-slate-900 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
                 >
                   <option value="">Chọn đơn vị bán</option>
-                  {ALLOWED_PRODUCT_UNITS.map((item) => (
+                  {ALLOWED_SALE_UNITS.map((item) => (
                     <option key={item} value={item}>
                       {item}
                     </option>
@@ -374,37 +427,53 @@ const LegacyAdminProductFormPage: React.FC = () => {
                     Hình ảnh sản phẩm
                   </span>
                 </label>
-                <label className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer transition-colors">
-                  <UploadCloud size={16} className="text-amber-700" />
-                  {isUploadingImage ? "Đang upload..." : "Chọn hình ảnh"}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleImageChange}
-                    className="sr-only"
-                    disabled={isUploadingImage}
-                  />
-                </label>
-                {selectedImageName && (
-                  <p className="mt-2 text-xs text-slate-500">
-                    File đã chọn: <span className="font-medium text-slate-700">{selectedImageName}</span>
+                <div className="rounded-xl border border-[var(--product-line)] bg-[var(--product-soft)] p-3 space-y-3">
+                  <div className="flex items-center gap-3">
+                    <div className="relative h-24 w-24 shrink-0">
+                      <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-lg border border-[var(--product-line)] bg-[var(--product-panel)]">
+                        {displayedImage ? (
+                          <img key={displayedImage} src={displayedImage}
+                            alt={selectedImage ? "Ảnh mới đang xem trước" : "Ảnh hiện tại của sản phẩm"}
+                            className="h-full w-full object-contain"
+                            onError={(e) => {
+                              if (e.currentTarget.getAttribute("src") !== "/images/product-fallback.jpg") {
+                                e.currentTarget.src = "/images/product-fallback.jpg";
+                              }
+                            }} />
+                        ) : <Image size={28} className="text-[var(--product-muted)]" aria-hidden="true" />}
+                      </div>
+                      {(selectedImage || (!removeImage && imageUrl)) && (
+                        <button type="button"
+                          aria-label={selectedImage ? "Bỏ ảnh mới đã chọn" : "Xóa ảnh hiện tại"}
+                          onClick={handleRemoveDisplayedImage}
+                          className="absolute -right-2 -top-2 z-10 inline-flex h-8 w-8 items-center justify-center rounded-full border-2 border-[var(--product-panel)] bg-rose-700 text-white shadow-sm transition-colors hover:bg-rose-800">
+                          <X size={16} strokeWidth={2.5} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[var(--product-ink)]">{selectedImage ? "Ảnh mới · chưa lưu" : removeImage ? "Ảnh sẽ được xóa" : imageUrl ? "Ảnh hiện tại" : "Chưa có ảnh"}</p>
+                      {selectedImage && <p className="break-all text-xs text-[var(--product-muted)]">{selectedImage.name}</p>}
+                      <p className="mt-1 text-xs leading-relaxed text-[var(--product-muted)]">JPG, PNG, WebP hoặc GIF · tối đa 5 MB.</p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--product-line)] bg-[var(--product-panel)] px-3 py-2 text-sm font-semibold text-[var(--product-ink)] hover:bg-[var(--product-soft)] focus-within:ring-2 focus-within:ring-[var(--product-green)]">
+                      <UploadCloud size={16} aria-hidden="true" />
+                      {selectedImage || (!removeImage && imageUrl) ? "Thay ảnh" : "Chọn ảnh"}
+                      <input type="file" aria-label="Chọn hoặc thay ảnh sản phẩm" accept="image/jpeg,image/png,image/webp,image/gif" onChange={handleImageChange} className="sr-only" />
+                    </label>
+                    {removeImage && <Button type="button" size="sm" variant="outline" onClick={() => { setRemoveImage(false); setSelectedImage(null); setImageUploadError(null); }}><Undo2 size={14} className="mr-1.5" /> Hoàn tác xóa ảnh</Button>}
+                  </div>
+                  <p role="status" className="text-xs leading-relaxed text-[var(--product-muted)]">
+                    {selectedImage ? "Nhấn × để bỏ ảnh mới. Ảnh mới chỉ được tải lên khi lưu sản phẩm." : removeImage ? "Ảnh hiện tại sẽ được gỡ và dọn dẹp sau khi cập nhật thành công. Bạn có thể chọn ảnh khác hoặc hoàn tác." : imageUrl ? "Nhấn × để xóa ảnh hiện tại. Thay đổi chỉ được lưu khi cập nhật sản phẩm." : "Chọn ảnh để xem trước; ảnh chỉ được tải lên khi lưu sản phẩm."}
                   </p>
-                )}
+                </div>
                 {imageUploadError && (
                   <div className="mt-2 p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-lg flex items-center gap-2">
                     <Info size={14} className="flex-shrink-0" />
                     {imageUploadError}
                   </div>
-                )}
-                {imageUrl && (
-                  <img
-                    src={imageUrl}
-                    alt="Preview"
-                    className="mt-2 w-16 h-16 rounded-xl object-cover border border-slate-100"
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).style.display = "none";
-                    }}
-                  />
                 )}
               </div>
             </div>
@@ -432,12 +501,13 @@ const LegacyAdminProductFormPage: React.FC = () => {
                 <div className="w-10 h-5.5 bg-slate-200 peer-focus:ring-2 peer-focus:ring-amber-700/20 rounded-full peer peer-checked:bg-amber-700 peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border after:rounded-full after:h-4.5 after:w-4.5 after:transition-all" />
               </label>
               <label htmlFor="isActive" className="text-sm font-medium text-slate-700 cursor-pointer">
-                Bật bán · máy chủ kiểm tra điều kiện công thức
+                Cho phép bán khi đủ điều kiện
               </label>
               <span className={`ml-auto text-xs font-semibold px-2 py-0.5 rounded-full ${isActive ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
-                {isActive ? "Đang bán" : "Ngưng bán"}
+                {isActive ? "Cho phép bán" : "Ngưng bán"}
               </span>
             </div>
+            {isActive && loadedProduct?.saleUnavailableReason && <Alert tone="warning" title="Sản phẩm chưa thể bán">{saleUnavailableMessage(loadedProduct)}. Hệ thống sẽ tự cho phép bán khi đủ điều kiện và ADMIN vẫn bật bán.</Alert>}
 
             {/* Additional details section */}
             <div className="pt-6 border-t border-slate-200/80 space-y-5">
@@ -533,12 +603,8 @@ const LegacyAdminProductFormPage: React.FC = () => {
 
             {/* Actions */}
             <div className="pt-4 border-t border-slate-100 flex justify-end gap-3">
-              <Link to="/admin/products">
-                <Button type="button" variant="outline">
-                  Hủy
-                </Button>
-              </Link>
-              <Button type="submit" isLoading={isLoading} disabled={isUploadingImage || isSavingRecipe || needsReload || (isEdit && !expectedUpdatedAt)} className="flex items-center gap-1.5">
+              <Button type="button" variant="outline" disabled={isLoading || isSaved} onClick={() => navigate("/admin/products")}>Hủy</Button>
+              <Button type="submit" isLoading={isLoading} disabled={isSavingRecipe || needsReload || (isEdit && !expectedUpdatedAt)} className="flex items-center gap-1.5">
                 <Save size={15} /> {isEdit ? "Cập nhật sản phẩm" : "Lưu sản phẩm"}
               </Button>
             </div>
@@ -547,7 +613,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
         </div>
       </div>
 
-      {isEdit && id && <RecipeManager key={id} productId={id} productName={name} disabled={isLoading || isSaved || isUploadingImage} onBusyChange={setIsSavingRecipe} onChanged={() => setNeedsReload(true)} />}
+      {((isEdit && id) || createdProductId) && <RecipeManager key={createdProductId ?? id} productId={createdProductId ?? id!} productName={name} disabled={isLoading || isSaved && !createdProductId} onBusyChange={setIsSavingRecipe} onChanged={isEdit ? () => setNeedsReload(true) : undefined} onRecipeSaved={createdProductId ? handleRecipeSaved : undefined} />}
 
       <ConfirmDialog isOpen={confirmReload} onClose={() => setConfirmReload(false)} onConfirm={() => window.location.reload()} title="Tải lại sản phẩm?" message="Nội dung chưa lưu sẽ bị thay thế bằng dữ liệu mới nhất. Hãy sao chép nội dung cần giữ trước khi tiếp tục." confirmText="Tải lại" />
 

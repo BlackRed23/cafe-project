@@ -282,9 +282,10 @@ test('Case 1: Low ingredient stock creates proposal only; existing PR suppresses
 
     assert.equal(secondScan.createdPurchaseRequests.length, 0);
     assert.equal(proposals.length, 1);
-    const dupLog = secondScan.results.find((r) => r.action === 'SCAN_INGREDIENT_SKIP_DUPLICATE');
-    assert.ok(dupLog, 'Expected SCAN_INGREDIENT_SKIP_DUPLICATE on second scan');
+    const dupLog = secondScan.results.find((r) => r.reason === 'ACTIVE_PR_EXISTS');
+    assert.ok(dupLog, 'Expected reconciliation review on second scan');
     assert.equal(dupLog.reason, 'ACTIVE_PR_EXISTS');
+    assert.equal(dupLog.result, 'ADMIN_REVIEW');
 });
 
 test('Case 2: IngredientBatch expiring within <= 3 days logs SCAN_INGREDIENT_CRITICAL_EXPIRY and dedupes on same day', async () => {
@@ -445,9 +446,11 @@ test('Case 5: scanInventory with productIds resolves ingredientIds from active R
     assert.equal(proposals[0].snapshot.ingredientId, 'ing-arabica');
 });
 
-test('Case 6: ingredientService.recordWaste triggers scanInventoryViaAgentService ONLY after $transaction commits, and 0 times on rollback', async () => {
+test('Case 6: ingredientService.recordWaste triggers scanCommittedBusinessEvent ONLY after $transaction commits, and 0 times on rollback', async () => {
     let agentScanCalls = [];
     let shouldFailTx = false;
+    let committed = false;
+    let ledgerEventId;
 
     const fakeTx = {
         $queryRaw: async () => [],
@@ -455,7 +458,7 @@ test('Case 6: ingredientService.recordWaste triggers scanInventoryViaAgentServic
             update: async () => ({})
         },
         inventoryTransaction: {
-            create: async () => ({})
+            create: async ({ data }) => { ledgerEventId = data.referenceId; return {}; }
         },
         ingredient: {
             update: async () => ({})
@@ -464,10 +467,12 @@ test('Case 6: ingredientService.recordWaste triggers scanInventoryViaAgentServic
 
     const fakePrisma = {
         $transaction: async (fn) => {
+            committed = false;
             const out = await fn(fakeTx);
             if (shouldFailTx) {
                 throw new Error('Simulated DB commit failure');
             }
+            committed = true;
             return out;
         },
         Decimal: class Decimal {
@@ -537,8 +542,9 @@ test('Case 6: ingredientService.recordWaste triggers scanInventoryViaAgentServic
         }
         if (request === '../agent/agent.client') {
             return {
-                scanInventoryViaAgentService: async (input, userId) => {
-                    agentScanCalls.push({ input, userId });
+                scanCommittedBusinessEvent: async (eventType, eventId, userId) => {
+                    assert.equal(committed, true);
+                    agentScanCalls.push({ eventType, eventId, userId });
                     return { results: [] };
                 }
             };
@@ -620,8 +626,8 @@ test('Case 6: ingredientService.recordWaste triggers scanInventoryViaAgentServic
         'admin'
     );
     assert.equal(agentScanCalls.length, 1);
-    assert.deepEqual(agentScanCalls[0].input.ingredientIds, ['ing-milk']);
-    assert.equal(agentScanCalls[0].input.scope, 'INGREDIENT');
-    assert.equal(agentScanCalls[0].input.triggerType, 'INGREDIENT_WASTE');
+    assert.ok(ledgerEventId);
+    assert.equal(agentScanCalls[0].eventId, ledgerEventId);
+    assert.equal(agentScanCalls[0].eventType, 'INGREDIENT_WASTE');
     assert.equal(agentScanCalls[0].userId, 'admin');
 });

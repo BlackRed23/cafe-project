@@ -1,5 +1,5 @@
-import { apiClient, unwrapApiField, unwrapApiList } from "./client";
-import type { Supplier, SupplierProduct } from "../types/supplier.types";
+import { apiClient, unwrapApiData, unwrapApiField, unwrapApiList } from "./client";
+import type { Supplier, SupplierProduct, SupplierSupplyEvidence, SupplyEvidenceInput, SupplierTermsSuggestion } from "../types/supplier.types";
 
 type SupplierPayload = Supplier & { contact?: string };
 type SupplierProductPayload = SupplierProduct & { price?: number; leadTimeDays?: number; isPreferred?: boolean; supplierSku?: string; supplier_sku?: string };
@@ -31,6 +31,7 @@ const normalizeSupplierProductPayload = (payload: Partial<SupplierProductPayload
   supplierId: payload.supplierId ?? payload.supplier_id,
   productId: payload.productId ?? payload.product_id,
   price: payload.price ?? payload.importPrice ?? payload.import_price,
+  termsBasis: payload.termsBasis,
   minOrderQuantity: payload.minOrderQuantity ?? payload.min_order_quantity,
   leadTimeDays: payload.leadTimeDays ?? payload.leadTime ?? payload.lead_time,
   isPreferred: payload.isPreferred ?? false,
@@ -41,6 +42,24 @@ const normalizeSupplierProductPayload = (payload: Partial<SupplierProductPayload
 });
 
 export const suppliersApi = {
+  suggestTerms: async (supplierId: string, itemId: string): Promise<SupplierTermsSuggestion> => {
+    const response = await apiClient.post(`/suppliers/${encodeURIComponent(supplierId)}/products/${encodeURIComponent(itemId)}/terms-suggestion`, {});
+    const data = unwrapApiData<SupplierTermsSuggestion>(response.data);
+    if (data?.supplierId !== supplierId || data.itemId !== itemId) throw new Error("Gợi ý không khớp mặt hàng.");
+    return data;
+  },
+  getSupplyEvidence: async (mappingId: string): Promise<SupplierSupplyEvidence> => {
+    const response = await apiClient.get("/supplier-products/" + encodeURIComponent(mappingId) + "/supply-evidence");
+    const data = unwrapApiData<SupplierSupplyEvidence>(response.data);
+    if (!data?.mapping || data.mapping.mappingId !== mappingId || !Array.isArray(data.history))
+      throw new Error("Chưa xác minh được thông tin cung ứng.");
+    return data;
+  },
+  recordSupplyEvidence: async (mappingId: string, input: SupplyEvidenceInput): Promise<void> => {
+    const response = await apiClient.post("/supplier-products/" + encodeURIComponent(mappingId) + "/supply-evidence", input);
+    const data = unwrapApiData<{ id?: string; mappingId?: string }>(response.data);
+    if (!data?.id || data.mappingId !== mappingId) throw new Error("Chưa xác nhận kết quả lưu.");
+  },
   getSuppliers: async (): Promise<Supplier[]> => {
     const response = await apiClient.get("/suppliers");
     return unwrapApiList<SupplierPayload>(response.data, "suppliers").map(normalizeSupplier);
@@ -70,8 +89,11 @@ export const suppliersApi = {
     return unwrapApiList<SupplierProductPayload>(response.data, "supplierProducts").map(normalizeSupplierProduct);
   },
 
-  createSupplierProduct: async (payload: Partial<SupplierProduct>): Promise<SupplierProduct> => {
-    const response = await apiClient.post("/supplier-products", normalizeSupplierProductPayload(payload));
+  createSupplierProduct: async (payload: Partial<SupplierProduct>, evidence?: SupplyEvidenceInput): Promise<SupplierProduct> => {
+    const mapping = normalizeSupplierProductPayload(payload);
+    const response = evidence
+      ? await apiClient.post("/supplier-products/with-evidence", { mapping, evidence })
+      : await apiClient.post("/supplier-products", mapping);
     return normalizeSupplierProduct(unwrapApiField<SupplierProductPayload>(response.data, "supplierProduct"));
   },
 

@@ -1,5 +1,7 @@
-import { PurchaseRequestStatus } from '@cafe-project/database';
+import { PurchaseRequestStatus, Prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
+
+// sử lý yêu cầu nhập hàng 
 
 const serializeAgentLogField = (value: unknown): string | null => {
     if (value === undefined || value === null) return null;
@@ -12,39 +14,120 @@ const serializeAgentLogField = (value: unknown): string | null => {
     }
 };
 
-import { ACTIVE_PURCHASE_REQUEST_MESSAGE, purchaseRepository, type PurchaseRequestRecord } from './purchase.repository';
+import { ACTIVE_PURCHASE_REQUEST_MESSAGE, purchaseDemandHash, purchaseRepository, type PurchaseRequestRecord } from './purchase.repository';
 import { AI_LN_DUPLICATE_NEED, AI_LN_STALE_SOURCE,
     automaticNeedIdentity } from './purchase-need.guard';
 import type { CreatePurchaseRequestInput, MarkPurchaseRequestPaidInput, PurchaseRequestFiltersInput, ReceivePurchaseRequestInput, RejectPurchaseRequestInput } from './purchase.validator';
-import { scanInventoryViaAgentService } from '../agent/agent.client';
-import { getOptionalSettingValue } from '../system-setting/system-setting.service';
+import { scanCommittedBusinessEvent } from '../agent/agent.client';
 import { prisma } from '@cafe-project/database';
 import { createHash, randomUUID } from 'node:crypto';
+import { ingredientService } from '../ingredient/ingredient.service';
 const totalForItem = (quantity: number, unitPrice: number | null): number => quantity * (unitPrice ?? 0);
 
-type PurchaseEmailItem = Omit<PurchaseRequestRecord['items'][number], 'ingredient'> & {
-    ingredient?: PurchaseRequestRecord['items'][number]['ingredient'];
-};
-type PurchaseEmailRequest = Pick<PurchaseRequestRecord, 'emailContent' | 'notes' | 'aiGenerated' | 'requestNumber' | 'status' | 'emailSentAt' | 'lastEmailError'> & {
-    supplier: (Omit<NonNullable<PurchaseRequestRecord['supplier']>, 'ingredients'> & {
-        ingredients?: NonNullable<PurchaseRequestRecord['supplier']>['ingredients'];
-    }) | null;
-    items: PurchaseEmailItem[];
-};
+/** Read-only transaction evidence. Current supplier terms never substitute for historical conversion. */
+export async function getOpenPurchaseRequests(ingredientId: string) {
+    const ingredient = await prisma.ingredient.findUnique({ where: { id: ingredientId },
+        select: { id: true, name: true, baseUnit: true, rowVersion: true } });
+    if (!ingredient) throw new HttpError(404, 'Ingredient not found.');
+    const rows = await prisma.purchaseRequestItem.findMany({
+        where: { ingredientId, request: { status: { in: ['PENDING', 'APPROVED', 'SENT'] } } },
+        include: { request: { select: { id: true, status: true, createdAt: true, updatedAt: true,
+            supplierId: true, agentProposal: { select: { snapshot: true, version: true, contentHash: true } } } },
+            purchaseOrderItems: { include: { purchaseOrder: { select: { id: true, status: true,
+                confirmedAt: true, updatedAt: true } } } } },
+        orderBy: { id: 'asc' }, take: 101
+    });
+    const issues: string[] = [];
+    if (rows.length > 100) issues.push('REQUEST_LIMIT_EXCEEDED');
+    const items = rows.slice(0, 100).map(row => {
+        const snapshot = row.request.agentProposal?.snapshot;
+        const prior = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)
+            ? snapshot as Record<string, unknown> : null;
+        const orders = row.purchaseOrderItems.filter(po =>
+            !['CANCELLED', 'REJECTED', 'COMPLETED'].includes(po.purchaseOrder.status));
+        const snapshotFactor = typeof prior?.unitsPerPack === 'string' || typeof prior?.unitsPerPack === 'number'
+            ? String(prior.unitsPerPack) : '';
+        const factorFromSnapshot = prior?.ingredientId === ingredientId &&
+            prior.baseUnit === ingredient.baseUnit && prior.quantity === row.quantity &&
+            prior.supplierId === row.request.supplierId &&
+            typeof prior.unit === 'string' && /^\d{1,16}(\.\d{1,6})?$/.test(snapshotFactor) &&
+            new Prisma.Decimal(snapshotFactor).gt(0)
+            ? new Prisma.Decimal(snapshotFactor) : null;
+        const factorFromOrder = orders.length && orders.every(po =>
+            po.unit === orders[0]!.unit && po.conversionToBase.eq(orders[0]!.conversionToBase)) &&
+            orders.reduce((sum, po) => sum + po.quantityOrdered, 0) === row.quantity
+            ? orders[0]!.conversionToBase : null;
+        const factor = factorFromSnapshot ?? factorFromOrder;
+        const itemIssues: string[] = [];
+        if (!factor || factor.lte(0) || (factorFromSnapshot && factorFromOrder && !factorFromSnapshot.eq(factorFromOrder)))
+            itemIssues.push('HISTORICAL_CONVERSION_UNVERIFIED');
+        if (prior?.planningPolicy !== 'INGREDIENT_TARGET_STOCK_V1') itemIssues.push('PURCHASING_PURPOSE_UNVERIFIED');
+        if (row.quantityReceived < 0 || row.quantityReceived > row.quantity) itemIssues.push('RECEIPT_CONFLICT');
+        if (orders.length && orders.some(po => !po.purchaseOrder.confirmedAt)) itemIssues.push('DELIVERY_TIMING_UNVERIFIED');
+        const ordered = new Prisma.Decimal(row.quantity);
+        const received = new Prisma.Decimal(row.quantityReceived);
+        const outstanding = factor ? Prisma.Decimal.max(ordered.sub(received), 0).mul(factor) : null;
+        if (factor && orders.length) {
+            const orderOutstanding = orders.reduce((sum, po) => sum.add(
+                Prisma.Decimal.max(new Prisma.Decimal(po.quantityOrdered - po.quantityReceived), 0)
+                    .mul(po.conversionToBase)), new Prisma.Decimal(0));
+            if (!outstanding!.eq(orderOutstanding)) itemIssues.push('PR_PO_OUTSTANDING_CONFLICT');
+        }
+        issues.push(...itemIssues.map(code => `${row.id}:${code}`));
+        return { requestId: row.request.id, requestItemId: row.id, status: row.request.status,
+            supplierId: row.request.supplierId, purchaseUnit: typeof prior?.unit === 'string' ? prior.unit : orders[0]?.unit ?? null,
+            conversionToBase: factor?.toString() ?? null, originalQuantity: row.quantity,
+            receivedQuantity: row.quantityReceived, outstandingBase: outstanding?.toString() ?? null,
+            purpose: typeof prior?.planningPolicy === 'string' ? prior.planningPolicy : null,
+            proposalVersion: row.request.agentProposal?.version ?? null,
+            contentHash: row.request.agentProposal?.contentHash ?? null,
+            purchaseOrderIds: orders.map(po => po.purchaseOrder.id),
+            requestUpdatedAt: row.request.updatedAt.toISOString(), issues: itemIssues };
+    });
+    return { ingredientId, ingredientName: ingredient.name, baseUnit: ingredient.baseUnit,
+        ingredientVersion: ingredient.rowVersion, capturedAt: new Date().toISOString(),
+        items, evidenceComplete: issues.length === 0, issues };
+}
 
-const getItemDisplayName = (item: PurchaseEmailItem): string => {
+export async function reconcilePurchaseDemand(ingredientId: string) {
+    const open = await getOpenPurchaseRequests(ingredientId);
+    const issues = [...open.issues];
+    let plan: Awaited<ReturnType<typeof ingredientService.calculateReorderQuantity>> | null = null;
+    try { plan = await ingredientService.calculateReorderQuantity({ ingredientId }); }
+    catch { issues.push('CURRENT_PLANNING_UNVERIFIED'); }
+    const current = await prisma.ingredient.findUnique({ where: { id: ingredientId }, select: { rowVersion: true } });
+    if (!current || current.rowVersion !== open.ingredientVersion ||
+        (plan && plan.ingredientVersion !== current.rowVersion)) issues.push('STALE_INVENTORY');
+    const outstanding = open.items.reduce((sum, item) => sum.add(item.outstandingBase ?? 0), new Prisma.Decimal(0));
+    const demand = plan ? Prisma.Decimal.max(new Prisma.Decimal(plan.targetStock).sub(plan.usableStock), 0) : null;
+    const delta = issues.length || !demand ? null : demand.sub(outstanding);
+    const decision = delta === null ? 'ADMIN_REVIEW' : delta.gt(0) ? 'INCREASE' : delta.lt(0) ? 'DECREASE' : 'KEEP';
+    return { ingredientId, ingredientName: open.ingredientName, baseUnit: open.baseUnit,
+        usableStock: plan?.usableStock ?? null, targetStock: plan?.targetStock ?? null,
+        grossDemandBase: demand?.toString() ?? null, outstandingBase: open.evidenceComplete ? outstanding.toString() : null,
+        deltaBase: delta?.toString() ?? null, decision, reasons: issues,
+        purchaseRequestIds: [...new Set(open.items.map(item => item.requestId))],
+        purchaseOrderIds: [...new Set(open.items.flatMap(item => item.purchaseOrderIds))],
+        ingredientVersion: open.ingredientVersion, capturedAt: new Date().toISOString(),
+        evidenceComplete: issues.length === 0, requiresHumanReview: true };
+}
+
+type PurchaseItem = PurchaseRequestRecord['items'][number];
+type PurchaseConversionRequest = Pick<PurchaseRequestRecord, 'supplier'>;
+
+const getItemDisplayName = (item: PurchaseItem): string => {
     return item.product?.name ?? item.ingredient?.name ?? 'Mặt hàng';
 };
 
-const getItemDisplaySku = (item: PurchaseEmailItem): string => {
+const getItemDisplaySku = (item: PurchaseItem): string => {
     return item.product?.sku ?? item.ingredient?.sku ?? '';
 };
 
-const getItemDisplayUnit = (item: PurchaseEmailItem): string => {
+const getItemDisplayUnit = (item: PurchaseItem): string => {
     return item.inventory?.unit ?? item.ingredient?.baseUnit ?? 'đơn vị';
 };
 
-const purchaseConversionForItem = (request: PurchaseEmailRequest, item: PurchaseEmailItem) => {
+const purchaseConversionForItem = (request: PurchaseConversionRequest, item: PurchaseItem) => {
     if (item.ingredientId && item.ingredient) {
         const supIng = request.supplier?.ingredients?.find((mapping) => mapping.ingredientId === item.ingredientId);
         const conversionQuantity = supIng ? Number(supIng.conversionQuantity) : null;
@@ -106,78 +189,18 @@ const purchaseConversionForItem = (request: PurchaseEmailRequest, item: Purchase
     };
 };
 
-const emailStatusForRequest = (request: Pick<PurchaseEmailRequest, 'status' | 'emailSentAt' | 'lastEmailError'>): string => {
+const emailStatusForRequest = (request: Pick<PurchaseRequestRecord, 'status' | 'emailSentAt' | 'lastEmailError'>): string => {
     if (request.status === PurchaseRequestStatus.SENT || request.emailSentAt) return 'Đã gửi';
     if (request.lastEmailError) return 'Gửi lỗi';
     return 'Chưa gửi';
 };
 
 const formatQuantity = (quantity: number, unit?: string | null): string => `${quantity}${unit ? ` ${unit}` : ''}`;
-const unsafeSupplierEmailTextPatterns = [
-    'ndfs',
-    'San pham',
-    'He thong',
-    'de xuat',
-    'nguong',
-    'thap hon',
-    'khong',
-    'chu ky nhap hang',
-    'reorderPlanningPeriod',
-    'Tồn kho hiện tại',
-    'Ngưỡng tối thiểu',
-    'Dưới ngưỡng',
-    'dưới ngưỡng',
-    'AI Agent ghi nhận',
-    'Hệ thống Cafe AI ghi nhận',
-    'Hệ thống đề xuất vì tồn kho',
-    'Sản phẩm hiện còn',
-    'thấp hơn hoặc bằng ngưỡng',
-    'tồn kho',
-    'ngưỡng'
-];
-
-const isSupplierEmailContentUsable = (value?: string | null): value is string => {
-    if (!value?.trim()) return false;
-    return !unsafeSupplierEmailTextPatterns.some((pattern) => value.includes(pattern));
-};
-
-const buildSupplierEmailItemLine = (request: PurchaseEmailRequest, item: PurchaseEmailItem): string => {
-    const conversion = purchaseConversionForItem(request, item);
-    const productName = getItemDisplayName(item);
-    const inventoryUnit = conversion.inventoryUnit || getItemDisplayUnit(item) || '';
-
-    if (!conversion.conversionMissing && conversion.purchaseQuantity && conversion.purchaseUnit && conversion.conversionQuantity && conversion.conversionTargetUnit) {
-        return [
-            `- ${productName}: ${conversion.purchaseQuantity} ${conversion.purchaseUnit} = ${conversion.convertedQuantity} ${inventoryUnit}`,
-            `  Quy cách: 1 ${conversion.purchaseUnit} = ${conversion.conversionQuantity} ${conversion.conversionTargetUnit}`
-        ].join('\n');
-    }
-
-    return `- ${productName}: ${formatQuantity(item.quantity, inventoryUnit)}`;
-};
-
-const buildSupplierEmailSubject = async (request: PurchaseEmailRequest): Promise<string> => {
-    if (request.items.length === 1) {
-        const item = request.items[0]!;
-        const conversion = purchaseConversionForItem(request, item);
-        const inventoryUnit = conversion.inventoryUnit || getItemDisplayUnit(item) || '';
-        const quantityDisplay =
-            !conversion.conversionMissing && conversion.purchaseQuantity && conversion.purchaseUnit && inventoryUnit
-                ? `${conversion.purchaseQuantity} ${conversion.purchaseUnit} = ${conversion.convertedQuantity} ${inventoryUnit}`
-                : formatQuantity(item.quantity, inventoryUnit);
-
-        return `Yêu cầu báo giá/đặt hàng ${getItemDisplayName(item)} - ${quantityDisplay}`;
-    }
-
-    const storeName = await getOptionalSettingValue('store.name') || 'Cafe Admin';
-    return `Yêu cầu báo giá/đặt hàng sản phẩm cho ${storeName}`;
-};
-
 export const buildPurchaseRequestAgentExplanation = (request: PurchaseRequestRecord): string => {
     if (
         request.aiGenerated &&
         request.notes?.trim() &&
-        (request.notes.includes('chu ky nhap hang') || request.items.some((item) => Boolean(item.ingredientId)))
+        (request.notes.includes('chu ky nhap hang') || request.notes.includes('Tiêu hao bình quân quan sát 7/14/30 ngày') || request.items.some((item) => Boolean(item.ingredientId)))
     ) {
         return request.notes;
     }
@@ -198,11 +221,11 @@ export const buildPurchaseRequestAgentExplanation = (request: PurchaseRequestRec
             const conversionText = `1 ${conversion.purchaseUnit} = ${conversion.conversionQuantity} ${conversion.conversionTargetUnit}`;
             const purchaseText = `${conversion.purchaseQuantity} ${conversion.purchaseUnit} = ${conversion.convertedQuantity} ${inventoryUnit}`;
 
-            return `${itemLabel} ${productName} hiện còn ${stockText}, thấp hơn hoặc bằng ngưỡng tối thiểu ${thresholdText}.
+            return `${itemLabel} ${productName}: tồn kho hiện tại ${stockText}, ngưỡng tối thiểu ${thresholdText}.
 
-Nhu cầu bổ sung tối thiểu là ${neededText}. Theo quy cách nhập hàng của nhà cung cấp: ${conversionText}.
+Số lượng ghi trên yêu cầu là ${neededText}. Theo quy cách nhập hàng của nhà cung cấp: ${conversionText}.
 
-Vì vậy hệ thống làm tròn theo quy cách nhập hàng và đề xuất nhập ${purchaseText} để đảm bảo đủ hàng và đúng quy cách nhập.`;
+Lượng đặt theo yêu cầu: ${purchaseText}. Chưa có căn cứ tính nhu cầu ban đầu được lưu trong phần giải thích này; không thể xác nhận cách Agent tính ra số lượng trên từ tồn kho hiện tại.`;
         }
 
         return `${itemLabel} ${productName} hiện còn ${stockText}, thấp hơn hoặc bằng ngưỡng tối thiểu ${thresholdText}.
@@ -215,46 +238,15 @@ ${itemLabel} này chưa có quy cách nhập hàng theo nhà cung cấp, nên s�
     return explanations.join('\n\n');
 };
 
-export const buildPurchaseRequestEmailDraft = async (request: PurchaseEmailRequest) => {
-    const supplierName = request.supplier?.name || 'nhà cung cấp chưa xác định';
-    const subject = await buildSupplierEmailSubject(request);
-    const itemsList = request.items.map((item) => buildSupplierEmailItemLine(request, item)).join('\n');
-
-    const storeName = await getOptionalSettingValue('store.name') || 'Cafe Admin';
-    const storeEmail = await getOptionalSettingValue('store.email');
-    const storePhone = await getOptionalSettingValue('store.phone');
-    
-    let contactInfo = '';
-    if (storeEmail || storePhone) {
-        contactInfo = `\n\nThông tin liên hệ:\n`;
-        if (storeEmail) contactInfo += `- Email: ${storeEmail}\n`;
-        if (storePhone) contactInfo += `- SĐT: ${storePhone}`;
-    }
-
-    const generatedBody = `Kính gửi ${supplierName},
-
-${storeName} đang có nhu cầu đặt hàng/báo giá cho các sản phẩm sau:
-
-${itemsList}
-
-Vui lòng hỗ trợ xác nhận:
-- Khả năng cung ứng
-- Đơn giá hiện tại
-- Thời gian giao hàng dự kiến
-- Điều kiện thanh toán nếu có
-
-Nếu có thay đổi về quy cách đóng gói, số lượng tối thiểu hoặc thời gian giao hàng, vui lòng phản hồi lại để chúng tôi xác nhận trước khi đặt hàng chính thức.
-
-Trân trọng,
-${storeName}${contactInfo}`;
-
-    return {
-        to: request.supplier?.email || '',
-        subject,
-        body: isSupplierEmailContentUsable(request.emailContent) ? request.emailContent.trim() : generatedBody.trim(),
-        status: emailStatusForRequest(request)
-    };
-};
+// Legacy response shape only. Never synthesize a new PR email or substitute
+// the supplier's current address for an unrecorded historical recipient.
+export const getHistoricalPurchaseEmail = (request: Pick<PurchaseRequestRecord,
+    'status' | 'emailSentAt' | 'lastEmailError' | 'emailContent'>) => ({
+    to: '',
+    subject: '',
+    body: request.emailContent ?? '',
+    status: emailStatusForRequest(request)
+});
 
 const toDto = async (request: PurchaseRequestRecord) => ({
     id: request.id,
@@ -262,6 +254,7 @@ const toDto = async (request: PurchaseRequestRecord) => ({
     status: request.status,
     supplierId: request.supplierId,
     supplier: request.supplier,
+    supplierHoldReason: request.supplierHoldReason,
     notes: request.notes,
     aiGenerated: request.aiGenerated,
     agentExplanation: buildPurchaseRequestAgentExplanation(request),
@@ -280,7 +273,7 @@ const toDto = async (request: PurchaseRequestRecord) => ({
     paymentNote: request.paymentNote,
     receivedAmount: Number(request.receivedAmount),
     amountPaid: Number(request.amountPaid),
-    emailDraft: await buildPurchaseRequestEmailDraft(request),
+    emailDraft: getHistoricalPurchaseEmail(request),
     receipts: request.receipts ?? [],
     items: request.items.map((item) => {
         const conversion = purchaseConversionForItem(request, item);
@@ -322,11 +315,6 @@ const ensureStatus = (request: PurchaseRequestRecord, expected: PurchaseRequestS
 };
 
 const requestNumber = (): string => `PR-${randomUUID()}`;
-const demandHash = (input: CreatePurchaseRequestInput): string => createHash('sha256')
-    .update(JSON.stringify({ supplierId: input.supplierId, notes: input.notes ?? null,
-        items: input.items.map(i => ({ ingredientId: i.ingredientId, inventoryId: i.inventoryId,
-            quantity: i.quantity, unitPrice: i.unitPrice ?? null, notes: i.notes ?? null })) }))
-    .digest('hex');
 
 export const purchaseService = {
     async list(filters: PurchaseRequestFiltersInput) {
@@ -342,7 +330,7 @@ export const purchaseService = {
         if (input.demandSourceKey) {
             const previous = await prisma.purchaseRequest.findUnique({ where: { demandSourceKey: input.demandSourceKey } });
             if (previous) {
-                if (previous.requestedBy !== userId || previous.demandHash !== demandHash(input))
+                if (previous.requestedBy !== userId || previous.demandHash !== purchaseDemandHash(input))
                     throw new HttpError(409, 'Nguồn nhu cầu đã được dùng cho nội dung khác.');
                 return await toDto(await ensureRequest(previous.id));
             }
@@ -580,17 +568,8 @@ export const purchaseService = {
                 }
             });
 
-            const productIds = received.items.map((item) => item.productId).filter((pid): pid is string => Boolean(pid));
-            const ingredientIds = received.items.map((item) => item.ingredientId).filter((iid): iid is string => Boolean(iid));
-            if (productIds.length > 0 || ingredientIds.length > 0) {
-                scanInventoryViaAgentService({
-                    ...(productIds.length > 0 ? { productIds } : {}),
-                    ...(ingredientIds.length > 0 ? { ingredientIds, scope: 'INGREDIENT' as const } : {}),
-                    triggerType: 'PURCHASE_RECEIVED',
-                    sourceType: 'PURCHASE_REQUEST',
-                    sourceId: id,
-                    note: 'Purchase request received'
-                }, userId).catch((error) => {
+            if ('receiptId' in received && typeof received.receiptId === 'string') {
+                scanCommittedBusinessEvent('PURCHASE_RECEIVED', received.receiptId, userId).catch((error) => {
                     console.error('[AI_AGENT] Failed to scan inventory after purchase receive', error);
                 });
             }

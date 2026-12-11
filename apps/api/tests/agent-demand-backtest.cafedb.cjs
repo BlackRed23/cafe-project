@@ -13,99 +13,74 @@ assert.equal(dbUrl.pathname, '/cafedb');
 dbUrl.hostname = '127.0.0.1'; dbUrl.port = process.env.BACKTEST_DB_PORT || '15432';
 process.env.DATABASE_URL = dbUrl.toString();
 process.env.NODE_ENV = 'test';
-require('ts-node').register({ project: 'apps/api/tsconfig.json', transpileOnly: true });
 const { PrismaClient } = require('@prisma/client');
-const { assessDemandFromLedger } = require('../src/modules/agent/ingredient-demand-risk');
+const { completedBusinessDayWindow, readDemandForecast } = require('@cafe-project/database');
 const db = new PrismaClient({ datasources: { db: { url: dbUrl.toString() } } });
 const folder = 'D:/KLTN/cafe-project-artifacts/reports/agent';
 fs.mkdirSync(folder, { recursive: true });
 const runId = 'ai-demand-backtest-' + randomUUID(), path = folder + '/' + runId + '.json';
-const dayMs = 86400000;
-const safe = n => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+const MAX_SUBJECTS_PER_KIND = 500;
 const output = { runId, startedAt: new Date().toISOString(),
     database: 'cafedb', mode: 'REAL_POSTGRES_READ_ONLY_OFFLINE_LEDGER_BACKTEST',
     caseIds: ['AI02','AI03','AI04','AI12'], verdict: 'NOT_RUN',
-    comparisons: [], approvedBusinessPolicy: false, humanBenchmarkAvailable: false,
+    timezone: 'Asia/Ho_Chi_Minh', comparisons: [], approvedBusinessPolicy: false, humanBenchmarkAvailable: false,
     graphModelPredictionAvailable: false, noPredictionSuperiorityAsserted: true };
 const json = x => JSON.stringify(x, (_key, value) =>
     typeof value === 'bigint' ? String(value) : value, 2);
 async function main() {
     try {
-        const [identity] = await db.$queryRawUnsafe('SELECT current_database() AS name');
-        assert.equal(identity.name, 'cafedb');
-        const before = await Promise.all([
-            db.inventoryTransaction.count(),
-            db.purchaseRequest.count(),
-            db.purchaseOrder.count(),
-            db.agentPurchaseCommandReceipt.count()
-        ]);
         const at = new Date();
-        const cutoffToday = Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate());
-        const since = new Date(cutoffToday - 90 * dayMs);
-        const ledger = await db.inventoryTransaction.findMany({
-            where: { type: 'CONSUME', ingredientId: { not: null },
-                createdAt: { gte: since, lt: new Date(cutoffToday) } },
-            select: { ingredientId: true, createdAt: true, quantity: true },
-            orderBy: { createdAt: 'desc' },
-            take: 20001
-        });
-        output.observationsRead = ledger.length;
-        output.truncated = ledger.length >= 20001;
-        const groups = new Map();
-        for (const movement of ledger) {
-            const qty = Number(movement.quantity), consumed = -qty;
-            if (!safe(consumed)) continue;
-            const key = movement.ingredientId;
-            if (!groups.has(key)) groups.set(key, []);
-            groups.get(key).push({ createdAt: movement.createdAt, quantity: qty });
-        }
-        output.ingredientSeries = groups.size;
-        let eligible = 0, sparse = 0;
-        if (!output.truncated) for (const [ingredientId, series] of groups) {
-            const activeHistory = new Set(series
-                .filter(row => row.createdAt.getTime() < cutoffToday - 7 * dayMs &&
-                    row.createdAt.getTime() >= cutoffToday - 37 * dayMs)
-                .map(row => Math.floor(row.createdAt.getTime() / dayMs)));
-            if (activeHistory.size < 14) { sparse++; continue; }
-            const forecasts = [], actual = [], naiveThirty = [];
-            for (let delta = 7; delta >= 1; delta--) {
-                const t = cutoffToday - delta * dayMs;
-                const training = series.filter(row => row.createdAt.getTime() < t &&
-                    row.createdAt.getTime() >= t - 30 * dayMs);
-                const observed = series.filter(row => row.createdAt.getTime() >= t &&
-                    row.createdAt.getTime() < t + dayMs)
-                    .reduce((sum, row) => sum - row.quantity, 0);
-                const last30 = training.reduce((sum, row) => sum - row.quantity, 0) / 30;
-                const predicted = assessDemandFromLedger(training, new Date(t)).dailyRate;
-                actual.push(observed); forecasts.push(predicted); naiveThirty.push(last30);
+        const window = completedBusinessDayWindow(at);
+        output.cutoffAt = window.windowEnd.toISOString();
+        output.historyFrom = window.windowStart.toISOString();
+        await db.$transaction(async tx => {
+            await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+            const [identity] = await tx.$queryRawUnsafe("SELECT current_database() AS name, current_setting('transaction_read_only') AS read_only");
+            assert.equal(identity.name, 'cafedb');
+            assert.equal(identity.read_only, 'on');
+            output.transactionReadOnly = true;
+            const counts = () => Promise.all([
+                tx.inventoryTransaction.count(), tx.purchaseRequest.count(),
+                tx.purchaseOrder.count(), tx.agentPurchaseCommandReceipt.count()
+            ]);
+            const before = await counts();
+            const [ingredients, products] = await Promise.all([
+                tx.ingredient.findMany({ where: { isActive: true, deletedAt: null },
+                    select: { id: true, sku: true, baseUnit: true }, orderBy: { id: 'asc' },
+                    take: MAX_SUBJECTS_PER_KIND + 1 }),
+                tx.product.findMany({ where: { isActive: true, deletedAt: null, requiresRecipe: false,
+                    inventory: { isNot: null } }, select: { id: true, sku: true, inventory: { select: { unit: true } } },
+                    orderBy: { id: 'asc' }, take: MAX_SUBJECTS_PER_KIND + 1 })
+            ]);
+            output.ingredientSeries = Math.min(ingredients.length, MAX_SUBJECTS_PER_KIND);
+            output.productSeries = Math.min(products.length, MAX_SUBJECTS_PER_KIND);
+            output.subjectLimitReached = ingredients.length > MAX_SUBJECTS_PER_KIND || products.length > MAX_SUBJECTS_PER_KIND;
+            for (const subject of [
+                ...ingredients.slice(0, MAX_SUBJECTS_PER_KIND).map(row => ({ itemType: 'INGREDIENT', id: row.id, sku: row.sku, unit: row.baseUnit })),
+                ...products.slice(0, MAX_SUBJECTS_PER_KIND).map(row => ({ itemType: 'PRODUCT', id: row.id, sku: row.sku, unit: row.inventory.unit }))
+            ]) {
+                const forecast = await readDemandForecast(tx, subject.itemType, subject.id, at);
+                output.comparisons.push({ ...subject, forecast, agentPredictionEvaluated: false,
+                    humanPerformanceEvaluated: false });
             }
-            const mae = predicted => predicted.reduce((sum, value, index) =>
-                sum + Math.abs(value - actual[index]), 0) / actual.length;
-            const agentless = mae(forecasts), baseline = mae(naiveThirty);
-            output.comparisons.push({
-                ingredientId, activeTrainingDays: activeHistory.size,
-                backtestDays: 7, ledgerConsumptionMAE: Number(agentless.toFixed(3)),
-                thirtyDayBaselineMAE: Number(baseline.toFixed(3)),
-                meaning: 'DETERMINISTIC_RULE_VS_30_DAY_BASELINE_ONLY',
-                agentPredictionEvaluated: false, humanPerformanceEvaluated: false
-            });
-            eligible++;
-        }
-        const after = await Promise.all([
-            db.inventoryTransaction.count(),
-            db.purchaseRequest.count(),
-            db.purchaseOrder.count(),
-            db.agentPurchaseCommandReceipt.count()
-        ]);
-        output.beforeAfterCountsIdentical = json(before) === json(after);
-        assert.equal(output.beforeAfterCountsIdentical, true);
-        output.eligibleSeries = eligible; output.sparseSeries = sparse;
+            output.beforeAfterCountsIdentical = json(before) === json(await counts());
+            assert.equal(output.beforeAfterCountsIdentical, true);
+            output.countComparisonScope = 'SAME_READ_ONLY_SNAPSHOT';
+        }, { isolationLevel: 'RepeatableRead', timeout: 90000 });
+        const forecasts = output.comparisons.map(row => row.forecast);
+        output.eligibleSeries = forecasts.filter(f => f.validationStatus === 'VALIDATED_ON_OBSERVED_USAGE').length;
+        output.sparseSeries = forecasts.filter(f => f.validationStatus === 'INSUFFICIENT_DATA').length;
+        output.observedMovements30d = forecasts.reduce((n, f) => n + f.observedMovements30d, 0);
+        output.truncated = output.subjectLimitReached || forecasts.some(f => f.validationStatus === 'HISTORY_TRUNCATED');
+        output.unverifiedSeries = forecasts.filter(f => f.validationStatus === 'HISTORY_UNVERIFIED').length;
+        output.anomalySeries = forecasts.filter(f => f.validationStatus === 'ANOMALY_REVIEW_REQUIRED').length;
         output.verdict = output.truncated ? 'PARTIAL_LEDGER_LIMIT_REACHED' :
-            eligible ? 'BACKEND_PASS_BASELINE_BACKTEST_ONLY' :
+            output.unverifiedSeries || output.anomalySeries ? 'PARTIAL_HISTORY_REVIEW_REQUIRED' :
+            output.eligibleSeries ? 'BACKEND_PASS_BASELINE_BACKTEST_ONLY' :
                 'BACKEND_PASS_READONLY_INSUFFICIENT_HISTORY';
-        output.summary = eligible
-            ? 'Metrics compare two deterministic demand baselines only. The true LangGraph Agent and operator outcomes are not controlled or benchmarked.'
-            : 'Insufficient independent daily sale histories for a statistically useful holdout; do not claim Agent improves on manual or rules.';
+        output.summary = output.eligibleSeries
+            ? 'Common rolling one-day origins compare SMA7/14/30 for verified physical usage; selection metrics are not independent final-test metrics. No Agent/human or procurement superiority claim.'
+            : 'Insufficient verified daily usage for model selection; null metrics/rates are not zero demand. No Agent/human or procurement superiority claim.';
     } catch (error) {
         output.verdict = 'FAIL'; output.error = String(error.stack || error).slice(0, 1300);
         process.exitCode = 1;
@@ -114,8 +89,9 @@ async function main() {
         output.finishedAt = new Date().toISOString();
         fs.writeFileSync(path, json(output), 'utf8');
         console.log(json({ path, runId, verdict: output.verdict,
-            observationsRead: output.observationsRead,
-            ingredientSeries: output.ingredientSeries, eligibleSeries: output.eligibleSeries,
+            observedMovements30d: output.observedMovements30d,
+            ingredientSeries: output.ingredientSeries, productSeries: output.productSeries,
+            eligibleSeries: output.eligibleSeries, sparseSeries: output.sparseSeries,
             error: output.error?.slice(0, 400) }));
     }
 }

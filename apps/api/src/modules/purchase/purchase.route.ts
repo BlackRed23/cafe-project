@@ -8,7 +8,7 @@ import { getEmailPreview, sendEmail, retryEmail } from '../email/email.controlle
 import { purchaseOrderService } from './purchase-order.service';
 import { purchaseReceiptContextService, staffReceiptResult, staffDiscrepancyResult } from './purchase-receipt-context.service';
 import {
-    poCreateSchema, poDispatchSchema, poDecisionSchema, poCancelSchema,
+    poCreateSchema, poDispatchSchema, poEmailSendSchema, poEmailRecipientSchema, poDecisionSchema, poCancelSchema,
     poSelectSupplierSchema, poReceiptSchema, poDiscrepancySchema, poReturnSchema,
     poInvoiceSchema, purchasingHoldSchema, purchasingAssignSchema,
     poOverdeliveryAmendmentSchema, poShelfLifeRuleSchema, poCancelResolutionSchema,
@@ -18,13 +18,18 @@ import { sendSuccess } from '../../common/response';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
 import { prisma } from '@cafe-project/database';
 
+// bộ định tuyến cho api nhập hàng 
+
 const router = Router();
 const canView = [authenticate, requireRole(['ADMIN', 'STAFF'])];
 const adminOnly = [authenticate, requireRole(['ADMIN'])];
 
-// Explicit PO contract. All external supplier dispatch is disabled for this
-// implementation: SANDBOX/UNKNOWN actions are audit-only, no SMTP call.
+// SANDBOX/UNKNOWN dispatch remains audit-only. Separate SMTP endpoint is
+// disabled by default and requires an explicitly reviewed PO.
 export const purchaseOrderRoutes = Router();
+purchaseOrderRoutes.get('/', ...canView, asyncHandler(async (req: AuthenticatedRequest, res) =>
+    sendSuccess(res, 200, 'Danh sách đơn mua theo quyền thao tác.',
+        await purchaseOrderService.list(req.user!))));
 purchaseOrderRoutes.post('/', ...adminOnly, validateBody(poCreateSchema),
     asyncHandler(async (req: AuthenticatedRequest, res) =>
         sendSuccess(res, 201, 'Đã lập PO từ yêu cầu được duyệt.',
@@ -32,6 +37,17 @@ purchaseOrderRoutes.post('/', ...adminOnly, validateBody(poCreateSchema),
 purchaseOrderRoutes.get('/:id', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) =>
     sendSuccess(res, 200, 'Chi tiết PO và lịch sử nghiệp vụ.',
         await purchaseOrderService.get(req.params.id!, req.user!))));
+purchaseOrderRoutes.get('/:id/email-preview', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) =>
+    sendSuccess(res, 200, 'Nội dung email được lập từ PO đã lưu.',
+        await purchaseOrderService.emailPreview(req.params.id!, req.user!))));
+purchaseOrderRoutes.patch('/:id/email-recipient', ...adminOnly, validateBody(poEmailRecipientSchema),
+    asyncHandler(async (req: AuthenticatedRequest, res) =>
+        sendSuccess(res, 200, 'Đã lưu bản email đặt hàng chưa gửi.',
+            await purchaseOrderService.updateEmailRecipient(req.params.id!, req.body, req.user!))));
+purchaseOrderRoutes.post('/:id/send-email', ...adminOnly, validateBody(poEmailSendSchema),
+    asyncHandler(async (req: AuthenticatedRequest, res) =>
+        sendSuccess(res, 200, 'Đã ghi nhận kết quả lần gửi email PO; xem trạng thái chứng từ.',
+            await purchaseOrderService.sendEmail(req.params.id!, req.body, req.user!))));
 // Safe operational projection for STAFF; the ADMIN-only full PO route stays unchanged.
 purchaseOrderRoutes.get('/:id/receipt-context', ...canView,
     asyncHandler(async (req: AuthenticatedRequest, res) =>
@@ -88,7 +104,7 @@ purchaseOrderRoutes.post('/:id/invoices/reconcile', ...adminOnly, validateBody(p
             await purchaseOrderService.reconcileInvoice(req.params.id!, req.body, req.user!))));
 
 router.get('/', ...canView, asyncHandler(listPurchaseRequests));
-router.post('/sourcing-holds', ...canView, validateBody(purchasingHoldSchema),
+router.post('/sourcing-holds', ...adminOnly, validateBody(purchasingHoldSchema),
     asyncHandler(async (req: AuthenticatedRequest, res) =>
         sendSuccess(res, 201, 'Đã giữ yêu cầu mua hàng chờ tìm nhà cung cấp, chưa lập PO.',
             await purchaseOrderService.createSourcingHold(req.body, req.user!))));
@@ -130,6 +146,9 @@ router.post('/:id/select-supplier', ...adminOnly, validateBody(poSelectSupplierS
     asyncHandler(async (req: AuthenticatedRequest, res) =>
         sendSuccess(res, 200, 'Đã chọn nhà cung cấp thay thế với audit.',
             await purchaseOrderService.selectSupplier(req.params.id!, req.body, req.user!))));
+router.get('/:id/po-readiness', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) =>
+    sendSuccess(res, 200, 'Đã kiểm tra điều kiện lập đơn mua.',
+        await purchaseOrderService.checkCreate(req.params.id!, req.user!))));
 router.get('/:id', ...canView, asyncHandler(findPurchaseRequest));
 router.post('/', ...adminOnly, validateBody(createPurchaseRequestSchema), asyncHandler(storePurchaseRequest));
 router.patch('/:id/approve', ...adminOnly, asyncHandler(approvePurchaseRequest));

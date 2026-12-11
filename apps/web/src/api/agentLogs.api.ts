@@ -117,7 +117,7 @@ const normalizeAgentLog = (log: RawAgentLog): AgentLog => {
     reason: firstString(log?.reason, output.reason, input.reason, result),
     description: firstString(output?.description, output?.message, log?.description, log?.data?.description, log?.message, log?.reasoning) || "",
     message: firstString(output?.message, output?.description, log?.message, log?.description) || "",
-    triggerType: firstString(log?.triggerType, input.triggerType),
+    triggerType: firstString(log?.triggerType, input.triggerType, output.triggerType),
     sourceType: firstString(log?.sourceType, log?.source_type, input.sourceType, output.sourceType),
     sourceId: firstString(log?.sourceId, log?.source_id, input.sourceId, output.sourceId),
     productId: firstString(log?.productId, output.productId, input.productId, log?.product?.id),
@@ -143,17 +143,30 @@ const cleanParams = (query?: AgentLogsQuery) => {
   if (!query) return undefined;
 
   const params: Record<string, string | number> = {};
+  if (query.logId?.trim()) params.logId = query.logId.trim();
   if (query.page) params.page = query.page;
   if (query.limit) params.limit = query.limit;
   if (query.status) params.status = query.status;
   if (query.action?.trim()) params.action = query.action.trim();
   if (query.triggerType?.trim()) params.triggerType = query.triggerType.trim();
   if (query.productId?.trim()) params.productId = query.productId.trim();
+  if (query.groupByScan) params.groupByScan = "true";
+  if (query.scanSessionId?.trim()) params.scanSessionId = query.scanSessionId.trim();
 
   return Object.keys(params).length ? params : undefined;
 };
 
 export const agentLogsApi = {
+  getAiPurchaseProposalStatus: async (): Promise<{ running: boolean; cooldownRemainingSeconds: number }> => {
+    const response = await apiClient.get('/agent/ai-purchase-proposal');
+    return unwrapApiData(response.data);
+  },
+  proposePurchases: async (): Promise<ScanInventoryResponse> => {
+    const response = await apiClient.post('/agent/ai-purchase-proposal', {});
+    const data = unwrapApiData<ScanInventoryWire>(response.data);
+    return { ...data, results: (data.results ?? []).map(normalizeAgentLog),
+      createdPurchaseRequests: data.createdPurchaseRequests ?? [] };
+  },
   scanInventory: async (payload: ScanInventoryRequest): Promise<ScanInventoryResponse> => {
     const response = await apiClient.post("/agent/scan-inventory", payload);
     const data = unwrapApiData<ScanInventoryWire>(response.data);

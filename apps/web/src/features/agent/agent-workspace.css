@@ -94,3 +94,76 @@
 @media (max-width: 800px) { .agent-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .agent-hero-mark { display: none; } .agent-side-column { grid-template-columns: minmax(0, 1fr); } .agent-side-column > :first-child { grid-column: auto; } }
 @media (max-width: 600px) { .agent-hero { padding: 1.2rem; } .agent-hero h1 { font-size: 2rem; } .agent-stat-grid { grid-template-columns: 1fr 1fr; } .agent-stat { padding: .8rem; } .agent-facts, .agent-evidence-grid { grid-template-columns: minmax(0, 1fr); } .agent-timeline li { grid-template-columns: 1.8rem minmax(0, 1fr); } .agent-phase-state { grid-column: 2; justify-self: start; } .agent-history-head { align-items: flex-start; } }
 @media (prefers-reduced-motion: reduce) { .agent-workspace *, .agent-workspace *::before { transition: none !important; animation: none !important; } }
+
+/* Operational overview: use the shared admin theme and keep technical
+   evidence separate from the everyday inventory/purchasing tasks. */
+.agent-operational { gap: 1rem; }
+.agent-operational .agent-overview-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; padding: 1.15rem 1.35rem; border: 1px solid var(--admin-line); background: var(--admin-panel); border-radius: .65rem; }
+.agent-operational .agent-overview-header .agent-kicker { color: var(--admin-muted); letter-spacing: .08em; }
+.agent-overview-header h1 { font-size: clamp(1.6rem, 3vw, 2.15rem); line-height: 1.25; margin: .35rem 0; color: var(--admin-ink); }
+.agent-overview-header p { font-size: .875rem; line-height: 1.6; color: var(--admin-muted); }
+.agent-overview-actions, .agent-next-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.agent-primary-link, .agent-secondary-link { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; min-height: 40px; padding: .55rem .85rem; border: 1px solid var(--admin-line); border-radius: .4rem; font-size: .8rem; font-weight: 700; color: var(--admin-ink); text-decoration: none; }
+.agent-primary-link { background: var(--admin-primary); border-color: var(--admin-primary); color: var(--admin-on-primary, #fff); }
+.agent-secondary-link:hover, .agent-row-link:hover { background: var(--admin-soft); }
+.agent-view-nav { display: flex; gap: .4rem; flex-wrap: wrap; padding-bottom: .55rem; border-bottom: 1px solid var(--admin-line); }
+.agent-operational .agent-view-nav button { border-color: transparent; padding-inline: 1rem; min-height: 40px; font-size: .85rem; }
+.agent-operational .agent-view-nav button[aria-pressed="true"] { background: var(--admin-primary); color: var(--admin-on-primary, #fff); border-color: var(--admin-primary); }
+.agent-overview-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .65rem; }
+.agent-operational .agent-stat > span { font-size: .8rem; letter-spacing: 0; }
+.agent-operational .agent-stat strong { font-size: 1.65rem; font-variant-numeric: tabular-nums; line-height: 1.3; }
+.agent-operational .agent-stat small { font-size: .78rem; }
+.agent-operational .agent-section-head { padding-bottom: .7rem; margin-bottom: .85rem; }
+.agent-operational .agent-section-head h2 { font-size: 1.15rem; }
+.agent-operational .agent-eyebrow { letter-spacing: .06em; }
+.agent-latest-scan { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 1rem; }
+.agent-latest-scan > div { flex: 1 1 18rem; }
+.agent-latest-scan .agent-record-head { border-top: 0; padding-top: 0; justify-content: flex-start; }
+.agent-latest-scan p { margin-top: .35rem; line-height: 1.65; }
+.agent-inline-filter { display: flex; align-items: center; gap: .5rem; font-size: .8rem; font-weight: 650; }
+.agent-operational select { min-height: 42px; border: 1px solid var(--admin-line); border-radius: .35rem; padding: .55rem .7rem; background: var(--admin-panel); color: var(--admin-ink); font: inherit; font-size: .85rem; }
+.agent-operational .agent-input-row select { flex: 1 1 15rem; }
+.agent-operational .agent-workflow-select { width: 100%; margin-top: .5rem; }
+.agent-business-table { margin-top: .75rem; min-width: 42rem; font-size: .84rem; }
+.agent-business-table :is(th, td) { padding: .85rem .7rem; }
+.agent-business-table th { font-size: .75rem; white-space: nowrap; }
+.agent-row-link { display: inline-flex; align-items: center; gap: .25rem; border-radius: .25rem; padding: .25rem .35rem; text-decoration: underline; text-underline-offset: 3px; }
+.agent-technical-content { display: grid; gap: .85rem; margin-top: 1rem; }
+.agent-legacy-details > summary, .agent-workflow-refs > summary { cursor: pointer; font-weight: 700; font-size: .85rem; }
+.agent-stock-result { border: 1px solid var(--admin-line); border-radius: .5rem; padding: .85rem; margin: .75rem 0; }
+.agent-stock-result .agent-facts { grid-template-columns: repeat(4, minmax(0, 1fr)); margin: .5rem 0; gap: .5rem; }
+.agent-stock-result .agent-facts dd { font-size: 1rem; font-variant-numeric: tabular-nums; }
+.agent-stock-conclusion { font-size: .85rem; font-weight: 700; margin-top: .6rem; padding-top: .65rem; border-top: 1px solid var(--admin-line); color: var(--admin-ink); }
+.agent-stock-conclusion[data-low="true"] { color: var(--admin-accent, #b86f38); }
+.agent-outcome { border-left: 3px solid var(--admin-primary); background: var(--admin-soft); padding: .8rem .95rem; border-radius: .35rem; margin: .8rem 0; font-size: .85rem; line-height: 1.65; }
+.agent-outcome[data-held="true"] { border-left-color: #b58b47; }
+.agent-outcome p { margin-top: .3rem; }
+.agent-outcome .agent-text-link { margin-right: 1rem; }
+@media (max-width: 800px) { .agent-stock-result .agent-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) {
+  .agent-operational .agent-overview-header { padding: 1rem; }
+  .agent-operational .agent-stat strong { font-size: 1.45rem; }
+  .agent-operational .agent-view-nav button { flex: 1 1 auto; padding-inline: .65rem; }
+  .agent-overview-actions > a, .agent-next-actions > a, .agent-next-actions > button { flex: 1 1 auto; }
+  .agent-stock-result { padding: .6rem; }
+}
+.agent-demand-controls { display: grid; grid-template-columns: minmax(10rem,1fr) minmax(12rem,2fr) auto; align-items: end; gap: .75rem; margin: 1rem 0; }
+.agent-demand-controls label { display: grid; gap: .4rem; font-size: .82rem; font-weight: 650; }
+.agent-demand-controls select { width: 100%; }
+.agent-demand-content { display: grid; gap: 1rem; }
+.agent-operational .agent-stat strong.agent-demand-no-estimate { font-size: 1rem; line-height: 1.6; }
+.agent-demand-table { min-width: 28rem; font-size: .84rem; }
+.agent-demand-table td small { display: block; color: var(--admin-muted); }
+.agent-demand-content details:not([open]) > :not(summary) { display: none; }
+.agent-demand-section { border: 1px solid var(--admin-line); padding: 1rem; border-radius: .5rem; display: grid; gap: .7rem; }
+.agent-demand-periods { display: flex; flex-wrap: wrap; gap: .4rem; }
+.agent-demand-periods button[aria-pressed="true"] { background: var(--admin-primary); color: var(--admin-on-primary,#fff); }
+.agent-demand-chart { display: flex; overflow-x: auto; gap: .6rem; padding: .8rem 0; }
+.agent-demand-axis { flex: 0 0 auto; display: flex; flex-direction: column; justify-content: space-between; height: 155px; font-size: .7rem; color: var(--admin-muted); }
+.agent-demand-bars { display: grid; flex: 1 0 auto; gap: .35rem; }
+.agent-demand-day { display: flex; flex-direction: column; align-items: center; gap: .4rem; }
+.agent-demand-track { height: 155px; width: 100%; display: flex; align-items: end; justify-content: center; border-bottom: 1px solid var(--admin-line); background: var(--admin-soft); border-radius: .25rem .25rem 0 0; }
+.agent-demand-bar { background: var(--admin-primary); width: 70%; max-width: 42px; border-radius: .2rem .2rem 0 0; }
+.agent-demand-missing { align-self: center; color: var(--admin-muted); font-size: .85rem; }
+.agent-demand-date { font-size: .68rem; color: var(--admin-muted); white-space: nowrap; }
+@media (max-width: 700px) { .agent-demand-controls { grid-template-columns: 1fr; } .agent-demand-section { padding: .75rem; } }

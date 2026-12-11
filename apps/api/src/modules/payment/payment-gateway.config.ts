@@ -41,11 +41,12 @@ export const getMoMoConfig = (): MoMoConfig => {
 
 export const getVNPayConfig = (): VNPayConfig => {
     const clientUrl = (process.env.CLIENT_URL || env.clientUrl).replace(/\/+$/, '');
+    const returnUrl = process.env.VNPAY_RETURN_URL?.trim() || new URL('/payment/result', clientUrl).toString();
 
     return {
         tmnCode: requireGatewayEnv('VNPAY_TMN_CODE'),
         hashSecret: requireGatewayEnv('VNPAY_HASH_SECRET'),
-        url: process.env.VNPAY_URL?.trim() || 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html',
-        returnUrl: process.env.VNPAY_RETURN_URL?.trim() || `${clientUrl}/payment/result`
+        url: requireGatewayEnv('VNPAY_URL'),
+        returnUrl
     };
 };

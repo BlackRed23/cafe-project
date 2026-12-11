@@ -7,6 +7,8 @@ export interface IngredientBatch {
   batchCode: string;
   quantityInitial: number;
   quantityRemaining: number;
+  qualityStatus?: string;
+  usableQuantity?: number;
   unitCost: number;
   batchValue: number;
   expirationDate: string | null;

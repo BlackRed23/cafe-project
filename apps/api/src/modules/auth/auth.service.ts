@@ -176,7 +176,10 @@ export const loginWithGoogle = async (input: GoogleAuthInput): Promise<AuthRespo
     let user = await authRepository.findByGoogleId(googleUser.sub);
 
     if (user) {
-        if (!user.isActive || user.provider !== 'google' || user.role !== 'CUSTOMER') {
+        // Accept the verified, previously linked Google identity regardless of
+        // its authorized application role. Never derive roles from OAuth claims.
+        if (!user.isActive || user.provider !== 'google' ||
+            !['CUSTOMER', 'STAFF', 'ADMIN'].includes(user.role)) {
             throw new HttpError(403, 'Google sign-in is unavailable for this account.');
         }
     } else {

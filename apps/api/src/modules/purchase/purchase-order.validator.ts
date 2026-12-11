@@ -6,7 +6,8 @@ const qty = z.number().int().positive();
 
 export const poCreateSchema = z.object({
     requestId: uuid, purchaseRequestId: z.string().min(1),
-    currency: z.literal('VND').default('VND')
+    currency: z.literal('VND').default('VND'),
+    previewHash: z.string().regex(/^[a-f0-9]{64}$/).optional()
 }).strict();
 export const purchasingHoldSchema = z.object({
     requestId: uuid, ingredientId: z.string().min(1), quantity: qty,
@@ -18,8 +19,32 @@ export const purchasingAssignSchema = z.object({
 export const poDispatchSchema = z.object({
     requestId: uuid,
     mode: z.enum(['SANDBOX', 'UNKNOWN']),
-    reason: nonempty
+    reason: nonempty,
+    previewHash: z.string().regex(/^[a-f0-9]{64}$/).optional()
 }).strict();
+export const poEmailSendSchema = z.object({
+    requestId: uuid,
+    previewHash: z.string().regex(/^[a-f0-9]{64}$/),
+    confirm: z.literal(true)
+}).strict();
+export const poEmailRecipientSchema = z.object({
+    requestId: uuid,
+    recipientRevision: z.string().regex(/^[a-f0-9]{64}$/),
+    // An unchanged placeholder/missing recipient may be retained while
+    // editing the draft. A changed recipient is validated by the service.
+    email: z.string().trim().max(254, 'Địa chỉ email quá dài.'),
+    confirmSupplierEmailUpdate: z.boolean().default(false),
+    subject: z.string().trim().min(1, 'Vui lòng nhập tiêu đề email.').max(250, 'Tiêu đề email tối đa 250 ký tự.')
+        .refine(value => !Array.from(value).some(char => char.charCodeAt(0) <= 31 || char.charCodeAt(0) === 127), 'Tiêu đề email không được chứa ký tự điều khiển.').optional(),
+    body: z.string().max(20000, 'Nội dung email tối đa 20.000 ký tự.')
+        .refine(value => value.trim().length > 0 && !Array.from(value).some(char => {
+            const code = char.charCodeAt(0);
+            return code === 127 || (code <= 31 && ![9, 10, 13].includes(code));
+        }),
+            'Vui lòng nhập nội dung email hợp lệ.').optional()
+}).strict().refine(value => (value.subject === undefined) === (value.body === undefined), {
+    message: 'Cần gửi cả tiêu đề và nội dung email khi chỉnh sửa bản nháp.', path: ['body']
+});
 export const poDecisionSchema = z.object({
     requestId: uuid, reason: nonempty, evidenceReference: nonempty,
     source: z.enum(['ADMIN_ATTESTATION', 'SUPPLIER_DOCUMENT']).default('ADMIN_ATTESTATION'),
@@ -96,6 +121,8 @@ export type PoCreateInput = z.infer<typeof poCreateSchema>;
 export type PurchasingHoldInput = z.infer<typeof purchasingHoldSchema>;
 export type PurchasingAssignInput = z.infer<typeof purchasingAssignSchema>;
 export type PoDispatchInput = z.infer<typeof poDispatchSchema>;
+export type PoEmailSendInput = z.infer<typeof poEmailSendSchema>;
+export type PoEmailRecipientInput = z.infer<typeof poEmailRecipientSchema>;
 export type PoDecisionInput = z.infer<typeof poDecisionSchema>;
 export type PoCancelInput = z.infer<typeof poCancelSchema>;
 export type PoSelectSupplierInput = z.infer<typeof poSelectSupplierSchema>;

@@ -36,6 +36,7 @@ export type GraphPurchaseProposal = ProposalReference & DecisionAudit & {
   unitsPerPack: string;
   unitPrice: string;
   supplierId: string;
+  supplierName?: string | null;
   purchaseRequest: PurchaseRequestLink | null;
 };
 
@@ -52,7 +53,6 @@ export type GraphPurchaseReview = GraphPurchaseProposal & {
   graph: PurchasingGraph | null;
   reviewable: boolean;
   continuationPending: boolean;
-  supplierName?: string;
   supplierAvailability: 'UNKNOWN';
   source: { rowVersion: string; movementCursor: string; policy: string } | null;
   demand: { asOf: string; observedMovements: number; dailyRate: number; sourceChanged: boolean | null } | null;

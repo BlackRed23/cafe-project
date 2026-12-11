@@ -11,13 +11,16 @@ export interface Product {
   price: number;
   costPrice?: number;
   unit: string;
-  imageUrl?: string;
-  image_url?: string;
+  imageUrl?: string | null;
   categoryId?: string;
   category_id?: string;
   category?: Category;
   requiresRecipe?: boolean | null;
   isActive?: boolean;
+  canSell?: boolean;
+  saleStatus?: "AVAILABLE" | "TEMPORARILY_UNAVAILABLE" | "INACTIVE" | "PENDING_DELETE";
+  saleUnavailableReason?: "INSUFFICIENT_INGREDIENTS" | "RECIPE_INVALID" | "STOCK_UNVERIFIED" | "OUT_OF_STOCK" | "CLASSIFICATION_REQUIRED" | null;
+  missingIngredients?: string[];
   is_active?: boolean;
   updatedAt?: string;
   expectedUpdatedAt?: string;

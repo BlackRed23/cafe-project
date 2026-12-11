@@ -1,9 +1,13 @@
 import { schedulePageLoad } from "../../utils/schedulePageLoad";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { suppliersApi } from "../../api/suppliers.api";
 import { ingredientsApi } from "../../api/ingredients.api";
+import { productsApi } from "../../api/products.api";
+import { inventoryApi } from "../../api/inventory.api";
+import { getErrorMessage } from "../../api/client";
+import { SupplierSupplyEvidencePanel } from "../../features/agent/SupplierSupplyEvidencePanel";
 import { purchaseRequestsApi } from "../../api/purchaseRequests.api";
-import type { Supplier, SupplierProduct } from "../../types/supplier.types";
+import type { Supplier, SupplierProduct, SupplierTermsSuggestion } from "../../types/supplier.types";
 import type { Product } from "../../types/product.types";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { Button } from "../../components/common/Button";
@@ -19,34 +23,43 @@ import { ALLOWED_PRODUCT_UNITS } from "../../constants/units";
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-const calculateConversionQty = (weightStr: string, weightUnit: string, targetUnit: string) => {
-  const weight = Number(weightStr);
-  if (!weight || weight <= 0) return { qty: 0, error: "Khối lượng phải lớn hơn 0" };
-  if (!weightUnit || !targetUnit) return { qty: 0, error: "" };
-  const w = weightUnit.toLowerCase();
-  const t = targetUnit.toLowerCase();
-  if (w === "kg" && (t === "gram" || t === "g")) return { qty: weight * 1000, error: "" };
-  if ((w === "gram" || w === "g") && (t === "gram" || t === "g")) return { qty: weight, error: "" };
-  if ((w === "l" || w === "lít" || w === "lit") && t === "ml") return { qty: weight * 1000, error: "" };
-  if (w === t) return { qty: weight, error: "" };
-  return { qty: 0, error: "Chưa hỗ trợ tự quy đổi giữa hai đơn vị này, vui lòng kiểm tra lại." };
+// Canonical quantity is entered in the selected item's actual stock unit.
+const supplierOrderUnits = [...ALLOWED_PRODUCT_UNITS, "g", "ml", "lít", "piece", "lon", "cái"];
+const unitLabel = (unit: string) => unit === "piece" ? "cái" : unit;
+const stockQuantity = (value: number) => value.toLocaleString("vi-VN", { maximumFractionDigits: 3 });
+const measurementUnits: Record<string, { group: string; factor: number }> = {
+  g: { group: "mass", factor: 1 }, gram: { group: "mass", factor: 1 }, kg: { group: "mass", factor: 1000 },
+  ml: { group: "volume", factor: 1 }, "lít": { group: "volume", factor: 1000 }
+};
+const fixedConversion = (from: string, to: string) => {
+  if (!from || !to) return undefined;
+  if (from === to) return 1;
+  const source = measurementUnits[from], target = measurementUnits[to];
+  return source && target && source.group === target.group ? source.factor / target.factor : undefined;
 };
 
-/** Returns true nếu admin đã nhập ít nhất 1 field quy cách */
-const hasAnyConversionField = (pu: string, cq: string, wu: string, ctu: string) =>
-  pu !== "" || cq !== "" || wu !== "" || ctu !== "";
-
-/** Returns true nếu admin đã nhập đủ 4 field quy cách hợp lệ */
-const hasAllConversionFields = (pu: string, cq: string, wu: string, ctu: string) =>
-  pu !== "" && cq !== "" && Number(cq) > 0 && wu !== "" && ctu !== "";
-
+const validatePack = (purchaseUnit: string, rawQuantity: string, baseUnit: string, isProduct: boolean): string | null => {
+  if (!baseUnit) return "Vui lòng chọn mặt hàng có đơn vị tồn kho.";
+  if (!purchaseUnit || !rawQuantity.trim()) return "Vui lòng chọn đơn vị đặt hàng và nhập số lượng trong mỗi đơn vị.";
+  const quantity = Number(rawQuantity);
+  if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 99999999999 ||
+      (isProduct || baseUnit === "piece" ? !Number.isInteger(quantity) : Math.abs(quantity * 1000 - Math.round(quantity * 1000)) > 1e-6)) {
+    return isProduct || baseUnit === "piece" ? "Số lượng trong mỗi đơn vị phải là số nguyên dương." : "Số lượng phải lớn hơn 0 và có tối đa 3 chữ số thập phân.";
+  }
+  const from = measurementUnits[purchaseUnit], to = measurementUnits[baseUnit];
+  if (purchaseUnit === baseUnit && quantity !== 1) return "Khi mua theo chính đơn vị tồn kho, số lượng quy đổi phải bằng 1.";
+  if (from && to && (from.group !== to.group || quantity !== from.factor / to.factor))
+    return "Số lượng không đúng quy đổi chuẩn giữa hai đơn vị đo.";
+  if (!isProduct && from && !to) return "Đơn vị đặt hàng không phù hợp với đơn vị tồn kho.";
+  return null;
+};
 // ─── Component ──────────────────────────────────────────────────────────────
 
 export const AdminSuppliersPage: React.FC = () => {
   const toast = useToast();
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [supplierProducts, setSupplierProducts] = useState<SupplierProduct[]>([]);
-  const [products, setProducts] = useState<Array<Pick<Product, "id" | "name" | "sku" | "unit"> & { price: number }>>([]);
+  const [products, setProducts] = useState<Array<Pick<Product, "id" | "name" | "sku" | "unit"> & { price: number; kind: "INGREDIENT" | "PRODUCT" }>>([]);
   const [purchaseRequests, setPurchaseRequests] = useState<Awaited<ReturnType<typeof purchaseRequestsApi.getPurchaseRequests>>>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -61,10 +74,16 @@ export const AdminSuppliersPage: React.FC = () => {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
+  const [shippingFee, setShippingFee] = useState("");
+  const [minimumOrderValue, setMinimumOrderValue] = useState("");
+  const [freeShippingThreshold, setFreeShippingThreshold] = useState("");
+  const [neverFreeShipping, setNeverFreeShipping] = useState(false);
+  const [paymentTerms, setPaymentTerms] = useState("");
   const [modalLoading, setModalLoading] = useState(false);
   const [enableLinkProduct, setEnableLinkProduct] = useState(false);
   const [rightColumnMode, setRightColumnMode] = useState<"LIST" | "ADD" | "EDIT">("LIST");
   const [editingSupplierProductId, setEditingSupplierProductId] = useState<string | null>(null);
+  const [supplyEvidenceTarget, setSupplyEvidenceTarget] = useState<SupplierProduct | null>(null);
 
   // Link product modal states
   const [isLinkModalOpen, setIsLinkModalOpen] = useState(false);
@@ -72,13 +91,83 @@ export const AdminSuppliersPage: React.FC = () => {
   const [linkProductId, setLinkProductId] = useState("");
   const [importPrice, setImportPrice] = useState(0);
   const [minOrderQty, setMinOrderQty] = useState(1);
-  const [leadTime, setLeadTime] = useState(3);
-  // Conversion fields — all optional; must be all-or-nothing
+  const [leadTime, setLeadTime] = useState<number | null>(null);
+  const [preferred, setPreferred] = useState(false);
+  const [offerPacks, setOfferPacks] = useState("");
+  const [offerShelf, setOfferShelf] = useState("");
+  const [offerDelivery, setOfferDelivery] = useState("");
+  const [offerUntil, setOfferUntil] = useState("");
+  const [offerReference, setOfferReference] = useState("");
+  const [termsSubmitted, setTermsSubmitted] = useState(false);
   const [purchaseUnit, setPurchaseUnit] = useState("");
   const [conversionQtyStr, setConversionQtyStr] = useState("");
-  const [weightUnit, setWeightUnit] = useState("");
-  const [conversionTargetUnit, setConversionTargetUnit] = useState("");
+  const [packMode, setPackMode] = useState<"STANDARD" | "PACKAGE">("STANDARD");
+  const [packContentUnit, setPackContentUnit] = useState("");
   const [linkLoading, setLinkLoading] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const [suggestion, setSuggestion] = useState<SupplierTermsSuggestion["suggestion"]>();
+  const suggestionSequence = useRef(0);
+  const selectedItem = products.find(p => p.id === linkProductId);
+  const conversionTargetUnit = selectedItem?.unit ?? "";
+  const stockUnitOptions = [...new Set([...supplierOrderUnits, conversionTargetUnit].filter(Boolean))]
+    .filter(unit => {
+      const factor = fixedConversion(unit, conversionTargetUnit);
+      return factor !== undefined && (selectedItem?.kind !== "PRODUCT" || Number.isInteger(factor));
+    });
+  const orderUnitOptions = packMode === "STANDARD" ? stockUnitOptions :
+    [...new Set(supplierOrderUnits)].filter(unit => !measurementUnits[unit] && unit !== conversionTargetUnit &&
+      !(conversionTargetUnit === "piece" && unit === "cái") && !(conversionTargetUnit === "cái" && unit === "piece"));
+  const contentUnit = packContentUnit || conversionTargetUnit;
+  const contentFactor = fixedConversion(contentUnit, conversionTargetUnit);
+  const baseQuantity = packMode === "STANDARD" ? fixedConversion(purchaseUnit, conversionTargetUnit) :
+    conversionQtyStr.trim() && contentFactor !== undefined ? Number(conversionQtyStr) * contentFactor : undefined;
+  const normalizedQuantity = baseQuantity === undefined ? "" : String(baseQuantity);
+  const packError = validatePack(purchaseUnit, normalizedQuantity, conversionTargetUnit, selectedItem?.kind === "PRODUCT");
+  const resetPack = () => { suggestionSequence.current++; setSuggesting(false); setSuggestion(undefined); setPurchaseUnit(""); setConversionQtyStr(""); setPackMode("STANDARD"); setPackContentUnit(""); setTermsSubmitted(false); };
+  const selectLinkProduct = (id: string) => {
+    setLinkProductId(id);
+    resetPack();
+    setImportPrice(0);
+    setMinOrderQty(0);
+    setLeadTime(null);
+    setPreferred(false);
+    const unit = products.find(p => p.id === id)?.unit;
+    if (unit) setPurchaseUnit(unit);
+  };
+  const conversionPayload = () => ({
+    purchaseUnit, conversionQuantity: Number(normalizedQuantity), conversionTargetUnit, termsBasis: "PURCHASE_UNIT" as const
+  });
+  const priceError = !Number.isFinite(importPrice) || importPrice <= 0 ? "Vui lòng nhập giá lớn hơn 0." : undefined;
+  const moqError = !Number.isSafeInteger(minOrderQty) || minOrderQty <= 0 ? "Vui lòng nhập số lượng đặt tối thiểu là số nguyên lớn hơn 0." : undefined;
+  const leadTimeError = leadTime === null ? "Vui lòng nhập thời gian giao hàng dự kiến (số ngày)." :
+    !Number.isSafeInteger(leadTime) || leadTime < 0 || leadTime > 2147483647 ? "Thời gian giao hàng phải là số nguyên không âm." : undefined;
+  const checkPack = () => {
+    setTermsSubmitted(true);
+    const message = packError || priceError || moqError || leadTimeError;
+    if (!message) return true;
+    toast.error("Kiểm tra điều kiện nhập", message);
+    return false;
+  };
+  const suggestionSupplierId = isLinkModalOpen ? linkSupplierId : selectedSupplier?.id;
+  const suggestTerms = async () => {
+    if (!suggestionSupplierId || !selectedItem || suggesting) return;
+    const sequence = ++suggestionSequence.current;
+    setSuggesting(true);
+    setSuggestion(undefined);
+    try {
+      const result = await suppliersApi.suggestTerms(suggestionSupplierId, selectedItem.id);
+      if (sequence !== suggestionSequence.current) return;
+      if (result.state !== "SUGGESTED" || !result.suggestion || result.baseUnit !== selectedItem.unit) {
+        toast.warning("Chưa có gợi ý", result.state === "NO_EVIDENCE" ? "Chưa có dữ liệu cung cấp hợp lệ hoặc lịch sử nhận hàng. Vui lòng nhập theo báo giá nhà cung cấp." : result.state === "DISABLED" ? "AI Agent đang tắt." : "Chưa nhận được gợi ý hợp lệ từ AI Agent.");
+        return;
+      }
+      setSuggestion(result.suggestion);
+    } catch (error) {
+      if (sequence === suggestionSequence.current) toast.error("Không lấy được gợi ý", getErrorMessage(error));
+    } finally {
+      if (sequence === suggestionSequence.current) setSuggesting(false);
+    }
+  };
 
   // Confirm delete states
   const [deleteType, setDeleteType] = useState<"link" | "supplier_deactivate" | "supplier_activate" | null>(null);
@@ -88,23 +177,27 @@ export const AdminSuppliersPage: React.FC = () => {
   const fetchData = async () => {
     try {
       setIsLoading(true);
-      const [sups, prodLinks, ings, prs] = await Promise.all([
+      const [sups, prodLinks, ings, prs, packaged, inventories] = await Promise.all([
         suppliersApi.getSuppliers(),
         suppliersApi.getSupplierProducts().catch(() => [] as SupplierProduct[]),
         ingredientsApi.getIngredients().catch(() => []),
         purchaseRequestsApi.getPurchaseRequests().catch(() => []),
+        productsApi.getProducts().catch(() => [] as Product[]),
+        inventoryApi.getInventories(),
       ]);
       setSuppliers(sups);
       setSupplierProducts(prodLinks);
-      setProducts(
-        ings.map((ing) => ({
-          id: ing.id,
-          name: ing.name,
-          sku: ing.sku,
-          unit: ing.baseUnit,
-          price: ing.costPerBaseUnit,
-        }))
-      );
+      const stockUnits = new Map(inventories.map(row => [row.productId, row.unit]));
+      setProducts([
+        ...ings.filter(ing => ing.isActive !== false).map(ing => ({
+          id: ing.id, name: ing.name, sku: ing.sku, unit: ing.baseUnit,
+          price: ing.costPerBaseUnit, kind: "INGREDIENT" as const
+        })),
+        ...packaged.filter(p => p.requiresRecipe === false && p.isActive !== false && !p.deletedAt &&
+          !p.pendingDeleteUntil && stockUnits.get(p.id))
+          .map(p => ({ id: p.id, name: p.name + " (đóng gói)", sku: p.sku,
+            unit: stockUnits.get(p.id)!, price: p.costPrice ?? 0, kind: "PRODUCT" as const }))
+      ]);
       setPurchaseRequests(prs);
     } catch {
       setError("Không thể tải thông tin nhà cung cấp.");
@@ -124,6 +217,11 @@ export const AdminSuppliersPage: React.FC = () => {
       setEmail(sup.email);
       setPhone(sup.phone || "");
       setAddress(sup.address || "");
+      setShippingFee(sup.shippingFee == null ? "" : String(sup.shippingFee));
+      setMinimumOrderValue(sup.minimumOrderValue == null ? "" : String(sup.minimumOrderValue));
+      setFreeShippingThreshold(sup.freeShippingThreshold == null ? "" : String(sup.freeShippingThreshold));
+      setNeverFreeShipping(sup.neverFreeShipping === true);
+      setPaymentTerms(sup.paymentTerms ?? "");
       setEnableLinkProduct(false);
       setRightColumnMode("LIST");
       setEditingSupplierProductId(null);
@@ -133,16 +231,18 @@ export const AdminSuppliersPage: React.FC = () => {
       setEmail("");
       setPhone("");
       setAddress("");
+      setShippingFee("");
+      setMinimumOrderValue("");
+      setFreeShippingThreshold("");
+      setNeverFreeShipping(false);
+      setPaymentTerms("");
       setEnableLinkProduct(false);
     }
     setLinkProductId("");
     setImportPrice(50000);
     setMinOrderQty(10);
-    setLeadTime(3);
-    setPurchaseUnit("");
-    setConversionQtyStr("");
-    setWeightUnit("");
-    setConversionTargetUnit("");
+    setLeadTime(null);
+    resetPack();
     setIsSupplierModalOpen(true);
   };
 
@@ -153,25 +253,23 @@ export const AdminSuppliersPage: React.FC = () => {
 
   const handleSupplierSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const costValues = [shippingFee, minimumOrderValue, freeShippingThreshold];
+    if (costValues.some(value => value.trim() !== "" && (!Number.isSafeInteger(Number(value)) || Number(value) < 0 || Number(value) > 99999999999999))) {
+      toast.error("Chi phí không hợp lệ", "Vui lòng nhập số tiền nguyên không âm trong giới hạn cho phép.");
+      return;
+    }
 
     if (enableLinkProduct) {
       if (!linkProductId) {
         toast.error("Thiếu thông tin", "Vui lòng chọn sản phẩm để gán.");
         return;
       }
-      const hasAny = hasAnyConversionField(purchaseUnit, conversionQtyStr, weightUnit, conversionTargetUnit);
-      const hasAll = hasAllConversionFields(purchaseUnit, conversionQtyStr, weightUnit, conversionTargetUnit);
-      if (hasAny && !hasAll) {
-        toast.error(
-          "Thiếu thông tin quy cách",
-          "Nếu nhập quy cách, vui lòng nhập đủ Đơn vị NCC, Khối lượng, Đơn vị khối lượng và Đơn vị tồn kho."
-        );
-        return;
-      }
+      if (!checkPack()) return;
     }
 
     setModalLoading(true);
-    const payload = { name, email, phone, address };
+    const toCost = (value: string) => value.trim() === "" ? null : Number(value);
+    const payload = { name, email, phone, address, shippingFee: toCost(shippingFee), minimumOrderValue: toCost(minimumOrderValue), freeShippingThreshold: neverFreeShipping ? null : toCost(freeShippingThreshold), neverFreeShipping, paymentTerms: paymentTerms.trim() || null };
 
     try {
       let supId = selectedSupplier?.id;
@@ -185,39 +283,16 @@ export const AdminSuppliersPage: React.FC = () => {
       }
 
       if (enableLinkProduct && supId) {
-        const hasAll = hasAllConversionFields(purchaseUnit, conversionQtyStr, weightUnit, conversionTargetUnit);
-        
-        let finalQty = 0;
-        if (hasAll) {
-          const calc = calculateConversionQty(conversionQtyStr, weightUnit, conversionTargetUnit);
-          if (calc.error) {
-            toast.error("Lỗi quy cách", calc.error);
-            setModalLoading(false);
-            return;
-          }
-          finalQty = calc.qty;
-        }
 
-        const conversionPayload = hasAll
-          ? {
-              purchaseUnit,
-              conversionQuantity: finalQty,
-              conversionTargetUnit,
-            }
-          : {
-              purchaseUnit: null,
-              conversionQuantity: null,
-              conversionTargetUnit: null,
-            };
 
         const linkPayload = {
           supplierId: supId,
           productId: linkProductId,
           price: importPrice,
           minOrderQuantity: minOrderQty,
-          leadTimeDays: leadTime,
-          isPreferred: false,
-          ...conversionPayload,
+          leadTimeDays: leadTime!,
+          isPreferred: preferred,
+          ...conversionPayload(),
         };
         await suppliersApi.createSupplierProduct(linkPayload);
         toast.success("Gán thành công", "Sản phẩm đã được gán cho nhà cung cấp.");
@@ -225,8 +300,8 @@ export const AdminSuppliersPage: React.FC = () => {
 
       await fetchData();
       handleCloseSupplierModal();
-    } catch {
-      toast.error("Thao tác thất bại", "Lỗi khi lưu thông tin nhà cung cấp.");
+    } catch (error) {
+      toast.error("Thao tác thất bại", getErrorMessage(error));
     } finally {
       setModalLoading(false);
     }
@@ -236,50 +311,17 @@ export const AdminSuppliersPage: React.FC = () => {
     e.preventDefault();
     if (!selectedSupplier || !linkProductId) return;
 
-    const hasAny = hasAnyConversionField(purchaseUnit, conversionQtyStr, weightUnit, conversionTargetUnit);
-    const hasAll = hasAllConversionFields(purchaseUnit, conversionQtyStr, weightUnit, conversionTargetUnit);
-
-    if (hasAny && !hasAll) {
-      toast.error(
-        "Thiếu thông tin quy cách",
-        "Nếu nhập quy cách, vui lòng nhập đủ Đơn vị NCC, Khối lượng, Đơn vị khối lượng và Đơn vị tồn kho."
-      );
-      return;
-    }
-
+    if (!checkPack()) return;
     setLinkLoading(true);
-
-    let finalQty = 0;
-    if (hasAll) {
-      const calc = calculateConversionQty(conversionQtyStr, weightUnit, conversionTargetUnit);
-      if (calc.error) {
-        toast.error("Lỗi quy cách", calc.error);
-        setLinkLoading(false);
-        return;
-      }
-      finalQty = calc.qty;
-    }
-
-    const conversionPayload = hasAll
-      ? {
-          purchaseUnit,
-          conversionQuantity: finalQty,
-          conversionTargetUnit,
-        }
-      : {
-          purchaseUnit: null,
-          conversionQuantity: null,
-          conversionTargetUnit: null,
-        };
 
     const payload = {
       supplierId: selectedSupplier.id,
       productId: linkProductId,
       price: importPrice,
       minOrderQuantity: minOrderQty,
-      leadTimeDays: leadTime,
-      isPreferred: false,
-      ...conversionPayload,
+      leadTimeDays: leadTime!,
+      isPreferred: preferred,
+      ...conversionPayload(),
     };
 
     try {
@@ -293,24 +335,22 @@ export const AdminSuppliersPage: React.FC = () => {
       await fetchData();
       setRightColumnMode("LIST");
       setEditingSupplierProductId(null);
-    } catch {
-      toast.error("Thao tác thất bại", "Lỗi khi lưu thông tin liên kết.");
+    } catch (error) {
+      toast.error("Thao tác thất bại", getErrorMessage(error));
     } finally {
       setLinkLoading(false);
     }
   };
 
   const handleOpenLinkModal = (supplierId: string) => {
+    setOfferPacks(""); setOfferShelf(""); setOfferDelivery(""); setOfferUntil(""); setOfferReference("");
     setLinkSupplierId(supplierId);
     setLinkProductId("");
     setImportPrice(50000);
     setMinOrderQty(10);
-    setLeadTime(3);
-    // Reset conversion fields — default empty (not configured)
-    setPurchaseUnit("");
-    setConversionQtyStr("");
-    setWeightUnit("");
-    setConversionTargetUnit("");
+    setLeadTime(null);
+    setPreferred(false);
+    resetPack();
     setIsLinkModalOpen(true);
   };
 
@@ -318,59 +358,41 @@ export const AdminSuppliersPage: React.FC = () => {
     e.preventDefault();
     if (!linkProductId) return;
 
-    const hasAny = hasAnyConversionField(purchaseUnit, conversionQtyStr, weightUnit, conversionTargetUnit);
-    const hasAll = hasAllConversionFields(purchaseUnit, conversionQtyStr, weightUnit, conversionTargetUnit);
-
-    if (hasAny && !hasAll) {
-      toast.error(
-        "Thiếu thông tin quy cách",
-        "Nếu nhập quy cách, vui lòng nhập đủ Đơn vị NCC, Khối lượng, Đơn vị khối lượng và Đơn vị tồn kho."
-      );
-      return;
+    if (!checkPack()) return;
+    const hasOffer = [offerPacks, offerShelf, offerDelivery, offerUntil, offerReference].some(Boolean);
+    const packs = Number(offerPacks), shelf = Number(offerShelf);
+    const until = new Date(offerUntil), delivery = new Date(offerDelivery);
+    const now = new Date().getTime();
+    if (hasOffer && (!offerPacks.trim() || !Number.isInteger(packs) || packs < 0 || packs > 1000000000 || !Number.isInteger(shelf) || shelf < 1 || shelf > 3650 || !offerReference.trim() || !Number.isFinite(until.getTime()) || until.getTime() <= now || until.getTime() > now + 90 * 86400000 || (packs > 0 && (!Number.isFinite(delivery.getTime()) || delivery.getTime() < now)))) {
+      toast.error("Kiểm tra thông tin cung ứng", "Nhập đủ số lượng, hạn sử dụng, hiệu lực tối đa 90 ngày, nguồn xác nhận và ngày giao nếu có hàng."); return;
     }
-
     setLinkLoading(true);
-
-    let finalQty = 0;
-    if (hasAll) {
-      const calc = calculateConversionQty(conversionQtyStr, weightUnit, conversionTargetUnit);
-      if (calc.error) {
-        toast.error("Lỗi quy cách", calc.error);
-        setLinkLoading(false);
-        return;
-      }
-      finalQty = calc.qty;
-    }
-
-    const conversionPayload = hasAll
-      ? {
-          purchaseUnit,
-          conversionQuantity: finalQty,
-          conversionTargetUnit,
-        }
-      : {
-          purchaseUnit: null,
-          conversionQuantity: null,
-          conversionTargetUnit: null,
-        };
 
     const payload = {
       supplierId: linkSupplierId,
       productId: linkProductId,
       price: importPrice,
       minOrderQuantity: minOrderQty,
-      leadTimeDays: leadTime,
-      isPreferred: false,
-      ...conversionPayload,
+      leadTimeDays: leadTime!,
+      isPreferred: preferred,
+      ...conversionPayload(),
     };
 
     try {
-      await suppliersApi.createSupplierProduct(payload);
+      const mapping = await suppliersApi.createSupplierProduct(payload, hasOffer ? {
+        kind: "CONFIRMATION",
+        availablePacks: packs,
+        minimumShelfLifeDays: shelf,
+        deliveryAt: packs > 0 ? delivery.toISOString() : null,
+        validUntil: until.toISOString(),
+        evidenceReference: offerReference.trim()
+      } : undefined);
       toast.success("Gán thành công", "Sản phẩm đã được gán cho nhà cung cấp.");
       await fetchData();
       setIsLinkModalOpen(false);
-    } catch {
-      toast.error("Gán thất bại", "Lỗi khi gán sản phẩm cho nhà cung cấp.");
+      if (!hasOffer) setSupplyEvidenceTarget(mapping);
+    } catch (error) {
+      toast.error("Gán thất bại", getErrorMessage(error));
     } finally {
       setLinkLoading(false);
     }
@@ -442,15 +464,80 @@ export const AdminSuppliersPage: React.FC = () => {
     return sName.toLowerCase().includes(searchProd.toLowerCase()) || pName.toLowerCase().includes(searchProd.toLowerCase());
   });
 
-  // ── Conversion preview helpers ──────────────────────────────────────────
-  const isAnyConv = hasAnyConversionField(purchaseUnit, conversionQtyStr, weightUnit, conversionTargetUnit);
-  const isAllConv = hasAllConversionFields(purchaseUnit, conversionQtyStr, weightUnit, conversionTargetUnit);
-  const convCalcResult = isAllConv ? calculateConversionQty(conversionQtyStr, weightUnit, conversionTargetUnit) : null;
-  const linkConversionWarning = isAnyConv && !isAllConv;
-  const linkConversionError = isAllConv && convCalcResult?.error;
-  const linkConversionPreview = isAllConv && convCalcResult && !convCalcResult.error
-    ? `1 ${purchaseUnit} = ${convCalcResult.qty} ${conversionTargetUnit}`
-    : null;
+  const conversionFields = (
+    <div className="space-y-3">
+      <Button type="button" variant="outline" size="sm" disabled={!selectedItem || !suggestionSupplierId} isLoading={suggesting} onClick={suggestTerms}>Tham khảo điều kiện đã lưu</Button>
+      {suggestion && <div className="rounded-lg border border-[var(--admin-line)] p-3 space-y-2 text-xs">
+        <p><b>{suggestion.source === "SAVED_MAPPING" ? "Điều kiện đã lưu" : "Đơn mua đã nhận hàng"}</b> · {new Date(suggestion.capturedAt).toLocaleDateString("vi-VN")}</p>
+        <p>Nguồn: {suggestion.reference}</p>
+        <p>1 {suggestion.purchaseUnit} = {stockQuantity(suggestion.conversionQuantity)} {unitLabel(suggestion.conversionTargetUnit)} · {formatCurrency(suggestion.price)}/{suggestion.purchaseUnit}</p>
+        <p>MOQ: {suggestion.minOrderQuantity ?? "Chưa có dữ liệu"} · Giao hàng: {suggestion.leadTimeDays === null ? "Chưa có dữ liệu" : suggestion.leadTimeDays + " ngày"}</p>
+        <p>Thông tin tham khảo, cần kiểm tra với nhà cung cấp trước khi lưu.</p>
+        <Button type="button" size="sm" onClick={() => {
+          setPackMode(fixedConversion(suggestion.purchaseUnit, conversionTargetUnit) === undefined ? "PACKAGE" : "STANDARD");
+          setPurchaseUnit(suggestion.purchaseUnit); setPackContentUnit(conversionTargetUnit);
+          setConversionQtyStr(String(suggestion.conversionQuantity)); setImportPrice(suggestion.price);
+          setMinOrderQty(suggestion.minOrderQuantity ?? 0); setLeadTime(suggestion.leadTimeDays ?? null); setSuggestion(undefined);
+        }}>Áp dụng gợi ý</Button>
+      </div>}
+      <p className="text-xs text-slate-600">Chọn cách nhà cung cấp bán hàng. Hệ thống tự tính số lượng nhập về kho.</p>
+      <div className="rounded-lg border border-[var(--admin-line)] px-3 py-2 text-xs">
+        Đơn vị tồn kho: <b>{conversionTargetUnit ? unitLabel(conversionTargetUnit) : "Chọn mặt hàng trước"}</b>
+        <p className="text-[var(--admin-muted)] mt-1">Tự động lấy từ kho, không cần chọn lại.</p>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        {(["STANDARD", "PACKAGE"] as const).map(mode => (
+          <button key={mode} type="button" disabled={!selectedItem}
+            onClick={() => {
+              if (mode === packMode) return;
+              setPackMode(mode); setConversionQtyStr(""); setPackContentUnit("");
+              setPurchaseUnit(mode === "STANDARD" ? conversionTargetUnit : "");
+            }}
+            className={`rounded-lg border px-3 py-2 text-xs text-left ${packMode === mode ? "border-emerald-600 font-semibold" : "border-[var(--admin-line)]"}`}>
+            {mode === "STANDARD" ? "Theo đơn vị đo" : "Theo bao bì / quy cách riêng"}
+          </button>
+        ))}
+      </div>
+      <div>
+        <label className="block text-xs font-medium text-slate-600 mb-1">Đơn vị đặt hàng từ NCC</label>
+        <select value={purchaseUnit} disabled={!selectedItem}
+          onChange={e => {
+            const next = e.target.value;
+            setPurchaseUnit(next);
+            setConversionQtyStr("");
+          }}
+          className="block w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700">
+          <option value="">Chọn đơn vị đặt hàng</option>
+          {orderUnitOptions.map(unit => <option key={unit} value={unit}>{unitLabel(unit)}</option>)}
+        </select>
+      </div>
+      {packMode === "PACKAGE" && <div>
+        <label className="block text-xs font-medium text-slate-600 mb-1">Một {purchaseUnit ? unitLabel(purchaseUnit) : "bao bì"} chứa bao nhiêu?</label>
+        <div className="flex items-stretch gap-2">
+          <input type="number" min={selectedItem?.kind === "PRODUCT" || conversionTargetUnit === "piece" ? "1" : "0.001"}
+            step={selectedItem?.kind === "PRODUCT" || conversionTargetUnit === "piece" ? "1" : "0.001"}
+            value={conversionQtyStr} disabled={!selectedItem || !purchaseUnit}
+            onChange={e => setConversionQtyStr(e.target.value)}
+            placeholder="Nhập số lượng"
+            className="min-w-0 flex-1 px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"/>
+          <select aria-label="Đơn vị lượng chứa trong bao bì" value={contentUnit}
+            disabled={!selectedItem || !purchaseUnit} onChange={e => { setPackContentUnit(e.target.value); setConversionQtyStr(""); }}
+            className="rounded-lg border border-[var(--admin-line)] px-2 text-sm">
+            {stockUnitOptions.map(unit => <option key={unit} value={unit}>{unitLabel(unit)}</option>)}
+          </select>
+        </div>
+      </div>}
+      {selectedItem && packError && (purchaseUnit || conversionQtyStr || rightColumnMode === "EDIT") && (
+        <p className="flex items-start gap-2 text-xs text-amber-600"><AlertTriangle size={14} className="shrink-0"/>{packError}</p>
+      )}
+      {!packError && <div className="rounded-lg border border-[var(--admin-line)] px-3 py-2 text-sm font-semibold">
+        Quy cách: 1 {unitLabel(purchaseUnit)} = {stockQuantity(Number(normalizedQuantity))} {unitLabel(conversionTargetUnit)}
+        <p className="mt-1 text-xs font-normal text-[var(--admin-muted)]">Giá mỗi {unitLabel(conversionTargetUnit)}: {importPrice > 0 ? stockQuantity(importPrice / Number(normalizedQuantity)) + " đ" : "Chưa nhập giá"} · Lượng nhập tối thiểu: {minOrderQty > 0 ? stockQuantity(minOrderQty * Number(normalizedQuantity)) + " " + unitLabel(conversionTargetUnit) : "Chưa nhập MOQ"}.</p>
+      </div>}
+    </div>
+  );
+  const pricingUnit = unitLabel(purchaseUnit);
+
 
   const supplierColumns = [
     {
@@ -559,7 +646,7 @@ export const AdminSuppliersPage: React.FC = () => {
       },
     },
     {
-      header: "Nguyên liệu gán",
+      header: "Mặt hàng cung ứng",
       render: (sp: SupplierProduct) => {
         const pName =
           sp.productName ||
@@ -698,6 +785,14 @@ export const AdminSuppliersPage: React.FC = () => {
                 <Input label="Email liên hệ" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
                 <Input label="Số điện thoại" value={phone} onChange={(e) => setPhone(e.target.value)} />
                 <Input label="Địa chỉ" value={address} onChange={(e) => setAddress(e.target.value)} />
+                <h4 className="font-bold text-slate-800 text-sm border-b border-slate-200 pb-2 pt-2">Điều kiện chi phí đặt hàng</h4>
+                <Input label="Phí vận chuyển mỗi đơn (đ)" type="number" min={0} step={1} max={99999999999999} value={shippingFee} onChange={(e) => setShippingFee(e.target.value)} placeholder="Chưa xác nhận" />
+                <Input label="Giá trị hàng tối thiểu mỗi đơn (đ)" type="number" min={0} step={1} max={99999999999999} value={minimumOrderValue} onChange={(e) => setMinimumOrderValue(e.target.value)} placeholder="Chưa xác nhận" />
+                <Input label="Giá trị hàng để miễn phí vận chuyển (đ)" type="number" min={0} step={1} max={99999999999999} value={freeShippingThreshold} onChange={(e) => setFreeShippingThreshold(e.target.value)} disabled={neverFreeShipping} placeholder="Chưa xác nhận" />
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={neverFreeShipping} onChange={e => { setNeverFreeShipping(e.target.checked); if (e.target.checked) setFreeShippingThreshold(""); }} /> NCC không có chính sách miễn phí vận chuyển</label>
+                <p className="text-xs text-slate-600">Để trống khi chưa có thông tin xác nhận. Nhập 0 nếu không thu phí, không yêu cầu giá trị tối thiểu hoặc miễn phí vận chuyển mọi đơn tương ứng.</p>
+                <Input label="Điều khoản thanh toán" maxLength={500} value={paymentTerms} onChange={(e) => setPaymentTerms(e.target.value)} placeholder="Chưa xác nhận" />
+                <p className="text-xs text-slate-600">Ghi theo thỏa thuận thực tế, ví dụ phương thức thanh toán, đặt cọc và thời hạn công nợ.</p>
               </div>
 
               {/* Cột phải */}
@@ -724,11 +819,8 @@ export const AdminSuppliersPage: React.FC = () => {
                         setLinkProductId("");
                         setImportPrice(50000);
                         setMinOrderQty(10);
-                        setLeadTime(3);
-                        setPurchaseUnit("");
-                        setConversionQtyStr("");
-                        setWeightUnit("");
-                        setConversionTargetUnit("");
+                        setLeadTime(null);
+                        resetPack();
                       }}
                       className="!py-1.5 !px-3 text-xs bg-amber-100 text-amber-800 hover:bg-amber-200 border-none"
                     >
@@ -759,7 +851,7 @@ export const AdminSuppliersPage: React.FC = () => {
                         <div key={sp.id} className="bg-white border border-slate-200 rounded-lg p-3 flex flex-col gap-2 shadow-sm">
                           <div className="flex justify-between items-start gap-3">
                             <div>
-                              <div className="font-semibold text-slate-800 text-sm">{products.find(p => p.id === sp.productId)?.name || sp.productId}</div>
+                              <div className="font-semibold text-slate-800 text-sm">{products.find(p => p.id === sp.productId)?.name || sp.productName || sp.productId}</div>
                               <div className="text-xs text-slate-500 mt-0.5 leading-relaxed">
                                 Giá: <strong className="text-slate-700">{formatCurrency(sp.importPrice || 0)}</strong> • MOQ: <strong className="text-slate-700">{sp.minOrderQuantity || 0}</strong> • Lead time: <strong className="text-slate-700">{sp.leadTime || 0} ngày</strong>
                               </div>
@@ -769,6 +861,7 @@ export const AdminSuppliersPage: React.FC = () => {
                                 </div>
                               )}
                             </div>
+                            <div className="flex flex-col gap-2"><Button type="button" size="sm" variant="outline" onClick={() => setSupplyEvidenceTarget(sp)}>Điều kiện & xác nhận</Button>
                             <Button
                               type="button"
                               size="sm"
@@ -779,16 +872,24 @@ export const AdminSuppliersPage: React.FC = () => {
                                 setLinkProductId(sp.productId);
                                 setImportPrice(sp.importPrice || 0);
                                 setMinOrderQty(sp.minOrderQuantity || 0);
-                                setLeadTime(sp.leadTime || 0);
-                                setPurchaseUnit(sp.purchaseUnit || "");
-                                setConversionQtyStr(sp.conversionQuantity ? String(sp.conversionQuantity) : "");
-                                setWeightUnit(sp.conversionTargetUnit || "");
-                                setConversionTargetUnit(sp.conversionTargetUnit || "");
+                                setLeadTime(sp.leadTimeDays ?? sp.leadTime ?? null);
+                                setPreferred(Boolean(sp.isPreferred));
+                                setTermsSubmitted(false);
+                                const stockUnit = products.find(p => p.id === sp.productId)?.unit;
+                                if (stockUnit && stockUnit === sp.conversionTargetUnit) {
+                                  setPackMode(fixedConversion(sp.purchaseUnit || "", stockUnit) === undefined ? "PACKAGE" : "STANDARD");
+                                  setPackContentUnit(stockUnit);
+                                  setPurchaseUnit(sp.purchaseUnit || "");
+                                  setConversionQtyStr(sp.conversionQuantity ? String(sp.conversionQuantity) : "");
+                                } else {
+                                  resetPack();
+                                  toast.warning("Kiểm tra quy cách cũ", "Đơn vị quy đổi đã lưu không khớp đơn vị kho. Vui lòng nhập lại quy cách đúng.");
+                                }
                               }}
                               className="!py-1 !px-2 text-[10px] h-auto border-slate-200 text-slate-600 hover:text-amber-700 hover:border-amber-200 hover:bg-amber-50 shrink-0"
                             >
                               <Edit2 size={12} className="mr-1" /> Sửa điều kiện
-                            </Button>
+                            </Button></div>
                           </div>
                         </div>
                       ))
@@ -812,7 +913,7 @@ export const AdminSuppliersPage: React.FC = () => {
                         </label>
                         <select
                           value={linkProductId}
-                          onChange={(e) => setLinkProductId(e.target.value)}
+                          onChange={(e) => selectLinkProduct(e.target.value)}
                           className="block w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700 disabled:bg-slate-50"
                           required={enableLinkProduct || rightColumnMode !== "LIST"}
                           disabled={rightColumnMode === "EDIT"}
@@ -826,125 +927,45 @@ export const AdminSuppliersPage: React.FC = () => {
                         </select>
                       </div>
                       <Input
-                        label="Giá nhập đề xuất (VND)"
+                        label={`Giá nhập đề xuất (VND${pricingUnit ? "/" + pricingUnit : ""})`}
                         type="number"
                         value={importPrice || ""}
-                        onChange={(e) => setImportPrice(parseFloat(e.target.value) || 0)}
+                        onChange={(e) => setImportPrice(Number(e.target.value))}
+                        error={termsSubmitted ? priceError : undefined}
+                        min="0.01"
+                        step="0.01"
                         required={enableLinkProduct || rightColumnMode !== "LIST"}
                       />
                       <div className="grid grid-cols-2 gap-4">
                         <Input
-                          label="MOQ / Số lượng tối thiểu"
+                          label={`Đơn tối thiểu (MOQ${pricingUnit ? " · " + pricingUnit : ""})`}
                           type="number"
                           value={minOrderQty || ""}
-                          onChange={(e) => setMinOrderQty(parseInt(e.target.value) || 0)}
+                          onChange={(e) => setMinOrderQty(Number(e.target.value))}
+                          error={termsSubmitted ? moqError : undefined}
+                          min="1"
+                          step="1"
                           required={enableLinkProduct || rightColumnMode !== "LIST"}
                         />
                         <Input
                           label="Thời gian giao hàng (ngày)"
                           type="number"
-                          value={leadTime || ""}
-                          onChange={(e) => setLeadTime(parseInt(e.target.value) || 0)}
+                          value={leadTime ?? ""}
+                          onChange={(e) => setLeadTime(e.target.value === "" ? null : Number(e.target.value))}
+                          error={termsSubmitted ? leadTimeError : undefined}
+                          onInvalid={(e) => { if (leadTimeError) { e.preventDefault(); setTermsSubmitted(true); toast.error("Kiểm tra điều kiện nhập", leadTimeError); } }}
+                          placeholder="Nhập số ngày (0 nếu giao trong ngày)"
+                          min="0"
+                          step="1"
                           required={enableLinkProduct || rightColumnMode !== "LIST"}
                         />
                       </div>
                     </div>
 
-                    <div className="bg-white p-4 border border-slate-200 rounded-lg space-y-4 shadow-sm">
-                      <div className="flex items-center gap-2 mb-1">
-                        <h5 className="text-sm font-bold text-slate-700">Quy cách nhập hàng từ nhà cung cấp</h5>
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 text-[10px] font-semibold uppercase">Tùy chọn</span>
-                      </div>
-                      
-                      <div className="text-xs text-slate-600 space-y-1.5 mt-2 mb-3">
-                        <p>Chỉ nhập khi nhà cung cấp đã báo rõ quy cách đóng gói. Nếu chưa có thông tin, có thể để trống và hệ thống dùng đơn vị tồn kho nội bộ.</p>
-                        <div className="bg-slate-50 p-2 rounded border border-slate-200 mt-2">
-                          <p className="font-semibold mb-1 text-slate-700">Ví dụ: Nếu nhà cung cấp bán theo bao 15kg, hãy chọn:</p>
-                          <ul className="list-disc pl-4 space-y-0.5 text-slate-600">
-                            <li>Đơn vị đặt hàng từ NCC: Bao</li>
-                            <li>Khối lượng mỗi đơn vị: 15</li>
-                            <li>Đơn vị khối lượng: kg</li>
-                            <li>Đơn vị tồn kho nội bộ: gram</li>
-                          </ul>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3">
-                        <div>
-                          <label className="block text-xs font-medium text-slate-600 mb-1">Đơn vị đặt hàng từ NCC</label>
-                          <select
-                            value={purchaseUnit}
-                            onChange={(e) => setPurchaseUnit(e.target.value)}
-                            className="block w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                          >
-                            <option value="">Ví dụ: Thùng, Bao, Cuộn, kg</option>
-                            {ALLOWED_PRODUCT_UNITS.map((item) => (
-                              <option key={item} value={item}>{item}</option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <label className="block text-xs font-medium text-slate-600 mb-1">Khối lượng mỗi đơn vị</label>
-                            <input
-                              type="number"
-                              min="0.01"
-                              step="0.01"
-                              value={conversionQtyStr}
-                              onChange={(e) => setConversionQtyStr(e.target.value)}
-                              placeholder="Ví dụ: 15"
-                              className="block w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-slate-600 mb-1">Đơn vị khối lượng</label>
-                            <select
-                              value={weightUnit}
-                              onChange={(e) => setWeightUnit(e.target.value)}
-                              className="block w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                            >
-                              <option value="">Ví dụ: kg, gram</option>
-                              {ALLOWED_PRODUCT_UNITS.map((item) => (
-                                <option key={item} value={item}>{item}</option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="col-span-2">
-                            <label className="block text-xs font-medium text-slate-600 mb-1">Đơn vị tồn kho nội bộ</label>
-                            <select
-                              value={conversionTargetUnit}
-                              onChange={(e) => setConversionTargetUnit(e.target.value)}
-                              className="block w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                            >
-                              <option value="">Ví dụ: hộp, kg, gram</option>
-                              {ALLOWED_PRODUCT_UNITS.map((item) => (
-                                <option key={item} value={item}>{item}</option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                      </div>
-
-                      {linkConversionWarning && (
-                        <div className="flex items-start gap-2 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-medium text-rose-700">
-                          <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                          Vui lòng nhập đủ Đơn vị NCC, Khối lượng, Đơn vị khối lượng và Đơn vị tồn kho.
-                        </div>
-                      )}
-
-                      {linkConversionError && (
-                        <div className="flex items-start gap-2 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-medium text-rose-700">
-                          <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                          {convCalcResult?.error}
-                        </div>
-                      )}
-
-                      {linkConversionPreview && (
-                        <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-800 text-center">
-                          Kết quả quy đổi: {linkConversionPreview}
-                        </div>
-                      )}
+                    <div className="bg-white p-4 border border-slate-200 rounded-lg space-y-3 shadow-sm">
+                      <h5 className="text-sm font-bold text-slate-700">Quy cách nhập hàng từ nhà cung cấp</h5>
+                      {conversionFields}
+                      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={preferred} onChange={e => setPreferred(e.target.checked)} /> Nhà cung cấp ưu tiên cho mặt hàng này</label>
 
                       {selectedSupplier && rightColumnMode !== "LIST" && (
                          <div className="mt-4 pt-3 border-t border-slate-100 flex justify-end">
@@ -973,152 +994,82 @@ export const AdminSuppliersPage: React.FC = () => {
 
       {/* Link Product Modal */}
       {isLinkModalOpen && (
-        <Modal isOpen={true} onClose={() => setIsLinkModalOpen(false)} title="Gán sản phẩm cho nhà cung cấp" size="xl">
+        <Modal isOpen={true} onClose={() => setIsLinkModalOpen(false)} title="Gán mặt hàng cho nhà cung cấp" size="xl">
           <form onSubmit={handleLinkSubmit} className="flex flex-col max-h-[85vh]">
             <div className="overflow-y-auto p-2">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 {/* Left Column */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4 h-fit shadow-sm">
-                  <h4 className="font-bold text-slate-800 text-sm border-b border-slate-200 pb-2">Sản phẩm và điều kiện cung cấp</h4>
+                  <h4 className="font-bold text-slate-800 text-sm border-b border-slate-200 pb-2">Mặt hàng và điều kiện mua</h4>
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                      Sản phẩm gán <span className="text-rose-500">*</span>
+                      Mặt hàng cung ứng <span className="text-rose-500">*</span>
                     </label>
                     <select
                       value={linkProductId}
-                      onChange={(e) => setLinkProductId(e.target.value)}
+                      onChange={(e) => selectLinkProduct(e.target.value)}
                       className="block w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
                       required
                     >
-                      <option value="">Chọn sản phẩm</option>
-                      {products.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
+                      <option value="">Chọn mặt hàng</option>
+                      {(['INGREDIENT', 'PRODUCT'] as const).map(kind => <optgroup key={kind} label={kind === 'INGREDIENT' ? 'Nguyên liệu' : 'Sản phẩm đóng gói'}>
+                        {products.filter(p => p.kind === kind).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </optgroup>)}
                     </select>
                   </div>
                   <Input
-                    label="Giá nhập đề xuất (VND)"
+                    label={`Giá nhập đề xuất (VND${pricingUnit ? "/" + pricingUnit : ""})`}
                     type="number"
                     value={importPrice || ""}
-                    onChange={(e) => setImportPrice(parseFloat(e.target.value) || 0)}
+                    onChange={(e) => setImportPrice(Number(e.target.value))}
+                    error={termsSubmitted ? priceError : undefined}
+                    min="0.01"
+                    step="0.01"
                     required
                   />
                   <Input
-                    label="Đơn tối thiểu (MOQ)"
+                    label={`Đơn tối thiểu (MOQ${pricingUnit ? " · " + pricingUnit : ""})`}
                     type="number"
                     value={minOrderQty || ""}
-                    onChange={(e) => setMinOrderQty(parseInt(e.target.value) || 0)}
+                    onChange={(e) => setMinOrderQty(Number(e.target.value))}
+                    error={termsSubmitted ? moqError : undefined}
+                    min="1"
+                    step="1"
                     required
                   />
                   <p className="text-[11px] text-slate-500 -mt-3">Số lượng ít nhất nhà cung cấp chấp nhận cho mỗi lần đặt hàng.</p>
                   <Input
                     label="Thời gian giao hàng dự kiến (ngày)"
                     type="number"
-                    value={leadTime || ""}
-                    onChange={(e) => setLeadTime(parseInt(e.target.value) || 0)}
+                    value={leadTime ?? ""}
+                    onChange={(e) => setLeadTime(e.target.value === "" ? null : Number(e.target.value))}
+                    error={termsSubmitted ? leadTimeError : undefined}
+                    onInvalid={(e) => { if (leadTimeError) { e.preventDefault(); setTermsSubmitted(true); toast.error("Kiểm tra điều kiện nhập", leadTimeError); } }}
+                    placeholder="Nhập số ngày (0 nếu giao trong ngày)"
+                    min="0"
+                    step="1"
                     required
                   />
                   <p className="text-[11px] text-slate-500 -mt-3">Số ngày dự kiến từ lúc đặt hàng đến khi hàng về kho.</p>
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={preferred} onChange={e => setPreferred(e.target.checked)} /> Nhà cung cấp ưu tiên cho mặt hàng này</label>
                 </div>
 
                 {/* Right Column */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4 h-fit shadow-sm">
-                  <div className="flex items-center gap-2 mb-1 border-b border-slate-200 pb-2">
-                    <h4 className="font-bold text-slate-800 text-sm">Quy cách nhập hàng từ nhà cung cấp</h4>
-                    <span className="px-2 py-0.5 rounded-md bg-slate-200 text-slate-600 text-[10px] font-semibold uppercase">Tùy chọn</span>
-                  </div>
-                  <div className="text-xs text-slate-600 space-y-1.5 mt-2 mb-3">
-                    <p>Chỉ nhập khi nhà cung cấp đã báo rõ quy cách đóng gói. Nếu chưa có thông tin, có thể để trống và hệ thống dùng đơn vị tồn kho nội bộ.</p>
-                    <div className="bg-slate-50 p-2 rounded border border-slate-200 mt-2">
-                      <p className="font-semibold mb-1 text-slate-700">Ví dụ: Nếu nhà cung cấp bán theo bao 15kg, hãy chọn:</p>
-                      <ul className="list-disc pl-4 space-y-0.5 text-slate-600">
-                        <li>Đơn vị đặt hàng từ NCC: Bao</li>
-                        <li>Khối lượng mỗi đơn vị: 15</li>
-                        <li>Đơn vị khối lượng: kg</li>
-                        <li>Đơn vị tồn kho nội bộ: gram</li>
-                      </ul>
-                    </div>
-                  </div>
-                  
-                  <div className="grid grid-cols-1 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">Đơn vị đặt hàng từ NCC</label>
-                      <select
-                        value={purchaseUnit}
-                        onChange={(e) => setPurchaseUnit(e.target.value)}
-                        className="block w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                      >
-                        <option value="">Ví dụ: Thùng, Bao, Cuộn, kg</option>
-                        {ALLOWED_PRODUCT_UNITS.map((item) => (
-                          <option key={item} value={item}>{item}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-medium text-slate-600 mb-1">Khối lượng mỗi đơn vị</label>
-                        <input
-                          type="number"
-                          min="0.01"
-                          step="0.01"
-                          value={conversionQtyStr}
-                          onChange={(e) => setConversionQtyStr(e.target.value)}
-                          placeholder="Ví dụ: 15"
-                          className="block w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-600 mb-1">Đơn vị khối lượng</label>
-                        <select
-                          value={weightUnit}
-                          onChange={(e) => setWeightUnit(e.target.value)}
-                          className="block w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                        >
-                          <option value="">Ví dụ: kg, gram</option>
-                          {ALLOWED_PRODUCT_UNITS.map((item) => (
-                            <option key={item} value={item}>{item}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="col-span-2">
-                        <label className="block text-xs font-medium text-slate-600 mb-1">Đơn vị tồn kho nội bộ</label>
-                        <select
-                          value={conversionTargetUnit}
-                          onChange={(e) => setConversionTargetUnit(e.target.value)}
-                          className="block w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-sm outline-none focus:ring-2 focus:ring-amber-700/20 focus:border-amber-700"
-                        >
-                          <option value="">Ví dụ: hộp, kg, chai</option>
-                          {ALLOWED_PRODUCT_UNITS.map((item) => (
-                            <option key={item} value={item}>{item}</option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-
-                  {linkConversionWarning && (
-                    <div className="flex items-start gap-2 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-medium text-rose-700">
-                      <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                      Vui lòng nhập đủ Đơn vị NCC, Khối lượng, Đơn vị khối lượng và Đơn vị tồn kho.
-                    </div>
-                  )}
-
-                  {linkConversionError && (
-                    <div className="flex items-start gap-2 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-medium text-rose-700">
-                      <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                      {convCalcResult?.error}
-                    </div>
-                  )}
-
-                  {linkConversionPreview && (
-                    <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-800 text-center">
-                      Kết quả quy đổi: {linkConversionPreview}
-                    </div>
-                  )}
+                  <h4 className="font-bold text-slate-800 text-sm border-b border-slate-200 pb-2">Quy cách nhập hàng</h4>
+                  {conversionFields}
                 </div>
+                <section className="lg:col-span-2 rounded-xl border border-[var(--admin-line)] p-5 space-y-2">
+                  <h4 className="text-sm font-bold">Khả năng cung ứng và hạn sử dụng</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <Input label={`Số lượng có thể cung ứng (${purchaseUnit || 'đơn vị đặt hàng'})`} type="number" min="0" step="1" value={offerPacks} onChange={e => setOfferPacks(e.target.value)} />
+                    <Input label="Hạn sử dụng còn lại khi giao (ngày)" type="number" min="1" max="3650" value={offerShelf} onChange={e => setOfferShelf(e.target.value)} />
+                    <Input label="Ngày giờ giao hàng xác nhận" type="datetime-local" disabled={offerPacks === '0'} value={offerDelivery} onChange={e => setOfferDelivery(e.target.value)} />
+                    <Input label="Báo giá / xác nhận cung ứng có hiệu lực đến" type="datetime-local" value={offerUntil} onChange={e => setOfferUntil(e.target.value)} />
+                    <div className="sm:col-span-2"><Input label="Nguồn xác nhận (báo giá, email, liên hệ)" maxLength={500} value={offerReference} onChange={e => setOfferReference(e.target.value)} /></div>
+                  </div>
+                  <p className="text-xs">Chỉ nhập thông tin đã được nhà cung cấp xác nhận. Có thể để trống toàn bộ nếu chưa có xác nhận.</p>
+                </section>
               </div>
             </div>
 
@@ -1135,6 +1086,10 @@ export const AdminSuppliersPage: React.FC = () => {
         </Modal>
       )}
 
+      {supplyEvidenceTarget && <Modal isOpen={true} onClose={() => setSupplyEvidenceTarget(null)}
+        title={"Điều kiện cung ứng — " + (supplyEvidenceTarget.productName || products.find(p => p.id === supplyEvidenceTarget.productId)?.name || "Mặt hàng")} size="lg">
+        <SupplierSupplyEvidencePanel key={supplyEvidenceTarget.id} mappingId={supplyEvidenceTarget.id} />
+      </Modal>}
       {/* Confirm deletion */}
       <ConfirmDialog
         isOpen={!!deleteId && deleteType === "link"}

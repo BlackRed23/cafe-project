@@ -81,17 +81,17 @@ test('Production ingredients: existing redirect, filters, role gates, dialog and
       if (url.pathname.startsWith('/api/')) {
         if (route.request().method() !== 'GET') { mutations.push(url.pathname); return route.abort(); }
         if (failRead && url.pathname === '/api/ingredients') return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: 'Test read unavailable' }) });
-        const data = url.pathname === '/api/auth/me' ? { id: 'test-user', name: 'Test operator', role } : url.pathname === '/api/ingredients' ? (url.searchParams.get('search') === 'absent' ? [] : [{ id: 'test-stock', name: 'Test coffee ingredient', sku: 'TEST-ONLY', baseUnit: 'g', quantity: 2, reserved: 0, availableQuantity: 2, minThreshold: 5, costPerBaseUnit: 100, stockValue: 200, status: 'LOW_STOCK', batches: [] }]) : [];
+        const data = url.pathname === '/api/auth/me' ? { id: 'test-user', name: 'Test operator', role } : url.pathname === '/api/ingredients' ? (url.searchParams.get('search') === 'absent' ? [] : [{ id: 'test-stock', name: 'Test coffee ingredient', sku: 'TEST-ONLY', baseUnit: 'g', isActive: true, quantity: 2, reserved: 0, availableQuantity: 2, minThreshold: 5, costPerBaseUnit: 100, stockValue: 200, status: 'LOW_STOCK', batches: [] }]) : [];
         return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: true, data }) });
       }
       if (url.origin !== origin) return route.abort();
       return route.continue();
     });
     try {
-      await page.goto(origin + '/admin/inventory'); await page.getByRole('heading', { name: 'Nguyên liệu & Giá vốn', exact: true }).waitFor();
+      await page.goto(origin + '/admin/ingredients'); await page.getByRole('heading', { name: 'Nguyên liệu & Giá vốn', exact: true }).waitFor();
       assert.equal(new URL(page.url()).pathname, '/admin/ingredients');
       await page.getByRole('cell', { name: /^Test coffee ingredient/ }).waitFor();
-      assert.equal(await page.getByRole('button', { name: 'Quét nguyên liệu bằng AI Agent' }).count(), role === 'ADMIN' ? 1 : 0);
+      assert.equal(await page.getByRole('button', { name: 'Quét AI nguyên liệu Test coffee ingredient' }).count(), role === 'ADMIN' ? 1 : 0);
       const filter = page.getByRole('checkbox', { name: 'Chỉ hiện nguyên liệu chạm ngưỡng thấp' });
       const filtered = page.waitForRequest(req => req.url().includes('/api/ingredients?lowStock=true')); await filter.check(); await filtered;
       await page.getByRole('textbox', { name: 'Tìm nguyên liệu', exact: true }).fill('absent'); await page.getByRole('heading', { name: 'Chưa có nguyên liệu nào phù hợp.' }).waitFor();

@@ -2,6 +2,7 @@ import { errorMessage, errorStatus } from '../../common/error-fields';
 import * as cron from 'node-cron';
 import { productRepository } from '../product/product.repository';
 import { purge } from '../product/product.service';
+import { runProductImageCleanup } from '../product/product-image.service';
 import { paymentRepository } from '../payment/payment.repository';
 import { autoCancelStaleUnpaidOnlineOrders } from '../order/order.service';
 import { scanInventoryViaAgentService } from '../agent/agent.client';
@@ -108,6 +109,7 @@ export const scheduleJobs = async () => {
   // API schedules product purge cron and online payment expiration cron.
   scheduleProductPurgeCron();
   schedulePaymentExpirationCron();
+  cron.schedule('*/5 * * * *', runProductImageCleanup, { noOverlap: true });
 
   if (process.env.RUN_CRON_ON_START === 'true') {
     console.log('RUN_CRON_ON_START=true, executing crons immediately...');

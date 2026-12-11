@@ -17,9 +17,11 @@ export interface InventoryBatch {
 }
 
 export interface Inventory {
+  updatedAt?: string;
   batches?: InventoryBatch[];
   inventoryId?: string;
   sku?: string;
+  productSku?: string;
   id: string;
   productId: string;
   product_id?: string;
@@ -33,7 +35,8 @@ export interface Inventory {
     unit?: string;
     imageUrl?: string;
     sku?: string;
-    image_url?: string;
+    requiresRecipe?: boolean | null;
+    isActive?: boolean;
   };
   quantity: number;
   stock?: number;
@@ -41,10 +44,10 @@ export interface Inventory {
   reserved_stock?: number;
   availableStock?: number;
   available_stock?: number;
-  minThreshold?: number;
-  min_threshold?: number;
-  minStock?: number;
-  min_stock?: number;
+  minThreshold?: number | null;
+  min_threshold?: number | null;
+  minStock?: number | null;
+  min_stock?: number | null;
   unit?: string;
   safetyStock?: number;
   leadTimeDemand?: number;
@@ -56,6 +59,13 @@ export interface Inventory {
   sellableQuantity?: number;
 }
 
+type ReconcileFields = { requestId: string; itemId: string; batchId: string;
+  expectedQuantity: number; actualQuantity: number; reason: string };
+export type StockReconcileInput = ReconcileFields & (
+  { kind: 'INGREDIENT'; expectedRowVersion: number } |
+  { kind: 'PRODUCT'; expectedUpdatedAt: string }
+);
+
 export interface InventoryTransaction {
   id: string;
   productId: string;
@@ -65,6 +75,13 @@ export interface InventoryTransaction {
   itemType?: "INGREDIENT" | "PRODUCT";
   unit?: string;
   batchCode?: string | null;
+  referenceType?: string | null;
+  referenceId?: string | null;
+  orderItemId?: string | null;
+  saleProductId?: string | null;
+  saleProductName?: string | null;
+  saleQuantity?: number | null;
+  saleUnit?: string | null;
   product?: {
     id: string;
     name: string;

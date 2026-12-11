@@ -48,7 +48,7 @@ export const purchaseReceiptContextService = {
         return {
             orderId: order.id,
             status: order.status,
-            canReceive: ['CONFIRMED', 'PARTIALLY_RECEIVED'].includes(order.status),
+            canReceive: order.items.length > 0 && order.items.every(item => !!item.ingredientId || actor.role === 'ADMIN') && ['CONFIRMED', 'PARTIALLY_RECEIVED'].includes(order.status) && order.items.some(item => item.quantityOrdered > item.quantityReceived),
             receiptRequestIds: ownReceipts.flatMap(row => row.idempotencyKey ? [row.idempotencyKey] : []),
             discrepancyRequestIds: ownDiscrepancies.map(row => row.requestId),
             items: order.items.map(item => ({

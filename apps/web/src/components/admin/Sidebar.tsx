@@ -5,6 +5,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import {
   LayoutDashboard,
   Coffee,
+  Package,
   History,
   Truck,
   Receipt,
@@ -44,10 +45,10 @@ const MENU_GROUPS = [
     label: "Kho & Sản phẩm",
     items: [
       { label: "Danh mục", path: "/admin/categories", icon: LayoutGrid },
-      { label: "Thực đơn pha chế", path: "/admin/products", icon: Coffee },
+      { label: "Quản lý sản phẩm", path: "/admin/products", icon: Coffee },
+      { label: "Kho hàng", path: "/admin/inventory", icon: Package },
       { label: "Nguyên liệu & Giá vốn", path: "/admin/ingredients", icon: FlaskConical },
-      { label: "Phiên kiểm kê", path: "/admin/stocktakes", icon: FileSpreadsheet },
-      { label: "Lịch sử kho nguyên liệu", path: "/admin/inventory/transactions", icon: History },
+      { label: "Lịch sử kho", path: "/admin/inventory/transactions", icon: History },
       { label: "Nhà cung cấp", path: "/admin/suppliers", icon: Truck },
     ],
   },
@@ -61,8 +62,7 @@ const MENU_GROUPS = [
   {
     label: "Hệ thống tự động",
     items: [
-      { label: "Yêu cầu mua hàng", path: "/admin/purchase-requests", icon: FileSpreadsheet },
-      { label: "Đơn mua & nhập hàng", path: "/admin/purchasing", icon: Truck },
+      { label: "Quản lý mua hàng", path: "/admin/purchase-requests", icon: FileSpreadsheet },
       { label: "Trung tâm AI Agent", path: "/admin/agent", icon: Bot },
       { label: "Nhật ký Agent", path: "/admin/agent-logs", icon: Terminal },
     ],

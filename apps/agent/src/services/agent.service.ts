@@ -1,5 +1,5 @@
 import { requireAgentUser, requireInternalSecret } from '../internal-auth';
-import { prisma, InventoryTransactionType } from '@cafe-project/database';
+import { prisma, Prisma } from '@cafe-project/database';
 import { ACTIVE_PURCHASE_REQUEST_MESSAGE, agentRepository, type AgentInventoryRecord, type AgentIngredientRecord } from '../repositories/agent.repository';
 import { recommendationService } from '../workflows/planning/recommendation-service';
 import { sanitizePublicAgentLog } from './security/agent-log-redaction';
@@ -8,13 +8,17 @@ import { logger } from '../utils/logger';
 import { fixAgentLogDisplayOutput, fixVietnameseMojibakeText } from '../utils/textEncoding';
 import { calculateReorderPoint, DELAY_BUFFER_DAYS, SAFETY_BUFFER_DAYS } from '../utils/inventory.utils';
 import { replenishmentPlan } from '../workflows/planning/replenishment';
+import { pendingPurchaseReason } from '../workflows/orchestration/pending-purchase-graph';
 
 export type ScanInventoryScope = 'ALL' | 'PRODUCT' | 'INGREDIENT';
 
 export type ScanInventoryInput = {
+    inventoryObservationOnly?: true;
+    createPendingPurchaseRequests?: true;
     productIds?: string[];
     ingredientIds?: string[];
     scope?: ScanInventoryScope;
+    scanBatch?: boolean;
     triggerType?: string;
     sourceType?: string;
     sourceId?: string;
@@ -33,6 +37,7 @@ export type AgentLogStatus = 'SUCCESS' | 'SKIPPED' | 'FAILED' | 'RUNNING';
 type ReorderPlanningPeriod = 'WEEKLY' | 'MONTHLY' | 'CUSTOM';
 
 export type AgentLogQuery = {
+    logId?: unknown;
     page?: unknown;
     limit?: unknown;
     status?: unknown;
@@ -41,6 +46,8 @@ export type AgentLogQuery = {
     productId?: unknown;
     ingredientId?: unknown;
     itemType?: unknown;
+    groupByScan?: unknown;
+    scanSessionId?: unknown;
 };
 
 const isSupplierActive = (supplier: { status?: string | null; deletedAt?: Date | null } | null | undefined): boolean =>
@@ -92,6 +99,44 @@ const safeJsonParse = (value?: string | null): unknown => {
 const asString = (value: unknown): string | undefined =>
     typeof value === 'string' && value.trim() ? value.trim() : undefined;
 
+const bulkSessionPattern = /^scan_[0-9]+_[a-z0-9]+$/;
+const childSessionPattern = /^(scan_[0-9]+_[a-z0-9]+)_[0-9]+(?:_retry1)?$/;
+const graphIdPattern = /^[a-f0-9]{64}$/;
+/** Collapse only graph audits explicitly referenced by their completed bulk
+ * scan summary. Unmatched, standalone or uncertain audits remain visible.
+ * Apply before pagination; never delete or alter audit rows. */
+function groupBulkScanLogs(logs: AgentLogRecord[]): AgentLogRecord[] {
+    const sessions = new Map<string, Set<string>>();
+    for (const log of logs) {
+        if (log.action !== 'SCAN_INVENTORY_SESSION' || !log.createdBy) continue;
+        const output = logFields(safeJsonParse(log.output));
+        const session = asString(output?.scanSessionId);
+        if (!session || !bulkSessionPattern.test(session) || !Array.isArray(output?.items) ||
+            !['INGREDIENT', 'PRODUCT', 'ALL'].includes(String(output.scope)) ||
+            output.total !== output.items.length || !['SUCCESS', 'FAILED'].includes(log.result ?? '')) continue;
+        const ids = new Set<string>();
+        for (const item of output.items) {
+            const value = logFields(item);
+            for (const graph of [value?.graphId, value?.previousGraphId]) {
+                if (typeof graph === 'string' && graphIdPattern.test(graph)) ids.add(graph);
+            }
+        }
+        const key = log.createdBy + ':' + session;
+        if (sessions.has(key)) {
+            // Ambiguous parent identity: fail open for display, not grouping.
+            sessions.set(key, new Set());
+        } else sessions.set(key, ids);
+    }
+    return logs.filter(log => {
+        if (!log.action.startsWith('AGENT_LANGGRAPH_') || !log.createdBy || !log.reference_id ||
+            log.reference_type !== 'AgentGraphReadOnly') return true;
+        const output = logFields(safeJsonParse(log.output));
+        const parent = childSessionPattern.exec(asString(output?.scanSessionId) ?? '')?.[1];
+        return !parent || output?.graphId !== log.reference_id ||
+            !sessions.get(log.createdBy + ':' + parent)?.has(log.reference_id);
+    });
+}
+
 const normalizePage = (value: unknown): number => {
     const parsed = Number.parseInt(String(value ?? ''), 10);
     return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
@@ -136,9 +181,30 @@ const messageFromLog = (action?: string | null, result?: string | null, reason?:
     const normalizedResult = (result || '').toUpperCase();
     const normalizedReason = (reason || '').toUpperCase();
 
+    if (normalizedAction === 'AGENT_PENDING_PR_HELD')
+        return pendingPurchaseReason(normalizedReason);
+    if (normalizedAction === 'AGENT_PENDING_PR_CREATED' && normalizedResult === 'SUCCESS')
+        return 'Đã tạo yêu cầu nhập hàng chờ quản lý phê duyệt.';
+    if (normalizedReason === 'AGENT_SERVICE_TIMEOUT') return 'AI Agent chưa phản hồi trong thời gian cho phép. Hãy kiểm tra nhật ký trước khi quét lại.';
+    if (normalizedReason === 'AGENT_SERVICE_UNAVAILABLE') return 'Hiện chưa kết nối được với AI Agent. Chưa xác nhận được kết quả xử lý.';
+    if (normalizedAction.startsWith('AGENT_LANGGRAPH_')) {
+        if (normalizedReason === 'PROVIDER_REQUEST_FAILED') return 'Yêu cầu đến dịch vụ AI thất bại. Chưa phân tích tồn kho hoặc lập yêu cầu nhập hàng.';
+        if (normalizedReason === 'PROVIDER_TIMEOUT') return 'Dịch vụ AI phản hồi quá chậm. Phân tích chưa hoàn thành.';
+        if (normalizedReason === 'PROVIDER_UNAVAILABLE') return 'Dịch vụ mô hình AI tạm thời không khả dụng. Chưa thể xác nhận việc lựa chọn và sử dụng công cụ.';
+        if (normalizedReason === 'D4_CONTEXT_UNVERIFIED') return 'Chưa đủ căn cứ nghiệp vụ để tiếp tục phân tích. Cần kiểm tra dữ liệu nguồn.';
+        if (normalizedReason === 'INVALID_INVENTORY_SCOPE') return 'Phạm vi nguyên liệu cần phân tích chưa hợp lệ.';
+        if (normalizedResult === 'SUCCESS') return 'AI Agent đã ghi nhận kết quả phân tích. Xem bằng chứng của phiên thực thi.';
+        return 'AI Agent đã tạm dừng tại bước cần kiểm tra thêm. Chưa xác nhận được kết quả nghiệp vụ.';
+    }
     if (normalizedAction === 'SCAN_INVENTORY_SESSION') {
+        const blockedCount = output?.purchaseBlocked;
+        if (typeof blockedCount === 'number' && blockedCount > 0 &&
+            typeof output?.verified === 'number' && typeof output?.total === 'number') {
+            return `Đã kiểm tra ${output.verified}/${output.total} mặt hàng. ${blockedCount} mặt hàng chưa hoàn tất lập yêu cầu nhập. Đã tạo ${Number(output.createdPurchaseRequestCount ?? 0)} yêu cầu.`;
+        }
         if (normalizedResult === 'SUCCESS') return 'AI Agent đã quét xong tồn kho.';
         if (normalizedResult === 'FAILED') return 'AI Agent quét tồn kho thất bại.';
+        if (normalizedResult === 'SKIPPED') return 'Phiên kiểm tra đã dừng, cần xem nhật ký để biết nguyên nhân.';
         return 'AI Agent đang quét tồn kho.';
     }
     if (normalizedResult === 'CREATED_PURCHASE_REQUEST') {
@@ -160,7 +226,7 @@ const messageFromLog = (action?: string | null, result?: string | null, reason?:
     if (normalizedResult === 'SKIPPED_DISABLED' || normalizedReason === 'AI_DISABLED') {
         return 'AI Agent đang tắt nên không thực hiện phân tích tồn kho.';
     }
-    if (normalizedReason === 'ABOVE_THRESHOLD' || normalizedReason === 'STOCK_OK' || normalizedResult === 'SKIPPED') {
+    if (normalizedReason === 'ABOVE_THRESHOLD' || normalizedReason === 'STOCK_OK') {
         return 'Tồn kho vẫn an toàn, chưa cần tạo yêu cầu nhập hàng.';
     }
     if (normalizedReason === 'AGENT_LOGIC_ERROR' || normalizedResult === 'FAILED' || normalizedReason === 'SERVER_ERROR') {
@@ -184,7 +250,8 @@ const messageFromLog = (action?: string | null, result?: string | null, reason?:
     if (normalizedReason === 'SUPPLIERS_INACTIVE' || normalizedReason === 'SUPPLIER_INACTIVE') return 'Nhà cung cấp không hoạt động';
     if (normalizedReason === 'PRODUCT_PENDING_DELETE') return 'Sản phẩm đang chờ xoá nên Agent không tạo yêu cầu nhập hàng.';
     if (normalizedResult === 'SKIPPED_DISABLED' || normalizedReason === 'AI_DISABLED') return 'AI Agent đang bị tắt trong cấu hình hệ thống.';
-    if (normalizedReason === 'ABOVE_THRESHOLD' || normalizedReason === 'STOCK_OK' || normalizedResult === 'SKIPPED') return 'Tồn kho vẫn đang ở mức an toàn nên Agent không tạo yêu cầu nhập hàng.';
+    if (normalizedReason === 'ABOVE_THRESHOLD' || normalizedReason === 'STOCK_OK') return 'Tồn kho vẫn đang ở mức an toàn nên Agent không tạo yêu cầu nhập hàng.';
+    if (normalizedResult === 'SKIPPED') return 'Tác vụ chưa được thực hiện đầy đủ. Cần đối chiếu lý do trong nhật ký.';
     if (normalizedAction === 'SEND_SUPPLIER_EMAIL' && normalizedResult === 'SUCCESS') return 'Email đặt hàng đã được gửi cho nhà cung cấp.';
     if (normalizedAction === 'SEND_SUPPLIER_EMAIL' && normalizedResult === 'FAILED') return 'Gửi email nhà cung cấp thất bại.';
     return 'Agent đã ghi nhận một sự kiện xử lý.';
@@ -226,19 +293,57 @@ const toLogDto = (log: AgentLogRecord) => {
     const input = logFields(safeJsonParse(log.input));
     const output = logFields(fixAgentLogDisplayOutput(safeJsonParse(log.output)));
     const result = log.result || '';
-    const reason = reasonFromLog(log.action, result, input, output);
+    const graphAudit = log.action.startsWith('AGENT_LANGGRAPH_');
+    const observationVerified = graphAudit && output?.inventoryObservationOnly === true &&
+        output.readOnly === true && output.checkpointDurable === true &&
+        output.status === 'SUCCEEDED' && output.approvalOrPurchaseAttempted === false &&
+        result === 'SUCCESS' && !log.fallback_used && !log.error_message &&
+        Array.isArray(output.trace) && output.trace.some(event => {
+            const step = logFields(event);
+            return step?.status === 'INVENTORY_OBSERVATION_VERIFIED' &&
+                ['inventory_observation', 'product_analysis'].includes(String(step.node));
+        });
+    const reason = observationVerified ? 'INVENTORY_OBSERVATION_VERIFIED' :
+        reasonFromLog(log.action, result, input, output);
     const status = statusFromResult(result, log.error_message);
     const purchaseRequestId = derivePurchaseRequestId(log, output);
-    const ingredientId = asString(output?.ingredientId) || asString(input?.ingredientId);
-    const productId = asString(output?.productId) || asString(input?.productId) || ingredientId;
+    const scopedId = (value: unknown) => Array.isArray(value) && value.length === 1 ? asString(value[0]) : undefined;
+    const ingredientId = asString(output?.ingredientId) || asString(input?.ingredientId) ||
+        (graphAudit ? scopedId(output?.ingredientIds) || scopedId(input?.ingredientIds) : undefined);
+    const productId = asString(output?.productId) || asString(input?.productId) ||
+        (graphAudit ? scopedId(output?.productIds) || scopedId(input?.productIds) : undefined) || ingredientId;
     const ingredientName = asString(output?.ingredientName) || asString(input?.ingredientName);
     const productName = asString(output?.productName) || asString(input?.productName) || ingredientName;
-    const itemType = asString(output?.itemType) || asString(input?.itemType) || (ingredientId || String(log.action || '').includes('INGREDIENT') ? 'INGREDIENT' : 'PRODUCT');
+    const itemType = asString(output?.itemType) || asString(input?.itemType) ||
+        (ingredientId || output?.scope === 'INGREDIENT' || String(log.action || '').includes('INGREDIENT') ? 'INGREDIENT' : 'PRODUCT');
     const baseUnit = asString(output?.baseUnit) || asString(input?.baseUnit) || asString(output?.unit) || asString(input?.unit);
     const scanSessionId = asString(output?.scanSessionId) || asString(input?.scanSessionId);
 
     const sourceId = asString(output?.sourceId) || asString(input?.sourceId);
     const sourceType = asString(output?.sourceType) || asString(input?.sourceType);
+    // Historical quantities are taken only from the matching saved observation.
+    // Never substitute present-day stock for a past audit.
+    let observationMessage: string | undefined;
+    if (observationVerified && output) {
+        const values = ingredientId ? output.perception : output.productEvidence;
+        const evidence = Array.isArray(values) && values.length === 1 ? logFields(values[0]) : undefined;
+        const itemMatches = evidence && (ingredientId ? evidence.ingredientId === ingredientId :
+            Boolean(productId) && evidence.productId === productId);
+        if (itemMatches && evidence) {
+            const numeric = (value: unknown) => typeof value === 'number' ||
+                typeof value === 'string' && /^\d+(\.\d+)?$/.test(value) ? Number(value) : NaN;
+            const available = numeric(ingredientId ? evidence.availableQuantity : evidence.usable);
+            const threshold = numeric(ingredientId ? evidence.thresholdQuantity : evidence.minThreshold);
+            const unit = asString(ingredientId ? evidence.baseUnit : evidence.unit);
+            if (Number.isFinite(available) && Number.isFinite(threshold) && available >= 0 &&
+                threshold >= 0 && unit && unit.length <= 20) {
+                const format = (n: number) => n.toLocaleString('vi-VN', { maximumFractionDigits: 6 });
+                const state = available === 0 ? 'Hết tồn khả dụng' : available < threshold ?
+                    'Dưới ngưỡng tồn' : available === threshold ? 'Bằng ngưỡng tồn' : 'Trên ngưỡng tồn';
+                observationMessage = `${state}: ${format(available)}/${format(threshold)} ${unit}. Chưa thực hiện tạo yêu cầu nhập trong bước phân tích này.`;
+            }
+        }
+    }
 
     return sanitizePublicAgentLog({
         id: log.id,
@@ -246,8 +351,8 @@ const toLogDto = (log: AgentLogRecord) => {
         status,
         result,
         reason,
-        message: fixVietnameseMojibakeText(messageFromLog(log.action, result, reason, log.error_message, output)),
-        triggerType: asString(input?.triggerType),
+        message: fixVietnameseMojibakeText(observationMessage || messageFromLog(log.action, result, reason, log.error_message, output)),
+        triggerType: asString(input?.triggerType) || asString(output?.triggerType),
         scanSessionId,
         itemType,
         ingredientId,
@@ -400,14 +505,82 @@ let activeScanStartedAt: number | null = null;
 
 let lastManualScanAt: number = 0;
 const MANUAL_SCAN_COOLDOWN_MS = 60 * 1000;
+const AI_PURCHASE_COOLDOWN_MS = 5 * 60 * 1000;
+const AI_PURCHASE_LOCK = 'agent:manual-ai-purchase-proposal';
+const AI_PURCHASE_COMPLETED = 'AI_PURCHASE_PROPOSAL_COMPLETED';
+
+async function aiPurchaseCooldown(tx: Prisma.TransactionClient) {
+    const last = await tx.agentLog.findFirst({ where: { action: AI_PURCHASE_COMPLETED },
+        orderBy: { triggered_at: 'desc' }, select: { triggered_at: true } });
+    return last ? Math.max(0, Math.ceil((last.triggered_at.getTime() + AI_PURCHASE_COOLDOWN_MS - Date.now()) / 1000)) : 0;
+}
+
+async function tryAiPurchaseLock(tx: Prisma.TransactionClient) {
+    const [row] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtextextended(${AI_PURCHASE_LOCK}, 0)) AS locked`;
+    return row?.locked === true;
+}
+
+const INVENTORY_PROVIDER_RETRY_CODES = new Set(['PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE']);
+const inventoryScanFailureText = (code: string): string => {
+    switch (code) {
+        case 'PROVIDER_TIMEOUT': return 'Mô hình AI không phản hồi trong thời gian cho phép. Chưa xác minh được mặt hàng.';
+        case 'PROVIDER_UNAVAILABLE': return 'Dịch vụ mô hình AI tạm thời không khả dụng.';
+        case 'INVENTORY_LLM_UNAVAILABLE': return 'Chưa có cấu hình lựa chọn công cụ AI hợp lệ.';
+        case 'INVENTORY_LLM_SELECTION_UNVERIFIED':
+        case 'LLM_READ_SELECTION_DENIED':
+        case 'LLM_INVALID_RESPONSE': return 'Lựa chọn công cụ hoặc tham số từ mô hình AI chưa hợp lệ.';
+        case 'STALE_CONTEXT': return 'Dữ liệu tồn kho đã thay đổi trong lúc phân tích. Cần quét lại.';
+        case 'FORBIDDEN': return 'Không đủ quyền đọc dữ liệu tồn kho.';
+        case 'NOT_FOUND': return 'Không tìm thấy mặt hàng trong kho.';
+        case 'ANOMALOUS_INVENTORY':
+        case 'INVENTORY_EVIDENCE_UNVERIFIED':
+        case 'INVALID_OUTPUT': return 'Dữ liệu tồn kho hoặc lô hàng chưa khớp điều kiện xác minh.';
+        case 'BACKEND_FAILURE': return 'Không đọc được dữ liệu từ Backend.';
+        case 'TIMEOUT': return 'Công cụ truy vấn tồn kho quá thời gian.';
+        default: return 'Chưa xác minh được kết quả phân tích. Xem Nhật ký Agent.';
+    }
+};
 
 export const agentService = {
-    async scanInventory(input: ScanInventoryInput = { triggerType: 'MANUAL_SCAN' }, userId?: string) {
+    async aiPurchaseProposalStatus(userId?: string) {
+        await requireAgentUser(userId, ['ADMIN']);
+        return prisma.$transaction(async tx => {
+            const locked = await tryAiPurchaseLock(tx);
+            return { running: !locked || Boolean(activeScanSessionId), cooldownRemainingSeconds: await aiPurchaseCooldown(tx) };
+        });
+    },
+    async proposePurchases(userId?: string) {
+        const actor = await requireAgentUser(userId, ['ADMIN']);
+        return prisma.$transaction(async tx => {
+            if (!await tryAiPurchaseLock(tx)) return { results: [], createdPurchaseRequests: [],
+                activeScanSessionId: 'ai-purchase-running', agentWarning: 'Đang có phiên đề xuất nhập hàng từ AI.' };
+            const remaining = await aiPurchaseCooldown(tx);
+            if (remaining > 0) return { results: [], createdPurchaseRequests: [], cooldownRemainingSeconds: remaining };
+            const result = await agentService.scanInventory({ scope: 'ALL', createPendingPurchaseRequests: true,
+                triggerType: 'MANUAL_ADMIN_SCAN', sourceType: 'AI_PURCHASE_PROPOSAL' }, actor, true).catch(async () => {
+                await tx.agentLog.create({ data: { action: AI_PURCHASE_COMPLETED, result: 'FAILED', createdBy: actor, triggered_at: new Date(),
+                    reference_type: 'AgentScan', output: JSON.stringify({ sessionStatus: 'SCAN_FAILED', cooldownSeconds: 300 }) } });
+                return { results: [], createdPurchaseRequests: [], cooldownRemainingSeconds: 300,
+                    agentWarning: 'Phiên đề xuất không hoàn tất. Kiểm tra nhật ký trước khi thử lại sau 5 phút.' };
+            });
+            // Partial scans (missing supplier, blocked purchase, etc.) still
+            // consume the manual AI proposal slot. Do not allow immediate retries.
+            if (!('scanSessionId' in result) || !result.scanSessionId) return result;
+            await tx.agentLog.create({ data: { action: AI_PURCHASE_COMPLETED, result: result.sessionStatus === 'PURCHASE_SCAN_COMPLETED' ? 'SUCCESS' : 'SKIPPED', createdBy: actor, triggered_at: new Date(),
+                reference_type: 'AgentScan', reference_id: result.scanSessionId,
+                output: JSON.stringify({ scanSessionId: result.scanSessionId, sessionStatus: result.sessionStatus, cooldownSeconds: 300 }) } });
+            return { ...result, cooldownRemainingSeconds: 300 };
+        }, { maxWait: 5000, timeout: 1800000 });
+    },
+    async scanInventory(input: ScanInventoryInput = { triggerType: 'MANUAL_SCAN' }, userId?: string, aiPurchaseProposal = false) {
         userId = await requireAgentUser(userId);
         const triggerType = input.triggerType || 'MANUAL_SCAN';
+        const createPending = input.createPendingPurchaseRequests === true;
+        if (createPending && (triggerType !== 'MANUAL_ADMIN_SCAN' || input.inventoryObservationOnly))
+            throw new AgentHttpError(403, 'Chỉ quản lý được yêu cầu quét và lập yêu cầu nhập chờ duyệt.');
         const settings = await getAgentSettings();
 
-        if (triggerType === 'MANUAL_ADMIN_SCAN') {
+        if (!aiPurchaseProposal && triggerType === 'MANUAL_ADMIN_SCAN' && input.scanBatch !== true) {
             const now = Date.now();
             if (lastManualScanAt > 0 && now - lastManualScanAt < MANUAL_SCAN_COOLDOWN_MS) {
                 const remaining = Math.ceil((MANUAL_SCAN_COOLDOWN_MS - (now - lastManualScanAt)) / 1000);
@@ -435,7 +608,7 @@ export const agentService = {
         activeScanSessionId = scanSessionId;
         activeTriggerType = triggerType;
         activeScanStartedAt = Date.now();
-        if (triggerType === 'MANUAL_ADMIN_SCAN') {
+        if (!aiPurchaseProposal && triggerType === 'MANUAL_ADMIN_SCAN') {
             lastManualScanAt = Date.now();
         }
 
@@ -445,7 +618,7 @@ export const agentService = {
             logger.info(`[AgentScan] SESSION START | sessionId=${scanSessionId} | trigger=${triggerType} | sourceType=${input.sourceType} | sourceId=${input.sourceId}`);
             sessionLog = await agentRepository.createLog({
                 action: 'SCAN_INVENTORY_SESSION',
-                input: JSON.stringify({ scanSessionId, triggerType, sourceType: input.sourceType, sourceId: input.sourceId, productIds: input.productIds, startedAt: scanStartedAt.toISOString() }),
+                input: JSON.stringify({ scanSessionId, triggerType, ...(createPending ? { createPendingPurchaseRequests: true } : {}), sourceType: input.sourceType, sourceId: input.sourceId, productIds: input.productIds, startedAt: scanStartedAt.toISOString() }),
                 output: JSON.stringify({ scanSessionId }),
                 reasoning: 'AI Agent bắt đầu quét tồn kho.',
                 result: 'RUNNING',
@@ -467,8 +640,8 @@ export const agentService = {
                 });
 
                 await agentRepository.updateLog(sessionLog.id, {
-                    result: 'SUCCESS',
-                    reasoning: 'AI Agent đã quét xong tồn kho (nhưng đang bị tắt).',
+                    result: input.scope === 'PRODUCT' ? 'SKIPPED' : 'SUCCESS',
+                    reasoning: input.scope === 'PRODUCT' ? 'AI đang tắt; lượt đối chiếu sản phẩm đóng gói chưa chạy.' : 'AI Agent đã quét xong tồn kho (nhưng đang bị tắt).',
                     output: JSON.stringify({
                         scanSessionId,
                         finishedAt: new Date().toISOString(),
@@ -486,13 +659,240 @@ export const agentService = {
                 activeTriggerType = null;
                 activeScanStartedAt = null;
 
-                return { results: [toLogDto(log)], createdPurchaseRequests: [], scanSessionId, sessionStatus: 'SUCCESS', summary: { totalChecked: 0, createdPurchaseRequestCount: 0, skippedDuplicateCount: 0, noSupplierCount: 0, failedCount: 0, stockOkCount: 0 } };
+                const productFailures = input.scope === 'PRODUCT' ? (input.productIds ?? []).map(productId => ({
+                    productId, reason: 'AI_DISABLED'
+                })) : [];
+                return { results: [toLogDto(log)], createdPurchaseRequests: [], scanSessionId,
+                    sessionStatus: input.scope === 'PRODUCT' ? 'AI_DISABLED' : 'SUCCESS',
+                    ...(input.scope === 'PRODUCT' ? { productGraph: { id: scanSessionId, products: [],
+                        classifications: [], registeredBackendReads: 0, checkpointDurable: false,
+                        auditDurable: true, evaluated: false, llmSelected: false, failures: productFailures } } : {}),
+                    summary: { totalChecked: 0, createdPurchaseRequestCount: 0, skippedDuplicateCount: 0, noSupplierCount: 0, failedCount: productFailures.length, stockOkCount: 0 } };
             }
 
+            if (input.inventoryObservationOnly === true || createPending) {
+                const { runLiveReadOnlyGraph, runLiveProductReadOnlyGraph, logLiveGraphHold } =
+                    await import('../workflows/orchestration/read-only-graph');
+                const { pendingPurchaseReason } =
+                    await import('../workflows/orchestration/pending-purchase-graph');
+                const { runOptimizedPendingBatch, procurementKey } = await import('../workflows/orchestration/optimized-purchase-batch');
+                type PurchaseScanOutcome = import('../workflows/orchestration/optimized-purchase-batch').ProcurementOutcome;
+                type ProcurementReadSource = import('../workflows/orchestration/optimized-purchase-batch').ProcurementReadSource;
+                try {
+                    if (process.env.AGENT_GRAPH_READONLY !== 'YES' || process.env.AGENT_GRAPH_PG_READONLY !== 'YES' ||
+                        process.env.AGENT_GRAPH_LLM_READ_PLANNER !== 'YES')
+                        throw new AgentHttpError(409, 'Chưa bật đầy đủ cấu hình phân tích tồn kho bằng AI.');
+                    const scope = input.scope ?? 'ALL';
+                    const explicitItems = Boolean(input.ingredientIds?.length || input.productIds?.length);
+                    const { inventoryScanCandidates } = await import('./restricted-analysis');
+                    const candidates = explicitItems ? undefined : await inventoryScanCandidates(scope);
+                    const [ingredients, products] = candidates ? [[], []] : await Promise.all([
+                        scope === 'PRODUCT' ? [] : prisma.ingredient.findMany({
+                            where: { isActive: true, deletedAt: null, ...(input.ingredientIds?.length ?
+                                { id: { in: input.ingredientIds } } : {}) }, select: { id: true, name: true },
+                            orderBy: { id: 'asc' } }),
+                        scope === 'INGREDIENT' ? [] : prisma.product.findMany({
+                            where: { isActive: true, requiresRecipe: false, deletedAt: null,
+                                pendingDeleteUntil: null, inventory: { isNot: null }, ...(input.productIds?.length ?
+                                    { id: { in: input.productIds } } : {}) }, select: { id: true, name: true },
+                            orderBy: { id: 'asc' } })
+                    ]);
+                    const targets = candidates?.targets ?? [...ingredients.map(row => ({ ...row, kind: 'INGREDIENT' as const })),
+                        ...products.map(row => ({ ...row, kind: 'PRODUCT' as const }))];
+                    const skippedSafe = candidates?.skippedSafe ?? 0;
+                    type ScanItem = { id: string; name: string; kind: 'INGREDIENT' | 'PRODUCT';
+                        verified: boolean; graphId?: string; reason?: string; reasonCode?: string;
+                        attempts: number; previousGraphId?: string;
+                        purchase?: PurchaseScanOutcome;
+                        stock?: { physical: string; reserved: string; available: string; threshold: string;
+                            shortage: string; unit: string; batchCount: number; expired: string;
+                            qualityHold?: string; nearExpiry: boolean; supplierCount?: number;
+                            openPurchaseRequestCount?: number } };
+                    const items: ScanItem[] = [];
+                    const pendingReads: ProcurementReadSource[] = [];
+                    const observe = async (target: typeof targets[number], childSession: string): Promise<ScanItem> => {
+                        let readItem: ScanItem | undefined;
+                        try {
+                            const graph = target.kind === 'PRODUCT'
+                                ? await runLiveProductReadOnlyGraph({ scope: 'PRODUCT', productIds: [target.id],
+                                    triggerType, inventoryObservationOnly: true,
+                                    ...(createPending ? { purchasePlanning: true as const } : {}) }, userId, childSession, false)
+                                : await runLiveReadOnlyGraph({ scope: 'INGREDIENT', ingredientIds: [target.id],
+                                    triggerType, inventoryObservationOnly: true,
+                                    ...(createPending ? { purchasePlanning: true as const } : {}) }, userId, childSession);
+                            const observationVerified = graph.checkpointDurable &&
+                                graph.trace.some(event => event.status === 'INVENTORY_OBSERVATION_VERIFIED');
+                            // Project only the stock snapshot from this item's verified graph.
+                            // Do not substitute current inventory, forecast or assumed supplier terms.
+                            let stock: ScanItem['stock'];
+                            if (observationVerified && 'productEvidence' in graph) {
+                                const row = graph.productEvidence.find(value => value.productId === target.id);
+                                if (row) stock = {
+                                    physical: String(row.physical), reserved: String(row.reserved),
+                                    available: String(row.usable), threshold: String(row.minThreshold),
+                                    shortage: String(Math.max(0, row.minThreshold - row.usable)),
+                                    unit: row.unit, batchCount: row.batchCount, expired: String(row.expired),
+                                    nearExpiry: graph.classifications.includes('PRODUCT_NEAR_EXPIRY'),
+                                    supplierCount: row.supplierCount,
+                                    openPurchaseRequestCount: row.openPurchaseRequestCount
+                                };
+                            } else if (observationVerified && 'perception' in graph) {
+                                const row = graph.perception?.find(value => value.ingredientId === target.id &&
+                                    value.dataQualityStatus === 'VERIFIED');
+                                if (row) stock = {
+                                    physical: row.physicalQuantity, reserved: row.reservedQuantity,
+                                    available: row.availableQuantity, threshold: row.thresholdQuantity,
+                                    shortage: Prisma.Decimal.max(0, new Prisma.Decimal(row.thresholdQuantity)
+                                        .minus(row.availableQuantity)).toString(),
+                                    unit: row.baseUnit, batchCount: row.lotBreakdown.length,
+                                    expired: row.excludedQuantityByReason.expired,
+                                    qualityHold: row.excludedQuantityByReason.qualityHold,
+                                    nearExpiry: graph.classifications.includes('NEAR_EXPIRY_FEFO'),
+                                    ...(row.outstandingPurchaseRequests && !row.outstandingPurchaseRequestsTruncated ?
+                                        { openPurchaseRequestCount: row.outstandingPurchaseRequests.length } : {})
+                                };
+                            }
+                            const verified = observationVerified && Boolean(stock);
+                            const reasonCode = verified ? undefined : graph.reason || 'INVENTORY_OBSERVATION_UNVERIFIED';
+                            readItem = { ...target, graphId: graph.graphId, verified, attempts: 1,
+                                ...(stock ? { stock } : {}),
+                                ...(reasonCode ? { reasonCode, reason: inventoryScanFailureText(reasonCode) } : {}) };
+                            if (!createPending || !verified || !stock) return readItem;
+                            if (Number(stock.available) > Number(stock.threshold) &&
+                                !stock.openPurchaseRequestCount && graph.purchasePlan?.decision !== 'EXISTING') {
+                                readItem.purchase = { state: 'NOT_NEEDED', reasonCode: 'NO_SHORTAGE',
+                                    reason: pendingPurchaseReason('NO_SHORTAGE') };
+                            } else if (graph.status !== 'SUCCEEDED' || !graph.purchasePlan ||
+                                !graph.trace.some(event => event.status === 'PURCHASE_PLAN_VERIFIED')) {
+                                const code = graph.reason || 'PURCHASE_PLAN_UNVERIFIED';
+                                readItem.purchase = { state: 'BLOCKED', reasonCode: code, reason: pendingPurchaseReason(code) };
+                            } else {
+                                // Collect all verified reads before optimizing supplier-level costs.
+                                pendingReads.push({
+                                    graphId: graph.graphId, auditId: graph.log.id, scanSessionId: childSession,
+                                    plan: graph.purchasePlan
+                                });
+                            }
+                            return readItem;
+                        } catch (error) {
+                            if (readItem?.verified && createPending) {
+                                readItem.purchase = { state: 'UNCONFIRMED', reasonCode: 'DRAFT_VERIFICATION_UNCONFIRMED',
+                                    reason: pendingPurchaseReason('DRAFT_VERIFICATION_UNCONFIRMED') };
+                                return readItem;
+                            }
+                            await logLiveGraphHold(userId, childSession, error);
+                            const reasonCode = error instanceof Error && ['STALE_CONTEXT', 'FORBIDDEN',
+                                'NOT_FOUND', 'ANOMALOUS_INVENTORY', 'INVALID_INVENTORY_SCOPE',
+                                'INVALID_GRAPH_CHECKPOINT'].includes(error.message)
+                                ? error.message : 'INVENTORY_OBSERVATION_UNVERIFIED';
+                            return { ...target, verified: false, attempts: 1, reasonCode,
+                                reason: inventoryScanFailureText(reasonCode) };
+                        }
+                    };
+                    for (const [index, target] of targets.entries()) {
+                        items.push(await observe(target, scanSessionId + '_' + index));
+                    }
+                    // Finish the initial pass first. Retry only temporary provider
+                    // failures, at most once, with a fresh graph and source reads.
+                    // Keep the original failure audit; never retry denied/invalid
+                    // tools or claim success based on a cached observation.
+                    const timeout = Number(process.env.LLM_TIMEOUT_MS || 30000);
+                    const retryBudget = 165000; // below API's 180s minimum scan timeout
+                    for (const [index, previous] of items.entries()) {
+                        const transientReason = previous.verified && previous.purchase?.state === 'BLOCKED'
+                            ? previous.purchase.reasonCode : previous.reasonCode;
+                        if (!transientReason || !INVENTORY_PROVIDER_RETRY_CODES.has(transientReason)) continue;
+                        if (!Number.isFinite(timeout) || timeout <= 0 ||
+                            Date.now() - scanStartedAt.getTime() + timeout + 10000 > retryBudget) {
+                            previous.reason += ' Chưa thử lại vì phiên quét đã gần giới hạn thời gian.';
+                            continue;
+                        }
+                        logger.info('[AgentScan] RETRY | sessionId=' + scanSessionId +
+                            ' | itemId=' + previous.id + ' | reason=' + transientReason);
+                        await new Promise(resolve => setTimeout(resolve, 1000));
+                        const retried = await observe(targets[index]!, scanSessionId + '_' + index + '_retry1');
+                        items[index] = { ...retried, attempts: 2, previousGraphId: previous.graphId };
+                    }
+                    if (createPending && pendingReads.length) {
+                        const outcomes = await runOptimizedPendingBatch(userId, pendingReads);
+                        for (const item of items) {
+                            const read = pendingReads.find(r => r.plan.itemType === item.kind && r.plan.itemId === item.id);
+                            if (read) item.purchase = outcomes.get(procurementKey(read.plan));
+                        }
+                    }
+                    const verifiedCount = items.filter(item => item.verified).length;
+                    const createdPurchaseRequests = [...new Map(items.flatMap(item => item.purchase?.state === 'CREATED'
+                        ? (item.purchase.optimizedRequests ?? (item.purchase.request ? [item.purchase.request] : [])).map(request =>
+                            [request.purchaseRequestId, { id: request.purchaseRequestId, requestNumber: request.requestNumber,
+                                supplierName: request.supplierName, status: request.requestStatus }] as const) : [])).values()];
+                    const purchaseBlocked = items.filter(item => item.purchase?.state === 'BLOCKED' || item.purchase?.state === 'UNCONFIRMED').length;
+                    const scanSummary = { scope, total: targets.length, skippedSafe, verified: verifiedCount,
+                        failed: targets.length - verifiedCount,
+                        purchaseRequestsCreated: createdPurchaseRequests.length, purchaseBlocked, items };
+                    await agentRepository.updateLog(sessionLog.id, {
+                        result: verifiedCount !== targets.length ? 'FAILED' : purchaseBlocked > 0 ? 'SKIPPED' : 'SUCCESS',
+                        reasoning: createPending ? 'Đã kiểm tra tồn kho và tối ưu MILP theo nhóm nhà cung cấp, chỉ lập PR chờ duyệt.' : 'Phân tích tồn kho chỉ đọc theo phạm vi.',
+                        output: JSON.stringify({ scanSessionId, ...scanSummary, createdPurchaseRequestCount: createdPurchaseRequests.length })
+                    });
+                    return { results: [], createdPurchaseRequests, scanSessionId, scanSummary,
+                        sessionStatus: createPending ?
+                            (verifiedCount === targets.length && purchaseBlocked === 0 ? 'PURCHASE_SCAN_COMPLETED' : 'PURCHASE_SCAN_PARTIAL') :
+                            (verifiedCount === targets.length ? 'GRAPH_READONLY_VERIFIED' : 'GRAPH_READONLY_HELD') };
+                } finally {
+                    activeScanSessionId = null;
+                    activeTriggerType = null;
+                    activeScanStartedAt = null;
+                }
+            }
             // Explicit opt-in safety bridge. In this mode the existing AgentWorkflow's
             // real LangGraph reads current Prisma stock, persists node/edge audit and
             // RETURNS before any legacy proposal write. Until the PostgreSQL graph
             // checkpoint+approval adapter is verified there is no automatic procurement.
+            if (input.scope === 'PRODUCT') {
+                const { runLiveProductReadOnlyGraph, logLiveGraphHold } = await import('../workflows/orchestration/read-only-graph');
+                const productIds = input.productIds ?? [];
+                if (input.ingredientIds?.length || !productIds.length || productIds.length > 4 ||
+                    new Set(productIds).size !== productIds.length) throw new AgentHttpError(400, 'INVALID_INVENTORY_SCOPE');
+                const graphs: Awaited<ReturnType<typeof runLiveProductReadOnlyGraph>>[] = [];
+                const graphLogs = [];
+                const productFailures: Array<{ productId: string; reason: string }> = [];
+                for (const [index, productId] of productIds.entries()) {
+                    const itemSessionId = `${scanSessionId}_${index + 1}`;
+                    try {
+                        const graph = await runLiveProductReadOnlyGraph({ scope: 'PRODUCT',
+                            productIds: [productId], triggerType }, userId, itemSessionId, false);
+                        graphs.push(graph);
+                        graphLogs.push(toLogDto(graph.log));
+                    } catch (error) {
+                        graphLogs.push(toLogDto(await logLiveGraphHold(userId, itemSessionId, error)));
+                        productFailures.push({ productId, reason: error instanceof Error && error.message.trim()
+                            ? error.message : 'Không lấy được bằng chứng tồn kho sản phẩm.' });
+                    }
+                }
+                const products = graphs.flatMap(graph => graph.productEvidence);
+                const registeredBackendReads = graphs.reduce((total, graph) => total + graph.registeredBackendReads, 0);
+                const evidenceComplete = productFailures.length === 0 && products.length === productIds.length &&
+                    registeredBackendReads === productIds.length;
+                const graphStatus = evidenceComplete ? 'PRODUCT_READONLY_REVIEW' : products.length ? 'PARTIAL' : 'GRAPH_READONLY_HELD';
+                await agentRepository.updateLog(sessionLog.id, {
+                    result: evidenceComplete ? 'SUCCESS' : 'SKIPPED',
+                    reasoning: 'Packaged-product read-only inventory analysis; no purchase writes.',
+                    output: JSON.stringify({ scanSessionId, status: graphStatus, total: productIds.length,
+                        scanned: products.length, failed: productFailures.length,
+                        graphIds: graphs.map(graph => graph.graphId), createdPurchaseRequestCount: 0 })
+                });
+                activeScanSessionId = null;
+                activeTriggerType = null;
+                activeScanStartedAt = null;
+                return { results: graphLogs, createdPurchaseRequests: [], scanSessionId, sessionStatus: graphStatus,
+                    productGraph: { id: graphs.map(graph => graph.graphId).join(','), products,
+                        classifications: [...new Set(graphs.flatMap(graph => graph.classifications))],
+                        registeredBackendReads, checkpointDurable: graphs.length === productIds.length && graphs.every(graph => graph.checkpointDurable),
+                        auditDurable: graphs.length + productFailures.length === productIds.length,
+                        evaluated: graphs.length > 0 && graphs.every(graph => graph.trace.some(event => event.node === 'product_analysis')),
+                        llmSelected: graphs.length > 0 && graphs.every(graph => graph.trace.some(event => event.node === 'product_llm_selection' && event.status === 'NATIVE_TOOL_CALL_VERIFIED')),
+                        failures: productFailures } };
+            }
             if (process.env.AGENT_GRAPH_READONLY === 'YES') {
                 // Keep the optional graph bridge out of the default legacy import path.
                 // Mocked AgentService tests intentionally do not load Prisma.Decimal,
@@ -553,6 +953,7 @@ export const agentService = {
             }
 
             const scope: ScanInventoryScope = input.scope || 'ALL';
+            const demandAsOf = new Date();
             const inventories = scope === 'INGREDIENT' ? [] : await agentRepository.findInventories(input.productIds);
             const results = [];
             const createdPurchaseRequests: never[] = [];
@@ -566,17 +967,7 @@ export const agentService = {
 
                     const planningDays = settings.reorderPlanningDays;
 
-                    const thirtyDaysAgo = new Date();
-                    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-                    const recentSales = await prisma.inventoryTransaction.aggregate({
-                        where: {
-                            productId: product.id,
-                            type: { in: [InventoryTransactionType.ORDER, InventoryTransactionType.SIMULATE_SALE] },
-                            createdAt: { gte: thirtyDaysAgo }
-                        },
-                        _sum: { quantity: true }
-                    });
-                    const totalSold = Math.abs(Number(recentSales._sum.quantity || 0));
+                    const { totalSold30d: totalSold } = await agentRepository.getSalesData(product.id, demandAsOf);
                     const averageDailySales = totalSold / 30;
 
                     // Dùng calculateReorderPoint chung — đồng bộ tiêu chí với recommendationService
@@ -1055,9 +1446,7 @@ export const agentService = {
                     const activeSupplierLink = supplierLinks.find((sl) => isSupplierActive(sl.supplier));
                     const planningDays = settings.reorderPlanningDays;
 
-                    const consumption = agentRepository.getIngredientConsumption
-                        ? await agentRepository.getIngredientConsumption(ingredient.id, 30)
-                        : { totalConsumed7d: 0, totalConsumed30d: 0, dailyConsumption7d: 0, dailyConsumption30d: 0 };
+                    const consumption = await agentRepository.getIngredientConsumption(ingredient.id, 30, demandAsOf);
                     const averageDailyConsumption = consumption.dailyConsumption30d;
 
                     const leadTimeDays = activeSupplierLink?.leadTimeDays && activeSupplierLink.leadTimeDays > 0 ? activeSupplierLink.leadTimeDays : 0;
@@ -1068,6 +1457,7 @@ export const agentService = {
                         SAFETY_BUFFER_DAYS,
                         Math.max(1, minThreshold)
                     );
+                    //tính nhu cầu hàng cần nhập
                     const delayBufferDays = DELAY_BUFFER_DAYS;
                     const bufferDays = SAFETY_BUFFER_DAYS;
 
@@ -1092,7 +1482,7 @@ export const agentService = {
                     const targetStock = averageDailyConsumption > 0
                         ? Math.ceil(baseDailySales * (planningDays + effectiveLeadTimeDays + bufferDays))
                         : Math.max(minThreshold * 2, minThreshold + convQty);
-                    const rawDeficit = Math.max(targetStock - availableStock, minThreshold - availableStock, 1);
+                    const rawDeficit = Math.max(targetStock - availableStock, minThreshold - availableStock, 0);
                     const neededPacks = Math.max(minOrderPacks, Math.ceil(rawDeficit / convQty));
                     const recommendedBaseQty = Math.ceil(neededPacks * convQty);
 
@@ -1232,8 +1622,11 @@ export const agentService = {
                         }
                     }
 
-                    // b. Stock threshold comparison
-                    if (availableStock > reorderPoint) {
+                    // b. Stock threshold comparison, including open requests when stock is now safe.
+                    const openIngPr = agentRepository.findOpenIngredientPurchaseRequest
+                        ? await agentRepository.findOpenIngredientPurchaseRequest(ingredient.id)
+                        : null;
+                    if (availableStock > reorderPoint && !openIngPr) {
                         const log = await agentRepository.createLog({
                             action: 'SCAN_INGREDIENT_STOCK_OK',
                             input: JSON.stringify(baseInput),
@@ -1260,7 +1653,7 @@ export const agentService = {
                     // delivery or stock. Hold duplicate procurement for ADMIN review.
                     const inboundReview = typeof agentRepository.readIngredientSupplyState === 'function'
                         ? await agentRepository.readIngredientSupplyState(ingredient.id) : undefined;
-                    if (inboundReview?.inboundOutstanding) {
+                    if (inboundReview?.inboundOutstanding && !openIngPr) {
                         const log = await agentRepository.createLog({
                             action: 'SCAN_INGREDIENT_INBOUND_REVIEW', input: JSON.stringify(baseInput),
                             output: JSON.stringify({ ...baseOutput, skipped: true, reason: 'PENDING_INBOUND_SUPPLY',
@@ -1278,24 +1671,81 @@ export const agentService = {
                         continue;
                     }
 
-                    const openIngPr = agentRepository.findOpenIngredientPurchaseRequest
-                        ? await agentRepository.findOpenIngredientPurchaseRequest(ingredient.id)
-                        : null;
                     if (openIngPr) {
-                        const reasoning = `Nguyên liệu "${ingredient.name}" đã có yêu cầu nhập hàng đang chờ xử lý, Agent không tạo thêm yêu cầu mới để tránh trùng.`;
+                        const requestItems = 'items' in openIngPr ? openIngPr.items : [];
+                        let outstandingBase = 0;
+                        let requestedBase = 0;
+                        let receivedBase = 0;
+                        const reviewReasons: string[] = [];
+                        for (const item of requestItems) {
+                            const snapshot = item.snapshot && typeof item.snapshot === 'object' && !Array.isArray(item.snapshot)
+                                ? item.snapshot as Record<string, unknown> : null;
+                            const poItems = item.purchaseOrderItems.filter(po =>
+                                !['CANCELLED', 'REJECTED', 'RECEIVED', 'COMPLETED'].includes(po.purchaseOrder.status));
+                            const snapshotFactor = snapshot?.baseUnit === unit &&
+                                Number.isFinite(Number(snapshot?.unitsPerPack)) && Number(snapshot?.unitsPerPack) > 0 &&
+                                snapshot?.quantity === item.quantity
+                                ? Number(snapshot.unitsPerPack) : null;
+                            const poFactor = poItems.length > 0 && poItems.every(po =>
+                                po.unit === poItems[0].unit && Number(po.conversionToBase) === Number(poItems[0].conversionToBase))
+                                ? Number(poItems[0].conversionToBase) : null;
+                            const factor = snapshotFactor ?? poFactor;
+                            if (!factor || !Number.isFinite(factor) || factor <= 0 ||
+                                (snapshot && snapshot.baseUnit !== unit) ||
+                                (poItems.length > 0 && poItems.some(po => Number(po.conversionToBase) !== factor)) ||
+                                (poFactor && !snapshotFactor && poItems.reduce((sum, po) => sum + po.quantityOrdered, 0) !== item.quantity)) {
+                                reviewReasons.push(`Không xác minh được quy đổi giao dịch ${item.requestId}.`);
+                                continue;
+                            }
+                            const prOutstanding = Math.max(0, item.quantity - item.quantityReceived) * factor;
+                            const poOutstanding = poItems.reduce((sum, po) =>
+                                sum + Math.max(0, po.quantityOrdered - po.quantityReceived) * factor, 0);
+                            if (poItems.length > 0 && Math.abs(prOutstanding - poOutstanding) > 0.001) {
+                                reviewReasons.push(`Số lượng PR và PO ${item.requestId} chưa khớp; cần ADMIN kiểm tra.`);
+                            }
+                            requestedBase += item.quantity * factor;
+                            receivedBase += item.quantityReceived * factor;
+                            outstandingBase += prOutstanding;
+                            // Historical planning dates may be absent or differ from current policy.
+                            // An explicit incompatible purpose still requires human review.
+                            if (snapshot?.planningPolicy !== 'INGREDIENT_TARGET_STOCK_V1') {
+                                reviewReasons.push(`Chưa xác minh được mục đích mua hàng ${item.requestId} phù hợp nhu cầu hiện tại.`);
+                            }
+                        }
+                        if (requestItems.length === 0) reviewReasons.push('Thiếu chi tiết số lượng yêu cầu nhập.');
+                        const newDemandBase = Math.max(0, targetStock - availableStock);
+                        const verified = reviewReasons.length === 0;
+                        const deltaBase = verified ? newDemandBase - outstandingBase : null;
+                        const decision = verified ? deltaBase! > 0 ? 'INCREASE' : deltaBase! < 0 ? 'DECREASE' : 'KEEP' : 'ADMIN_REVIEW';
+                        const message = !verified
+                            ? `Nguyên liệu ${ingredient.name} có yêu cầu nhập đang xử lý. Cần ADMIN đối chiếu chứng cứ giao dịch và nhu cầu hiện tại trước khi điều chỉnh.`
+                            : deltaBase! > 0
+                                ? `Nguyên liệu ${ingredient.name} đang có yêu cầu nhập ${outstandingBase} ${unit}. Nhu cầu hiện tại là ${newDemandBase} ${unit}. AI Agent đề xuất bổ sung ${deltaBase} ${unit}. Cần quản lý xem xét và xác nhận.`
+                                : deltaBase! < 0
+                                    ? `Nguyên liệu ${ingredient.name} đang có yêu cầu nhập ${outstandingBase} ${unit}. Nhu cầu hiện tại giảm còn ${newDemandBase} ${unit}. AI Agent đề xuất giảm ${-deltaBase!} ${unit} để tránh nhập dư. Cần quản lý xem xét và xác nhận.`
+                                    : `Yêu cầu nhập ${outstandingBase} ${unit} ${ingredient.name} vẫn phù hợp với nhu cầu hiện tại. AI Agent đề xuất giữ nguyên yêu cầu.`;
+                        const reasoning = `${message} Agent không tự tạo hoặc sửa yêu cầu nhập. ${reviewReasons.join(' ')}`;
                         const log = await agentRepository.createLog({
-                            action: 'SCAN_INGREDIENT_SKIP_DUPLICATE',
+                            action: 'SCAN_INGREDIENT_RECONCILE_PURCHASE_REQUEST',
                             input: JSON.stringify(baseInput),
                             output: JSON.stringify({
                                 ...baseOutput,
                                 skipped: true,
                                 reason: 'ACTIVE_PR_EXISTS',
                                 purchaseRequestId: openIngPr.id,
-                                message: `AI Agent bỏ qua nguyên liệu ${ingredient.name} vì đã có yêu cầu nhập hàng đang xử lý.`,
-                                notification: notificationForDuplicatePurchaseRequest(ingredient.name, openIngPr.id)
+                                purchaseRequestStatus: openIngPr.status,
+                                purchaseRequestIds: requestItems.map(item => item.requestId),
+                                requestedBase, receivedBase, outstandingBase, newDemandBase, deltaBase,
+                                rawDeficit, recommendedBaseQty, decision, reviewReasons,
+                                requiresAdminApproval: true,
+                                message,
+                                notification: { type: verified ? 'info' : 'warning',
+                                    title: 'Đối chiếu yêu cầu nhập nguyên liệu', description: message,
+                                    actionLabel: 'Xem yêu cầu nhập hàng',
+                                    actionUrl: `/admin/purchase-requests/${openIngPr.id}` }
                             }),
                             reasoning,
-                            result: 'SKIPPED_DUPLICATE',
+                            result: verified ? 'RECONCILED' : 'ADMIN_REVIEW',
                             fallback_used: true,
                             reference_type: 'Ingredient',
                             reference_id: ingredient.id,
@@ -1423,8 +1873,13 @@ export const agentService = {
                         results.push(toLogDto(log));
                         continue;
                     }
+                    const planningStartedAt = new Date();
+                    const planningEndsAt = new Date(planningStartedAt.getTime() +
+                        (planningDays + effectiveLeadTimeDays + bufferDays) * 86400000);
                     const proposal = await agentRepository.proposeIngredientPurchase(
-                        ingredient, activeSupplierLink, recommendedBaseQty, reasoning, userId);
+                        ingredient, activeSupplierLink, recommendedBaseQty, reasoning, userId, undefined,
+                        { period: settings.reorderPlanningPeriod, days: planningDays,
+                            startedAt: planningStartedAt.toISOString(), endsAt: planningEndsAt.toISOString() });
                     createdProposals.push(proposal);
                     ingredientProposalCreatedCount++;
                     const log = await agentRepository.createLog({
@@ -1541,6 +1996,7 @@ export const agentService = {
         const itemTypeFilter = asString(query.itemType)?.toUpperCase();
 
         const rawLogs = await agentRepository.findLogs({
+            ...(asString(query.logId) ? { id: asString(query.logId) } : {}),
             ...(action ? { action } : {}),
             ...(productId
                 ? {
@@ -1553,20 +2009,47 @@ export const agentService = {
                 : {})
         });
 
-        const filtered = rawLogs
+        const sessionId = asString(query.scanSessionId);
+        const grouped = query.groupByScan === 'true' && !query.logId && !productId && !action &&
+            (!sessionId || bulkSessionPattern.test(sessionId));
+        const filtered = (grouped ? groupBulkScanLogs(rawLogs) : rawLogs)
             .map(toLogDto)
             .filter((log: ReturnType<typeof toLogDto>) => (statusFilter ? log.status === statusFilter : true))
             .filter((log: ReturnType<typeof toLogDto>) => (triggerType ? log.triggerType === triggerType : true))
             .filter((log: ReturnType<typeof toLogDto>) => (itemTypeFilter ? log.itemType === itemTypeFilter : true))
-            .filter((log: ReturnType<typeof toLogDto>) => (productId ? log.productId === productId || log.ingredientId === productId || log.referenceId === productId : true));
+            .filter((log: ReturnType<typeof toLogDto>) => (productId ? log.productId === productId || log.ingredientId === productId || log.referenceId === productId : true))
+            .filter(log => !sessionId || log.scanSessionId === sessionId ||
+                bulkSessionPattern.test(sessionId) && childSessionPattern.exec(log.scanSessionId ?? '')?.[1] === sessionId);
 
         const total = filtered.length;
         const totalPages = Math.max(1, Math.ceil(total / limit));
         const safePage = Math.min(page, totalPages);
         const start = (safePage - 1) * limit;
+        const pageLogs = filtered.slice(start, start + limit);
+        // Resolve missing display names in two bounded queries, not one query
+        // per log, and retain the existing public redaction boundary.
+        const ingredientIds = [...new Set(pageLogs.flatMap(log =>
+            log.ingredientId && !log.ingredientName ? [log.ingredientId] : []))];
+        const productIds = [...new Set(pageLogs.flatMap(log =>
+            log.productId && !log.productName && !log.ingredientId ? [log.productId] : []))];
+        const [ingredients, products] = await Promise.all([
+            ingredientIds.length ? prisma.ingredient.findMany({
+                where: { id: { in: ingredientIds } }, select: { id: true, name: true }
+            }) : [],
+            productIds.length ? prisma.product.findMany({
+                where: { id: { in: productIds } }, select: { id: true, name: true }
+            }) : []
+        ]);
+        const ingredientNames = new Map(ingredients.map(row => [row.id, row.name]));
+        const productNames = new Map(products.map(row => [row.id, row.name]));
 
         return {
-            logs: filtered.slice(start, start + limit),
+            logs: pageLogs.map(log => sanitizePublicAgentLog({
+                ...log,
+                ingredientName: log.ingredientName || (log.ingredientId ? ingredientNames.get(log.ingredientId) : undefined),
+                productName: log.productName || (log.ingredientId ? ingredientNames.get(log.ingredientId) :
+                    log.productId ? productNames.get(log.productId) : undefined)
+            })),
             pagination: {
                 page: safePage,
                 limit,
@@ -1699,6 +2182,10 @@ export const agentService = {
     async runScan(triggerType: 'SCHEDULED' | 'MANUAL' = 'SCHEDULED') {
         // Trusted local worker entry point. Never pass a system actor into a user write path.
         requireInternalSecret();
+        if (await agentRepository.getSettingValue('ai.enabled') === 'false') {
+            return { principal: 'system', triggerType, mode: 'DISABLED', totalChecked: 0,
+                lowStockProductIds: [], purchaseWritesBlocked: true };
+        }
         const inventories = await agentRepository.findInventories();
         const lowStock = inventories.filter(inventory => inventory.quantity - inventory.reservedStock <= inventory.minThreshold);
         const summary = {
@@ -1713,7 +2200,11 @@ export const agentService = {
             reasoning: 'Read-only stock threshold analysis; system purchasing disabled pending requester design.',
             fallback_used: false
         });
-        return summary;
+        const { runScheduledReadOnlyAnalysis } = await import('./restricted-analysis');
+        const graph = process.env.AGENT_GRAPH_READONLY === 'YES' &&
+            process.env.AGENT_GRAPH_PG_READONLY === 'YES'
+            ? await runScheduledReadOnlyAnalysis() : { status: 'GRAPH_DISABLED', scans: [] };
+        return { ...summary, graph };
     },
 
     async createLog(data: Parameters<typeof agentRepository.createLog>[0]) {

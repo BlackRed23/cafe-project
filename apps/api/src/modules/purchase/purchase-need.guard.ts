@@ -2,21 +2,7 @@ import { createHash } from 'node:crypto';
 import { Prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
 
-/**
- * F2 / AI-LN-07. One automatic inventory shortage is a BACKEND business need,
- * not a demandSourceKey, caller-provided hash, supplier, actor or Agent run.
- *
- * Current Cafe Project is single-site. Until the business supplies a durable
- * multi-site/independent-causal-demand contract, the automated replenishment
- * category is conservatively scoped to (single site, ingredient, LOW_STOCK).
- * A changed stock cursor is a freshness fence, NOT a second need.
- *
- * This guard is only called for the automated shortage write path. Separate
- * manual ADMIN-authorized demand sources retain the legacy NH-21R semantics.
- * It uses the *same* advisory ingredient lock on the public PR and approved
- * proposal writers. No migration, app-managed unique ingredient constraint,
- * or caller-controlled source key is necessary for active-need exclusion.
- */
+// kiểm xoát việc yêu cầu nhập trùng 
 export const AI_LN_DUPLICATE_NEED = 'AI_LN_DUPLICATE_VERIFIED_SHORTAGE';
 export const AI_LN_STALE_SOURCE = 'AI_LN_SHORTAGE_SOURCE_REVIEW_REQUIRED';
 type Tx = Prisma.TransactionClient;
@@ -60,12 +46,33 @@ export async function lockAutomaticIngredientSource(
     await tx.$queryRaw`SELECT "id" FROM "Ingredient" WHERE "id" = ${ingredientId} FOR UPDATE`;
 }
 
+// Shared lock for packaged-product PR writers, including legacy manual and
+// approved-proposal writers. The Inventory row also serializes stock changes.
+export async function lockProductPurchaseSource(tx: Tx, inventoryId: string): Promise<void> {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${'purchasing-product:' + inventoryId}))::text`;
+    await tx.$queryRaw`SELECT "id" FROM "Inventory" WHERE "id" = ${inventoryId} FOR UPDATE`;
+}
+
+export async function ensureNoProductPurchaseInProgress(tx: Tx, inventoryId: string, productId: string): Promise<void> {
+    const scope = { OR: [{ inventoryId }, { productId }] };
+    const active = await tx.purchaseRequestItem.findFirst({
+        where: { ...scope, request: { status: { in: ['PENDING', 'APPROVED', 'SENT'] } } }, select: { id: true }
+    });
+    if (active) throw new HttpError(409, 'Sản phẩm đã có yêu cầu nhập hàng đang xử lý.', AI_LN_DUPLICATE_NEED);
+    const orders = await tx.purchaseOrderItem.findMany({
+        where: { requestItem: scope, purchaseOrder: { status: { notIn: ['CANCELLED', 'REJECTED'] } } },
+        select: { quantityOrdered: true, quantityReceived: true }
+    });
+    if (orders.some(row => row.quantityOrdered > row.quantityReceived))
+        throw new HttpError(409, 'Sản phẩm còn đơn mua chưa nhận đủ.', AI_LN_DUPLICATE_NEED);
+}
+
 /**
  * MUST run within the same PostgreSQL transaction that creates the PR.
  * The caller must establish actual Backend ADMIN/service permissions first.
  */
 export async function verifyAndLockAutomaticNeed(
-    tx: Tx, ingredientId: string
+    tx: Tx, ingredientId: string, options: { includeThreshold?: boolean; reviewOnly?: boolean } = {}
 ): Promise<VerifiedPurchaseNeed> {
     await lockAutomaticIngredientSource(tx, ingredientId);
     const ingredient = await tx.ingredient.findUnique({
@@ -117,7 +124,9 @@ export async function verifyAndLockAutomaticNeed(
     // A still-open PO is NOT physical stock. Without a verified supplier ETA /
     // policy, an automated second commitment is unsafe, even if not all
     // shortage is covered. Manual ADMIN review remains a separate workflow.
-    if (inbound.gt(0) || available.gte(threshold)) return conflict(AI_LN_STALE_SOURCE);
+    if (!options.reviewOnly && (inbound.gt(0) ||
+        (options.includeThreshold ? available.gt(threshold) : available.gte(threshold))))
+        return conflict(AI_LN_STALE_SOURCE);
 
     const active = await tx.purchaseRequestItem.findFirst({
         where: {
@@ -125,7 +134,7 @@ export async function verifyAndLockAutomaticNeed(
             request: { status: { in: ['PENDING', 'APPROVED', 'SENT'] } }
         }, select: { requestId: true }
     });
-    if (active) return conflict(AI_LN_DUPLICATE_NEED);
+    if (active && !options.reviewOnly) return conflict(AI_LN_DUPLICATE_NEED);
 
     // Persisted purchaseRequest + ingredient advisory lock is the existing
     // durable claim during its active lifecycle. It is *not* globally unique

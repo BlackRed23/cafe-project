@@ -87,6 +87,7 @@ export async function createVerifiedGraphD4Proposal(actorId: string, graphId: st
         c.reorderPolicy.policyUpdatedAt !== new Date(Math.max(
             storedPeriod.updatedAt.getTime(),
             customPeriod?.updatedAt.getTime() ?? 0)).toISOString() ||
+        storedPeriod.value !== c.reorderPolicy.planningPeriod ||
         (storedPeriod.value === 'WEEKLY' ? 7 :
             storedPeriod.value === 'MONTHLY' ? 30 :
                 Number(customPeriod?.value)) !== c.reorderPolicy.planningDays) {
@@ -117,6 +118,9 @@ export async function createVerifiedGraphD4Proposal(actorId: string, graphId: st
     }
     // Deterministic ID makes a lost HTTP response safe to retry after restart.
     const proposalId = 'graph-' + graphId;
+    const planningStartedAt = c.now;
+    const planningEndsAt = new Date(Date.parse(planningStartedAt) +
+        (c.reorderPolicy.planningDays + c.leadTimeDays + c.reorderPolicy.safetyDays) * 86400000).toISOString();
     const snapshot = {
         supplierId: link.supplierId, ingredientId: ingredient.id,
         quantity: r.confirmed.purchasePacks,
@@ -124,6 +128,10 @@ export async function createVerifiedGraphD4Proposal(actorId: string, graphId: st
         unitsPerPack: link.conversionQuantity.toString(),
         unitPrice: link.pricePerBaseUnit.mul(link.conversionQuantity)
             .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toFixed(2),
+        planningPeriod: c.reorderPolicy.planningPeriod,
+        planningDays: c.reorderPolicy.planningDays,
+        planningStartedAt, planningEndsAt,
+        planningPolicy: 'INGREDIENT_TARGET_STOCK_V1' as const,
         notes: 'LangGraph D4 DRAFT requires independent ADMIN review ' + graphId +
             ' source ' + ingredient.rowVersion + '/' + ingredient.movementCursor.toString() +
             ' policy ' + c.provenance.policyRef +

@@ -33,6 +33,8 @@ export const d4ContextSchema = z.strictObject({
     purchaseOrderIds: z.array(id).max(5).optional(),
     /** Verified backend procurement policy; null means expiry suitability is unknown. */
     supplierShelfLifeDays: z.number().int().positive().max(3650).nullable().optional(),
+    shelfLifeApplicability: z.enum(['APPLICABLE_UNVERIFIED', 'NOT_APPLICABLE',
+        'CLASSIFICATION_UNVERIFIED']).optional(),
     /** UNKNOWN means catalog eligibility, NOT supplier stock confirmation. */
     supplierAvailability: z.strictObject({
         supplierId: id,
@@ -46,6 +48,7 @@ export const d4ContextSchema = z.strictObject({
         demandRecords: z.number().int().positive(), supplierId: id,
         policyVersion: z.literal('OBSERVED_CONSUMPTION_V1'),
         settingsSource: z.literal('DATABASE'),
+        planningPeriod: z.enum(['WEEKLY', 'MONTHLY', 'CUSTOM']),
         planningDays: z.number().int().positive().max(90),
         safetyDays: z.number().int().nonnegative().max(30),
         policyUpdatedAt: z.iso.datetime()
@@ -177,6 +180,10 @@ export function buildD4Plan(context: D4Context, capabilities: D4Capability[]): D
     for (const purchaseOrderId of c.purchaseOrderIds ?? []) {
         requireRead('getInboundPurchaseOrder', { ingredientId, purchaseOrderId });
     }
+    if (c.activePurchaseRequests > 0) {
+        requireRead('getOpenPurchaseRequests', { ingredientId });
+        requireRead('reconcilePurchaseDemand', { ingredientId });
+    }
     requireRead('findIngredientSuppliers', { ingredientId });
     // An unavailable supplier is evidence to rediscover alternatives, not
     // permission to generate a quantity for the unavailable mapping.
@@ -286,6 +293,16 @@ export function evaluateD4Plan(context: D4Context, plan: D4Plan,
     const batches = read('getIngredientBatches') as z.infer<typeof TOOL_CONTRACTS.getIngredientBatches.output> | undefined;
     const suppliers = read('findIngredientSuppliers') as z.infer<typeof TOOL_CONTRACTS.findIngredientSuppliers.output> | undefined;
     const reorder = read('calculateReorderQuantity') as z.infer<typeof TOOL_CONTRACTS.calculateReorderQuantity.output> | undefined;
+    const openRequests = read('getOpenPurchaseRequests') as z.infer<typeof TOOL_CONTRACTS.getOpenPurchaseRequests.output> | undefined;
+    const reconciliation = read('reconcilePurchaseDemand') as z.infer<typeof TOOL_CONTRACTS.reconcilePurchaseDemand.output> | undefined;
+    if (c.activePurchaseRequests > 0 && (!openRequests || !reconciliation ||
+        openRequests.ingredientId !== p.ingredientId || reconciliation.ingredientId !== p.ingredientId ||
+        openRequests.ingredientVersion !== reconciliation.ingredientVersion ||
+        !reconciliation.purchaseRequestIds.every(id => openRequests.items.some(item => item.requestId === id)))) {
+        reasons.add('PURCHASE_RECONCILIATION_EVIDENCE_MISMATCH');
+    }
+    if (reconciliation?.decision === 'ADMIN_REVIEW') reasons.add('PURCHASE_RECONCILIATION_ADMIN_REVIEW');
+    else if (reconciliation && c.activePurchaseRequests > 0) reasons.add('EXISTING_PURCHASE_REQUEST_RECONCILED');
     if (!available || !batches || !c.provenance ||
         reasons.has('TRUSTED_PROVENANCE_MISSING_OR_STALE') ||
         reasons.has('INVENTORY_NOT_RECONCILED') ||
@@ -360,7 +377,7 @@ export function evaluateD4Plan(context: D4Context, plan: D4Plan,
     }
     if (observedInbound !== scaled(c.incomingBase)) reasons.add('INBOUND_BACKEND_EVIDENCE_MISMATCH');
     if (c.activePurchaseRequests > 0) reasons.add('EXISTING_PURCHASE_REQUEST');
-    if (c.supplierShelfLifeDays == null) {
+    if (c.supplierShelfLifeDays == null && c.shelfLifeApplicability !== 'NOT_APPLICABLE') {
         if (c.supplierAvailability?.status === 'UNKNOWN')
             reviewWarnings.push('SUPPLIER_EXPIRY_POLICY_UNKNOWN_REQUIRES_ADMIN_REVIEW');
         else reasons.add('SUPPLIER_EXPIRY_POLICY_UNVERIFIED');
