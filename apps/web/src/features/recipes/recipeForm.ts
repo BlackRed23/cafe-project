@@ -59,6 +59,11 @@ export function validateRecipe(draft: RecipeDraft, ingredients: Ingredient[]) {
   return fields;
 }
 
+const SAFE_RECIPE_400_MESSAGES = new Set([
+  'Sản phẩm đóng gói hoặc chưa phân loại không được phép sử dụng công thức.',
+  'Một nguyên liệu không được lặp lại nhiều dòng trong cùng một công thức.',
+]);
+
 export function recipeError(error: unknown): string {
   const response = (error as {
     response?: {
@@ -69,17 +74,24 @@ export function recipeError(error: unknown): string {
       };
     };
   })?.response;
-  const backendMessage = response?.data?.message?.trim();
-  const validationDetail = response?.data?.errors?.find(item => item?.message?.trim())?.message?.trim();
-  const detailedMessage = backendMessage && validationDetail && !backendMessage.includes(validationDetail)
-    ? `${backendMessage}: ${validationDetail}`
-    : backendMessage || validationDetail;
+  const rawMessage = response?.data?.message?.trim() ?? '';
+  const rawDetail = response?.data?.errors?.find(item => item?.message?.trim())?.message?.trim() ?? '';
+  const combinedRaw = `${rawMessage} ${rawDetail}`.trim();
 
   if (response?.status === 400) {
-    return detailedMessage || 'Dữ liệu công thức chưa hợp lệ. Kiểm tra định lượng, đơn vị và chi phí.';
+    if (SAFE_RECIPE_400_MESSAGES.has(rawMessage)) {
+      return rawMessage;
+    }
+    if (/dimension|conversion|khác chiều/i.test(combinedRaw)) {
+      return 'Đơn vị nguyên liệu khác chiều đo với đơn vị cơ sở. Vui lòng chọn đơn vị cùng chiều khối lượng hoặc thể tích.';
+    }
+    return 'Dữ liệu công thức chưa hợp lệ. Kiểm tra định lượng, đơn vị và chi phí.';
   }
   if (response?.status === 409) {
-    return detailedMessage || 'Công thức xung đột với dữ liệu hiện tại. Kiểm tra trạng thái nguyên liệu và tải lại trước khi thử lại.';
+    if (/invalid|unavailable|inactive|ngừng hoạt động/i.test(combinedRaw)) {
+      return 'Công thức chứa nguyên liệu không hợp lệ hoặc đã ngừng hoạt động. Vui lòng kiểm tra và tải lại dữ liệu.';
+    }
+    return 'Công thức xung đột với dữ liệu hiện tại. Kiểm tra trạng thái nguyên liệu và tải lại trước khi thử lại.';
   }
   const messages: Record<number, string> = {
     401: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
@@ -87,5 +99,5 @@ export function recipeError(error: unknown): string {
     404: 'Không tìm thấy sản phẩm, nguyên liệu hoặc phiên bản công thức. Vui lòng tải lại dữ liệu.',
     500: 'Máy chủ chưa thể xử lý công thức. Vui lòng thử lại sau.',
   };
-  return response?.status ? messages[response.status] ?? detailedMessage ?? 'Không thể hoàn tất thao tác công thức. Vui lòng thử lại sau.' : 'Chưa nhận được xác nhận từ máy chủ. Nội dung nhập được giữ nguyên; tải lại danh sách phiên bản trước khi gửi lại.';
+  return response?.status ? messages[response.status] ?? 'Không thể hoàn tất thao tác công thức. Vui lòng thử lại sau.' : 'Chưa nhận được xác nhận từ máy chủ. Nội dung nhập được giữ nguyên; tải lại danh sách phiên bản trước khi gửi lại.';
 }

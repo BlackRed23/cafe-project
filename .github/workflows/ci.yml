@@ -94,7 +94,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Configure test report directory
-        run: echo "CAFE_TEST_REPORT_DIR=$RUNNER_TEMP/cafe-test-reports" >> "$GITHUB_ENV"
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cafe-test-reports" "$RUNNER_TEMP/regression-artifact"
+          echo "CAFE_TEST_REPORT_DIR=$RUNNER_TEMP/cafe-test-reports" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -104,7 +108,12 @@ jobs:
           node-version: '24'
           cache: npm
       - name: Check regression inventory and integrity before installing dependencies
-        run: node scripts/ci/run-regression.cjs full --list
+        id: integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/regression-artifact"
+          node scripts/ci/run-regression.cjs full --list 2>&1 | tee "$RUNNER_TEMP/regression-integrity.log"
       - run: npm ci
       - name: Build dependencies and prepare browser
         run: |
@@ -112,7 +121,11 @@ jobs:
           npm run build
           npx playwright install --with-deps chromium
       - name: Verify selection and registry guards
-        run: node --test testing/ci/*.test.cjs
+        id: guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test testing/ci/*.test.cjs 2>&1 | tee "$RUNNER_TEMP/regression-guards.log"
       - name: Select and execute required tier
         id: regression
         shell: bash
@@ -130,15 +143,68 @@ jobs:
       - name: Upload test execution log
         if: always()
         shell: bash
+        env:
+          INTEGRITY_OUTCOME: ${{ steps.integrity.outcome }}
+          GUARDS_OUTCOME: ${{ steps.guards.outcome }}
+          REGRESSION_OUTCOME: ${{ steps.regression.outcome }}
+          REGRESSION_TIER: ${{ steps.regression.outputs.tier }}
+          JOB_STATUS: ${{ job.status }}
         run: |
-          mkdir -p "$RUNNER_TEMP/regression-artifact"
+          set -euo pipefail
+          artifact_dir="$RUNNER_TEMP/regression-artifact"
+          mkdir -p "$artifact_dir"
+          has_integrity_log=false
+          has_guards_log=false
+          has_execution_log=false
+          if [[ -f "$RUNNER_TEMP/regression-integrity.log" ]]; then
+            cp "$RUNNER_TEMP/regression-integrity.log" "$artifact_dir/"
+            has_integrity_log=true
+          fi
+          if [[ -f "$RUNNER_TEMP/regression-guards.log" ]]; then
+            cp "$RUNNER_TEMP/regression-guards.log" "$artifact_dir/"
+            has_guards_log=true
+          fi
           if [[ -f "$RUNNER_TEMP/regression.log" ]]; then
-            cp "$RUNNER_TEMP/regression.log" "$RUNNER_TEMP/regression-artifact/"
+            cp "$RUNNER_TEMP/regression.log" "$artifact_dir/"
+            has_execution_log=true
           fi
-          if [[ -d "$CAFE_TEST_REPORT_DIR" ]]; then
+          if [[ -d "${CAFE_TEST_REPORT_DIR:-}" ]]; then
             find "$CAFE_TEST_REPORT_DIR" -maxdepth 1 -type f -name '*.jsonl' \
-              -exec cp {} "$RUNNER_TEMP/regression-artifact/" \;
+              -exec cp {} "$artifact_dir/" \;
           fi
+          execution_status="NOT_EXECUTED"
+          not_executed_reason=""
+          if [[ "$REGRESSION_OUTCOME" == "success" ]]; then
+            execution_status="PASS"
+          elif [[ "$REGRESSION_OUTCOME" == "failure" ]]; then
+            execution_status="FAIL"
+          elif [[ "$REGRESSION_OUTCOME" == "cancelled" ]]; then
+            execution_status="CANCELLED"
+            not_executed_reason="Job cancelled before regression execution completed."
+          else
+            if [[ "$INTEGRITY_OUTCOME" == "failure" ]]; then
+              not_executed_reason="Blocked at regression inventory/integrity check before dependency installation."
+            elif [[ "$GUARDS_OUTCOME" == "failure" ]]; then
+              not_executed_reason="Blocked at selection and registry guard tests."
+            elif [[ "$JOB_STATUS" == "cancelled" ]]; then
+              not_executed_reason="Job cancelled before regression execution."
+            else
+              not_executed_reason="Blocked by a preceding setup or build step before regression execution."
+            fi
+          fi
+          {
+            echo "job_status=${JOB_STATUS:-unknown}"
+            echo "integrity_check_outcome=${INTEGRITY_OUTCOME:-not_run}"
+            echo "registry_guards_outcome=${GUARDS_OUTCOME:-not_run}"
+            echo "regression_execution_status=${execution_status}"
+            echo "regression_tier=${REGRESSION_TIER:-not_selected}"
+            echo "has_integrity_log=${has_integrity_log}"
+            echo "has_guards_log=${has_guards_log}"
+            echo "has_execution_log=${has_execution_log}"
+            if [[ -n "$not_executed_reason" ]]; then
+              echo "reason=${not_executed_reason}"
+            fi
+          } > "$artifact_dir/regression-status.txt"
       - name: Upload test execution log artifact
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

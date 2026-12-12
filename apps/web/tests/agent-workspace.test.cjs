@@ -186,7 +186,7 @@ test('UI-01..10: accessible server render for ADMIN/STAFF; purchase review is AD
     '../../features/inventory/eligibleAdjustmentBatches': { eligibleAdjustmentBatches: () => [] },
     '../../api/inventory.api': { inventoryApi: {} },
     '../../api/ingredients.api': { ingredientsApi: {} },
-    '../../features/agent/AgentPurchaseScanPanel': { AgentPurchaseScanPanel: () => null },
+    '../../features/inventory/InventoryAnalysisPanel': { InventoryAnalysisPanel: ({ purpose }) => React.createElement('section', { 'data-purpose': purpose }, 'Phân tích tồn kho AI') },
     '../../features/agent/AgentDemandAnalysisPanel': { AgentDemandAnalysisPanel: () => React.createElement('section', null, 'Phân tích nhu cầu nhập hàng') },
     '../../features/inventory/StockReconciliation': { StockReconciliation: () => null },
     './AdminStocktakesPage': { AdminStocktakesPage: () => null },
@@ -208,6 +208,10 @@ test('UI-01..10: accessible server render for ADMIN/STAFF; purchase review is AD
   assert.match(adminInv, /Phân tích nhu cầu nhập hàng/);
   const staffInv = renderToStaticMarkup(React.createElement(inventoryFactory(false, 'tab=demand-analysis')));
   assert.doesNotMatch(staffInv, /Phân tích nhu cầu/);
+  const adminPackaged = renderToStaticMarkup(React.createElement(inventoryFactory(true, '')));
+  assert.match(adminPackaged, /PACKAGED_INVENTORY_ANALYSIS/);
+  const staffPackaged = renderToStaticMarkup(React.createElement(inventoryFactory(false, '')));
+  assert.doesNotMatch(staffPackaged, /PACKAGED_INVENTORY_ANALYSIS/);
 });
 
 test('UI-09/responsiveness: new page is discoverable in existing navigation, has responsive and reduced-motion rules', () => {

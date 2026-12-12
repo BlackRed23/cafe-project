@@ -1390,11 +1390,12 @@ function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onSta
   const [uncertain, setUncertain] = useState(false);
   const [stalePreview, setStalePreview] = useState(false);
   const [error, setError] = useState("");
-  const epoch = useRef(0);
+  const epochRef = useRef({ value: 0 });
   const sendLock = useRef(false);
   const saveLock = useRef(false);
   const load = useCallback(async () => {
-    const current = ++epoch.current;
+    const epoch = epochRef.current;
+    const current = ++epoch.value;
     setLoading(true);
     setConfirmed(false);
     setEditingRecipient(false);
@@ -1405,19 +1406,20 @@ function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onSta
       const result = await purchasingApi.getEmailPreview(orderId);
       if (result.orderId !== orderId || !result.previewHash || !result.emailState)
         throw new Error("Chưa nhận được đầy đủ nội dung email của đơn mua.");
-      if (current === epoch.current) { setPreview(result); onStatus(result); }
+      if (current === epoch.value) { setPreview(result); onStatus(result); }
     } catch (failure) {
-      if (current === epoch.current) {
+      if (current === epoch.value) {
         setPreview(null);
         setError(getErrorMessage(failure));
       }
     } finally {
-      if (current === epoch.current) setLoading(false);
+      if (current === epoch.value) setLoading(false);
     }
   }, [orderId, onStatus]);
   useEffect(() => {
+    const epoch = epochRef.current;
     const cancel = schedulePageLoad(load);
-    return () => { cancel(); epoch.current++; };
+    return () => { cancel(); epoch.value++; };
   }, [load]);
   const send = async () => {
     if (!preview?.canSend || !confirmed || uncertain || stalePreview || sendLock.current || loading || editingRecipient || saveLock.current) return;

@@ -27,8 +27,20 @@ interface Props {
 }
 const emptyDraft = (): RecipeDraft => ({ yieldQuantity: 1, laborCost: 0, overheadCost: 0, note: '', ingredients: [{ ingredientId: '', quantity: NaN, unit: '' }] });
 
-export function RecipeManager({ productId, productName, requiresRecipe, layout = 'stacked', disabled = false, onBusyChange, onChanged, onRecipeSaved }: Props) {
-  const isPreparedProduct = requiresRecipe === true;
+export function RecipeManager(props: Props) {
+  if (props.requiresRecipe !== true) {
+    return (
+      <section className="recipe-manager" aria-label={`Công thức — ${props.productName}`}>
+        <Alert tone="warning" title="Không áp dụng công thức">
+          Sản phẩm đóng gói hoặc chưa phân loại không được phép sử dụng công thức.
+        </Alert>
+      </section>
+    );
+  }
+  return <PreparedRecipeManager key={props.productId} {...props} />;
+}
+
+function PreparedRecipeManager({ productId, productName, layout = 'stacked', disabled = false, onBusyChange, onChanged, onRecipeSaved }: Props) {
   const { isAdmin } = useAuth();
   const toast = useToast();
   const [versions, setVersions] = useState<Recipe[]>([]);
@@ -51,20 +63,6 @@ export function RecipeManager({ productId, productName, requiresRecipe, layout =
   const editorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setEditingFromVersion(null);
-    setSaveNotice(null);
-  }, [productId, isPreparedProduct]);
-
-  useEffect(() => {
-    if (!isPreparedProduct) {
-      setVersions([]);
-      setIngredients([]);
-      setActive(null);
-      setReady(false);
-      setError('');
-      setLoading(false);
-      return;
-    }
     let cancelled = false;
     const sequence = ++loadSequence.current;
     async function load() {
@@ -90,7 +88,7 @@ export function RecipeManager({ productId, productName, requiresRecipe, layout =
     }
     void load();
     return () => { cancelled = true; };
-  }, [productId, isAdmin, reload, isPreparedProduct]);
+  }, [productId, isAdmin, reload]);
 
   function change(next: RecipeDraft) {
     setDraft(next);
@@ -103,7 +101,7 @@ export function RecipeManager({ productId, productName, requiresRecipe, layout =
     return Object.keys(issues).length === 0;
   }
   async function request(action: 'preview' | 'create' | 'activate', recipe?: Recipe) {
-    if (!isPreparedProduct || lock.current || disabled || !ready || (action !== 'preview' && (!isAdmin || ambiguous))) return;
+    if (lock.current || disabled || !ready || (action !== 'preview' && (!isAdmin || ambiguous))) return;
     if (action !== 'activate' && !validate()) return;
     lock.current = true;
     setBusy(action);
@@ -163,15 +161,6 @@ export function RecipeManager({ productId, productName, requiresRecipe, layout =
   function resetDraft() {
     change(emptyDraft());
     setEditingFromVersion(null);
-  }
-  if (!isPreparedProduct) {
-    return (
-      <section className="recipe-manager" aria-label={`Công thức — ${productName}`}>
-        <Alert tone="warning" title="Không áp dụng công thức">
-          Sản phẩm đóng gói hoặc chưa phân loại không được phép sử dụng công thức.
-        </Alert>
-      </section>
-    );
   }
   const blocked = disabled || !!busy || !ready;
   return (

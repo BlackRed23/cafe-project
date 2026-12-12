@@ -884,7 +884,7 @@ export async function runInventoryAnalysisSession(
     const allLimitations: string[] = [];
     let failedCount = 0;
     let analyzedCount = 0;
-    let affectedPreparedProductIds = new Set<string>();
+    const affectedPreparedProductIds = new Set<string>();
 
     // 1. Record safe-stock items (Backend checked, ZERO LLM calls)
     for (const item of snapshot.items) {

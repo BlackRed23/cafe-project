@@ -168,6 +168,8 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
   const [error,setError]=useState('');
   const [result,setResult]=useState('');
   const guard=useRef(false);
+  const loadedPoRef=useRef<string|null>(null);
+  const poParam=params.get('po');
   const refreshOrders=async()=>{
     setListLoading(true);setListError('');
     try{setOrders(await purchasingApi.listOrders());}catch{setListError('Không thể tải danh sách đơn mua. Vui lòng thử lại.');}finally{setListLoading(false);}
@@ -187,6 +189,7 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
       const loadedId='id' in data ? data.id : data.orderId;
       if('id' in data){setOrder(data);setStaffOrder(null);}
       else{setOrder(null);setStaffOrder(data);}
+      loadedPoRef.current=loadedId;
       setOrderId(loadedId);
       setParams(old=>{const next=new URLSearchParams(old);next.set('po',loadedId);return next;},{replace:true});setError('');
       if(pending&&uncertain){
@@ -209,14 +212,16 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
       setConfirmed(false);
     }catch(e){setError(explanation(e));}finally{setBusy(false);}
   };
-  useEffect(()=>{let active=true;const id=params.get('po');if(id)void Promise.resolve().then(()=>{if(active)return loadOrder(id);});return()=>{active=false;};},[]);
+  const loadOrderRef=useRef(loadOrder);
+  useEffect(()=>{loadOrderRef.current=loadOrder;});
+  useEffect(()=>{if(!poParam||loadedPoRef.current===poParam)return;let active=true;void Promise.resolve().then(()=>{if(active)return loadOrderRef.current(poParam);});return()=>{active=false;};},[poParam]);
   async function execute(p:Pending){
     if(guard.current)return;
     guard.current=true;setBusy(true);setPending(p);setReconciled(false);setError('');setResult('');
     try{
       const response=await p.run() as Record<string,unknown>;
       const nextOrder=(response.order??((response.items&&response.events)?response:null)) as PurchasingOrder|null;
-      if(nextOrder?.id && isAdmin){setOrder(nextOrder);setOrderId(nextOrder.id);setParams(old=>{const next=new URLSearchParams(old);next.set('po',nextOrder.id);return next;},{replace:true});}
+      if(nextOrder?.id && isAdmin){loadedPoRef.current=nextOrder.id;setOrder(nextOrder);setOrderId(nextOrder.id);setParams(old=>{const next=new URLSearchParams(old);next.set('po',nextOrder.id);return next;},{replace:true});}
       else if(p.orderId && isAdmin){try{setOrder(await purchasingApi.getOrder(p.orderId));}catch{/* Keep confirmed outcome */}}
       else if(p.orderId && isStaff){try{setStaffOrder(await purchasingApi.getReceiptContext(p.orderId));}catch{setError('Đã ghi nhận kết quả; cần tải lại chứng từ để đối chiếu.');}}
       const extra=response.reconciliation as {status?:string}|undefined;

@@ -797,7 +797,7 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
       seen.add(key);
       return true;
     });
-  }, [logs, search, statusFilter, itemTypeFilter, showSessionLogs, scanSessionIdParam, productIdParam, sourceIdParam, productNameParam, dateFilter]);
+  }, [logs, search, statusFilter, itemTypeFilter, scanSessionIdParam, productIdParam, sourceIdParam, productNameParam, dateFilter]);
 
   // Collapse only adjacent, visually identical generic records; keep every audit entry accessible.
   const groupedLogs = useMemo(() => {
