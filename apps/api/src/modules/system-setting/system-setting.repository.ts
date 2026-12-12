@@ -1,7 +1,7 @@
-﻿﻿import type { SystemSetting } from '@cafe-project/database';
+import type { SystemSetting } from '@cafe-project/database';
 import { prisma } from '@cafe-project/database';
 
-export const internalAgentSettingPrefixes = ['agent.workflow.checkpoint.', 'agent.purchasing.continuation.', 'agent.inventory-alert.'];
+export const internalAgentSettingPrefixes = ['agent.workflow.checkpoint.', 'agent.purchasing.continuation.', 'agent.inventory-alert.', 'agent.inventory-scan.'];
 
 export type SystemSettingRecord = SystemSetting;
 

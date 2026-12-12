@@ -37,6 +37,9 @@ export async function reconcileStock(input: ReconcileStockInput, actorId: string
     if (input.kind === 'PRODUCT') {
         const inventory = await inventoryRepository.findById(input.itemId);
         if (!inventory) throw new HttpError(404, 'Không tìm thấy sản phẩm trong kho.');
+        if (inventory.product.requiresRecipe !== false) {
+            throw new HttpError(400, 'Chỉ sản phẩm đóng gói (không cần công thức) mới được phép kiểm kê, đối chiếu tồn kho thành phẩm.');
+        }
         const result = await inventoryRepository.adjustStock(inventory, delta.toNumber(), input.reason, actorId,
             input.batchId, eventId, { requestKey, expectedQuantity: input.expectedQuantity,
                 expectedUpdatedAt: input.expectedUpdatedAt });

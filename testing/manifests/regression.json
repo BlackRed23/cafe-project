@@ -757,7 +757,7 @@
     },
     {
       "file": "apps/api/tests/inventory-consistency.test.cjs",
-      "sha256": "d13f6898e49d201dd3be8e5671708428754d16c8b6753532f8e18149726c5b81",
+      "sha256": "8c32a0611543ba74921978792ff1f37a4c7637e70b35329ecb4fbd5d32a77d20",
       "tiers": [
         "core",
         "module",
@@ -897,6 +897,11 @@
           "id": "af741c6fd36c5458",
           "title": "adjust rejects an expired batch without committed writes",
           "line": 334
+        },
+        {
+          "id": "e5b8b2399a9b3fc9",
+          "title": "prepared product (requiresRecipe: true) is rejected for packaged stock import and adjust without committed writes",
+          "line": 341
         }
       ],
       "declarations": [
@@ -979,9 +984,14 @@
           "line": 334,
           "title": "adjust rejects an expired batch without committed writes",
           "dynamic": false
+        },
+        {
+          "line": 341,
+          "title": "prepared product (requiresRecipe: true) is rejected for packaged stock import and adjust without committed writes",
+          "dynamic": false
         }
       ],
-      "runtimeCaseCount": 26
+      "runtimeCaseCount": 27
     },
     {
       "file": "apps/api/tests/inventory-core.test.cjs",
@@ -2850,7 +2860,7 @@
     },
     {
       "file": "apps/api/tests/sales-reorder-tools.test.cjs",
-      "sha256": "eae8aa2aef71218f63021440822c6142385b0bbac09dcb953ecd6f0a98fef830",
+      "sha256": "71921243fe36997cb20e3fe4c18a2d0480aa2ee23b9da1104df3a0203504601c",
       "tiers": [
         "core",
         "module",
@@ -3143,7 +3153,7 @@
     },
     {
       "file": "apps/api/tests/test-db-security.test.cjs",
-      "sha256": "283a92d4f5b298097dae39529af7fa85c4d50174ae801ffe3f474018af0620cf",
+      "sha256": "9827b2078feaf86e985259d255d1b32ad5f28401a68f7be71c6795ed74091737",
       "tiers": [
         "core",
         "module",
@@ -5267,6 +5277,65 @@
       "runtimeCaseCount": 10
     },
     {
+      "file": "apps/agent/tests/inventory-analysis-isolation.test.cjs",
+      "sha256": "d3c7d65357924fa0f0a068bfdc04f8c43c83a39ddbcd2bdf41501e1933a8a2a9",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "inventory",
+        "purchasing",
+        "agent"
+      ],
+      "reason": "Affected-module coverage: inventory, purchasing, agent. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "cf02ecfbb83f7dee",
+          "title": "1. LangGraph routes PACKAGED/PREPARED_INVENTORY_ANALYSIS to isolated verification branch without altering legacy inventoryObservationOnly",
+          "line": 25
+        },
+        {
+          "id": "4b10e33d2dac3adc",
+          "title": "2. Server-enforced allowlist hard-blocks all purchasing tools in both inventory analysis purposes",
+          "line": 108
+        },
+        {
+          "id": "a302de75aa1b91ea",
+          "title": "3. Semantic verifier rejects false-alarm stockout (100 stock, 10 threshold, 5/day), blocks PR actions, and flags STALE data",
+          "line": 169
+        },
+        {
+          "id": "715ba2341e048e5c",
+          "title": "4. Session ID namespace, config hash sensitivity, and zero purchase imports in inventory analysis modules",
+          "line": 244
+        }
+      ],
+      "declarations": [
+        {
+          "line": 25,
+          "title": "1. LangGraph routes PACKAGED/PREPARED_INVENTORY_ANALYSIS to isolated verification branch without altering legacy inventoryObservationOnly",
+          "dynamic": false
+        },
+        {
+          "line": 108,
+          "title": "2. Server-enforced allowlist hard-blocks all purchasing tools in both inventory analysis purposes",
+          "dynamic": false
+        },
+        {
+          "line": 169,
+          "title": "3. Semantic verifier rejects false-alarm stockout (100 stock, 10 threshold, 5/day), blocks PR actions, and flags STALE data",
+          "dynamic": false
+        },
+        {
+          "line": 244,
+          "title": "4. Session ID namespace, config hash sensitivity, and zero purchase imports in inventory analysis modules",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 4
+    },
+    {
       "file": "apps/agent/tests/langgraph-agent-workflow.test.cjs",
       "sha256": "a9b97336f9c8840bea4c0576be1f5e9e398c8b3f74ff57106c7afbdaee5c62a0",
       "tiers": [
@@ -6369,7 +6438,7 @@
     },
     {
       "file": "apps/agent/tests/native-tool-planner.test.cjs",
-      "sha256": "6c9d345d17a6cb6548c2c659826c99df5bffb7e77ffe688f3b80eab657dc98b8",
+      "sha256": "a2c9b9a8d8853aa98ed3e860cc53dfb5c6d68921a77163220f7e2fe26450d2bd",
       "tiers": [
         "module",
         "full"
@@ -6498,6 +6567,11 @@
           "id": "da81e45f6024d74b",
           "title": "workflow forwards explicit optional context without executing handlers",
           "line": 194
+        },
+        {
+          "id": "754e1f757b867b69",
+          "title": "bound tools expose full JSON schema with descriptions and normalize aliased/empty/extra args to locked target",
+          "line": 206
         }
       ],
       "declarations": [
@@ -6560,9 +6634,14 @@
           "line": 194,
           "title": "workflow forwards explicit optional context without executing handlers",
           "dynamic": false
+        },
+        {
+          "line": 206,
+          "title": "bound tools expose full JSON schema with descriptions and normalize aliased/empty/extra args to locked target",
+          "dynamic": false
         }
       ],
-      "runtimeCaseCount": 24
+      "runtimeCaseCount": 25
     },
     {
       "file": "apps/agent/tests/observation-act-handoff.test.cjs",
@@ -7182,7 +7261,7 @@
     },
     {
       "file": "apps/agent/tests/perception-graph-safety.test.cjs",
-      "sha256": "8f66b9d8525bb7d6b6765f9520e6c5f6f832b53d4151688efc558379da982cbe",
+      "sha256": "973122be0b15310929253cbd47bce407c3fe9ca280edd9f9a7c3bb55d4da1cfa",
       "tiers": [
         "core",
         "module",
@@ -8786,7 +8865,7 @@
     },
     {
       "file": "apps/agent/tests/security-tool-boundaries.test.cjs",
-      "sha256": "5801997270f8950c345a010ad8eb7d7a1944ab48f7f818f51b4bf4f7e4d10ae1",
+      "sha256": "2d8c0cb4c20f6835d0d96fc5fafb640293f18ee613f15642add8e213344a5c77",
       "tiers": [
         "core",
         "module",
@@ -9774,7 +9853,7 @@
     },
     {
       "file": "apps/web/tests/agent-workspace.test.cjs",
-      "sha256": "50b306e650ff3c86192c7d4b11ea4f15cb88ecc1d8089edea575086d18d031eb",
+      "sha256": "118a07d8c114f2ba5d2d2c32423ddd1e946157bb05daea4756ed7bc297591bad",
       "tiers": [
         "module",
         "full"
@@ -9818,7 +9897,7 @@
         {
           "id": "2b79a4baf15267d7",
           "title": "UI-09/responsiveness: new page is discoverable in existing navigation, has responsive and reduced-motion rules",
-          "line": 155
+          "line": 213
         }
       ],
       "declarations": [
@@ -9853,7 +9932,7 @@
           "dynamic": false
         },
         {
-          "line": 155,
+          "line": 213,
           "title": "UI-09/responsiveness: new page is discoverable in existing navigation, has responsive and reduced-motion rules",
           "dynamic": false
         }
@@ -10700,7 +10779,7 @@
     },
     {
       "file": "apps/web/tests/recipe-admin.test.cjs",
-      "sha256": "999c21937fa18919976f11ee61ac93c193ba95a4076ae22b65549e87803a2d4d",
+      "sha256": "8df8238c1572ea9bab630050f88636051789150957364ebccdd837e9da1f0ff9",
       "tiers": [
         "core",
         "module",

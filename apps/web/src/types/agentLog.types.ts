@@ -89,7 +89,7 @@ export interface ScanInventoryResponse {
     purchaseRequestsCreated?: number;
     purchaseBlocked?: number;
     items: Array<{ id: string; name: string; kind: "INGREDIENT" | "PRODUCT"; verified: boolean; graphId?: string;
-      reason?: string; reasonCode?: string; attempts?: number; previousGraphId?: string;
+      reason?: string; reasonCode?: string; attempts?: number; previousGraphId?: string; excluded?: boolean; reused?: boolean;
       purchase?: { state: "NOT_NEEDED" | "CREATED" | "EXISTS" | "BLOCKED" | "UNCONFIRMED";
         reasonCode?: string; reason?: string;
         request?: { purchaseRequestId: string; requestNumber: string; requestStatus: string; supplierName: string; quantity: number; unitPrice: string };
@@ -144,4 +144,9 @@ export interface ScanInventoryResponse {
   activeScanSessionId?: string;
   activeTriggerType?: string;
   startedAt?: number;
+}
+
+export interface PurchaseScanStatus {
+  running: boolean; cooldownRemainingSeconds: number;
+  session: null | { id: string; scope: 'ALL' | 'INGREDIENT' | 'PRODUCT'; phase: 'QUEUED' | 'RUNNING' | 'AGGREGATING' | 'COMPLETED' | 'PARTIAL' | 'BLOCKED' | 'FAILED' | 'UNCONFIRMED'; total: number | null; completed: number; verified: number; failed: number; skippedSafe: number; items: NonNullable<ScanInventoryResponse['scanSummary']>['items']; result?: ScanInventoryResponse; warning?: string };
 }

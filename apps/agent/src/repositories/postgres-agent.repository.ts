@@ -64,9 +64,36 @@ const retryable = (error: unknown) => {
 export class PostgresAgentRepository implements AgentRepository {
     constructor(private readonly db: Pick<PrismaClient, '$transaction'> = prisma,
         private readonly key: string = CHECKPOINT_KEY) {
-        if (!/^agent\.workflow\.checkpoint\.v1(?:\.[a-zA-Z0-9-]{1,100})?$/.test(key)) {
+        if (!/^agent\.workflow\.checkpoint\.v1(?:\.[a-zA-Z0-9-]{1,100})?(?:\.run\.[a-f0-9]{64})?$/.test(key)) {
             throw new Error('INVALID_GRAPH_CHECKPOINT_KEY');
         }
+    }
+
+    /** Scan graphs have deterministic identities. Keep existing runs on their
+     * original row for replay/recovery; new runs own independent rows.
+     * An existing scoped row always wins, including when its digest is invalid. */
+    static async forGraph(db: Pick<PrismaClient, '$transaction' | 'systemSetting'>,
+        baseKey: string, graphId: string): Promise<PostgresAgentRepository> {
+        if (!/^agent\.workflow\.checkpoint\.v1(?:\.[a-zA-Z0-9-]{1,100})?$/.test(baseKey) ||
+            !/^[a-f0-9]{64}$/.test(graphId)) throw new Error('INVALID_GRAPH_CHECKPOINT_KEY');
+        const key = baseKey + '.run.' + graphId;
+        const scoped = await db.systemSetting.findUnique({ where: { key }, select: { key: true } });
+        if (scoped) return new PostgresAgentRepository(db, key);
+        const legacy = await db.systemSetting.findUnique({ where: { key: baseKey }, select: { value: true } });
+        if (legacy && decode(legacy.value).graphRuns?.[graphId]) {
+            return new PostgresAgentRepository(db, baseKey);
+        }
+        return new PostgresAgentRepository(db, key);
+    }
+
+    // Each isolated run has a unique row, locked with FOR UPDATE before any
+    // read/modify/write. READ COMMITTED waits for that row's latest committed
+    // value without Serializable predicate conflicts between unrelated runs.
+    // Legacy multi-run state retains its existing Serializable contract.
+    private get isolationLevel() {
+        return /\.run\.[a-f0-9]{64}$/.test(this.key)
+            ? Prisma.TransactionIsolationLevel.ReadCommitted
+            : Prisma.TransactionIsolationLevel.Serializable;
     }
 
     async atomic<T>(work: (state: AgentState) => Promise<T> | T,
@@ -93,7 +120,7 @@ export class PostgresAgentRepository implements AgentRepository {
                         await tx.systemSetting.update({ where: { key: this.key }, data: { value: updated } });
                     }
                     return result;
-                }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 15000 });
+                }, { isolationLevel: this.isolationLevel, timeout: 15000 });
             } catch (error) {
                 if (!retryable(error) || attempt >= RETRIES) throw error;
                 await new Promise(resolve => setTimeout(resolve, 10 * (attempt + 1)));
@@ -190,7 +217,7 @@ export class PostgresAgentRepository implements AgentRepository {
                     await tx.systemSetting.update({
                         where: { key: this.key }, data: { value: encode(state) }
                     });
-                }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 15000 });
+                }, { isolationLevel: this.isolationLevel, timeout: 15000 });
                 return;
             } catch (error) {
                 if (!retryable(error) || attempt >= RETRIES) throw error;
@@ -221,9 +248,11 @@ export class PostgresAgentRepository implements AgentRepository {
                     await tx.systemSetting.update({
                         where: { key: this.key }, data: { value: encode(state) }
                     });
-                    const projected = await tx.agentExecution.findUnique({
-                        where: { idempotencyKey: 'act:' + input.graphId }
-                    });
+                    const projected = tx.agentExecution
+                        ? await tx.agentExecution.findUnique({
+                            where: { idempotencyKey: 'act:' + input.graphId }
+                        })
+                        : null;
                     if (projected) {
                         await tx.agentExecution.update({
                             where: { id: projected.id },
@@ -235,7 +264,7 @@ export class PostgresAgentRepository implements AgentRepository {
                             }
                         });
                     }
-                }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 15000 });
+                }, { isolationLevel: this.isolationLevel, timeout: 15000 });
                 return;
             } catch (error) {
                 if (!retryable(error) || attempt >= RETRIES) throw error;

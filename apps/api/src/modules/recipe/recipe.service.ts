@@ -106,12 +106,18 @@ export const toToppingDto = (topping: ToppingRecord) => {
     };
 };
 
+const assertPreparedProduct = (product: { requiresRecipe: boolean | null }): void => {
+    if (product.requiresRecipe !== true) {
+        throw new HttpError(400, 'Sản phẩm đóng gói hoặc chưa phân loại không được phép sử dụng công thức.');
+    }
+};
+
 export const recalculateProductCost = async (
     productId: string,
     tx: Prisma.TransactionClient = prisma
 ): Promise<Prisma.Decimal | null> => {
     const activeRecipe = await recipeRepository.findActiveByProductId(productId, tx);
-    if (!activeRecipe) {
+    if (!activeRecipe || activeRecipe.product?.requiresRecipe !== true) {
         return null;
     }
 
@@ -145,6 +151,7 @@ export const recalculateCostsForIngredient = async (
     const affectedRecipes = await tx.recipe.findMany({
         where: {
             isActive: true,
+            product: { requiresRecipe: true },
             ingredients: {
                 some: { ingredientId }
             }
@@ -187,9 +194,12 @@ export const recipeService = {
     },
 
     async getActiveByProduct(productId: string) {
-        const product = await prisma.product.findUnique({ where: { id: productId }, select: { id: true } });
+        const product = await prisma.product.findUnique({ where: { id: productId }, select: { id: true, requiresRecipe: true } });
         if (!product) {
             throw new HttpError(404, 'Không tìm thấy sản phẩm.');
+        }
+        if (product.requiresRecipe !== true) {
+            return null;
         }
         const active = await recipeRepository.findActiveByProductId(productId);
         return active ? toRecipeDto(active) : null;
@@ -198,11 +208,12 @@ export const recipeService = {
     async previewCost(productId: string, input: PreviewRecipeCostInput) {
         const product = await prisma.product.findUnique({
             where: { id: productId },
-            select: { id: true, name: true, price: true, costPrice: true }
+            select: { id: true, name: true, price: true, costPrice: true, requiresRecipe: true }
         });
         if (!product) {
             throw new HttpError(404, 'Không tìm thấy sản phẩm.');
         }
+        assertPreparedProduct(product);
 
         const ingredientIds = Array.from(new Set(input.ingredients.map((i) => i.ingredientId)));
         const ingredients = ingredientIds.length > 0
@@ -248,10 +259,11 @@ export const recipeService = {
         const parsed = createRecipeSchema.safeParse(input);
         if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid recipe.');
         input = parsed.data;
-        const product = await prisma.product.findUnique({ where: { id: productId } });
+        const product = await prisma.product.findUnique({ where: { id: productId }, select: { id: true, requiresRecipe: true } });
         if (!product) {
             throw new HttpError(404, 'Không tìm thấy sản phẩm.');
         }
+        assertPreparedProduct(product);
 
         const seenIds = new Set<string>();
         for (const item of input.ingredients) {
@@ -262,6 +274,13 @@ export const recipeService = {
         }
 
         return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            const [lockedProduct] = await tx.$queryRaw<Array<{ id: string; requiresRecipe: boolean | null }>>`
+                SELECT id, "requiresRecipe" FROM "Product" WHERE id = ${productId} FOR SHARE
+            `;
+            if (!lockedProduct) {
+                throw new HttpError(404, 'Không tìm thấy sản phẩm.');
+            }
+            assertPreparedProduct(lockedProduct);
             const ingredientIds = input.ingredients.map((i) => i.ingredientId);
             const ingredients = await tx.ingredient.findMany({
                 where: { id: { in: ingredientIds }, deletedAt: null, isActive: true }
@@ -325,6 +344,14 @@ export const recipeService = {
 
     async activateVersion(productId: string, recipeId: string) {
         return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            const [lockedProduct] = await tx.$queryRaw<Array<{ id: string; requiresRecipe: boolean | null }>>`
+                SELECT id, "requiresRecipe" FROM "Product" WHERE id = ${productId} FOR SHARE
+            `;
+            if (!lockedProduct) {
+                throw new HttpError(404, 'Không tìm thấy sản phẩm.');
+            }
+            assertPreparedProduct(lockedProduct);
+
             const recipe = await recipeRepository.findById(recipeId, tx);
             if (!recipe || recipe.productId !== productId) {
                 throw new HttpError(404, 'Không tìm thấy phiên bản công thức của sản phẩm này.');

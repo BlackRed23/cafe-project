@@ -1,8 +1,11 @@
+* text=auto eol=lf
 
 # Regression test line endings
 apps/*/tests/** text=auto eol=lf
 apps/*/inline-tests/** text=auto eol=lf
 testing/ci/** text=auto eol=lf
 testing/manifests/*.json text=auto eol=lf
-# Preserve original historical evidence bytes
+.githooks/* text=auto eol=lf
+
+# Preserve original historical evidence bytes (đặt cuối để ghi đè quy tắc chung)
 apps/agent/fixtures/exp-strict-acceptance-gate/historical/** -text

@@ -12,6 +12,7 @@ import { productRecipeRoutes, toppingRoutes } from './modules/recipe/recipe.rout
 import purchaseRoutes, { purchaseOrderRoutes } from './modules/purchase/purchase.route';
 import simulateSaleRoutes from './modules/simulate-sale/simulate-sale.route';
 import systemSettingRoutes from './modules/system-setting/system-setting.route';
+import emailAccountRoutes from './modules/email-account/email-account.route';
 import { productSupplierRoutes, supplierProductRoutes, supplierRoutes } from './modules/supplier/supplier.route';
 import userRoutes from './modules/user/user.route';
 import dashboardRoutes from './modules/dashboard/dashboard.route';
@@ -75,6 +76,7 @@ app.use('/api/supplier-products', supplierProductRoutes);
 app.use('/api/products', productSupplierRoutes);
 app.use('/api/simulate-sale', simulateSaleRoutes);
 app.use('/api/system-settings', systemSettingRoutes);
+app.use('/api/purchase-order-email-account', emailAccountRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/ingredient-batches', ingredientBatchRoutes);

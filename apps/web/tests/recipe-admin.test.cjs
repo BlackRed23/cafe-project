@@ -31,8 +31,17 @@ test('Recipe validation preserves normalized mass/volume and rejects empty, miss
 });
 
 test('Recipe errors are Vietnamese and hide internal diagnostics', () => {
-  for (const status of [400, 401, 403, 404, 409, 500]) assert.ok(!helper.recipeError({ response: { status, data: { message: 'PRIVATE SQL ERROR' } } }).includes('PRIVATE'));
+  for (const status of [400, 401, 403, 404, 409, 500, 418, 502]) {
+    const out = helper.recipeError({ response: { status, data: { message: 'PRIVATE SQL ERROR: prisma/client stack at /app/src/db.ts' } } });
+    assert.ok(!out.includes('PRIVATE'));
+    assert.ok(!out.includes('SQL'));
+    assert.ok(!out.includes('prisma'));
+  }
   assert.match(helper.recipeError({ response: { status: 400, data: { message: 'unit dimension conversion' } } }), /khác chiều/);
+  assert.equal(
+    helper.recipeError({ response: { status: 400, data: { message: 'Sản phẩm đóng gói hoặc chưa phân loại không được phép sử dụng công thức.' } } }),
+    'Sản phẩm đóng gói hoặc chưa phân loại không được phép sử dụng công thức.'
+  );
   assert.match(helper.recipeError(new Error('secret')), /Nội dung nhập được giữ nguyên/);
 });
 
@@ -57,9 +66,11 @@ test('Recipe API unwraps direct data, creates versions via POST, activates with 
   value = { recipe }; await assert.rejects(api.getActiveRecipe('coffee'));
 });
 
-const Button = () => null, Input = () => null, ConfirmDialog = () => null;
+const Button = () => null, Input = () => null, Alert = () => null, ConfirmDialog = () => null;
 function nodes(node) { return Array.isArray(node) ? node.flatMap(nodes) : node && typeof node === 'object' ? [node, ...nodes(node.props?.children)] : []; }
-function harness({ admin = true, saveError } = {}) {
+function harness(options = {}) {
+  const { admin = true, saveError } = options;
+  const requiresRecipe = Object.hasOwn(options, 'requiresRecipe') ? options.requiresRecipe : true;
   const slots = [], effects = [], calls = { create: [], preview: [], activate: [], activeReads: 0, notices: [] };
   let cursor = 0;
   const react = {
@@ -78,29 +89,41 @@ function harness({ admin = true, saveError } = {}) {
     } },
     '../../api/ingredients.api': { ingredientsApi: { getIngredients: async () => ingredients } },
     '../../contexts/AuthContext': { useAuth: () => ({ isAdmin: admin }) }, '../../contexts/ToastContext': { useToast: () => toast },
-    '../../components/common/Button': { Button }, '../../components/common/Input': { Input }, '../../components/common/Alert': { Alert: () => null }, '../../components/common/Loading': { Loading: () => null }, '../../components/common/ConfirmDialog': { ConfirmDialog },
+    '../../components/common/Button': { Button }, '../../components/common/Input': { Input }, '../../components/common/Alert': { Alert }, '../../components/common/Loading': { Loading: () => null }, '../../components/common/ConfirmDialog': { ConfirmDialog },
     '../../utils/formatCurrency': { formatCurrency: String }, './recipeForm': helper, './recipes.css': {},
   });
-  const render = () => { cursor = 0; return nodes(RecipeManager({ productId: 'coffee', productName: 'Cà phê' })); };
+  const render = () => {
+    cursor = 0;
+    const rootNode = RecipeManager({ productId: 'coffee', productName: 'Cà phê', requiresRecipe });
+    const rendered = rootNode && typeof rootNode.type === 'function' ? rootNode.type(rootNode.props) : rootNode;
+    return nodes(rendered);
+  };
   const button = text => render().find(node => node.type === Button && node.props.children === text);
   render();
-  return { calls, render, button, init: async () => { effects[0](); await new Promise(resolve => setImmediate(resolve)); } };
+  return { calls, effects, render, button, init: async () => { effects[0](); await new Promise(resolve => setImmediate(resolve)); } };
 }
 
 test('STAFF can copy a Recipe and preview; no create/activation controls or ADMIN active endpoint request', async () => {
   const h = harness({ admin: false }); await h.init();
-  h.button('Dùng làm bản nháp').props.onClick();
+  h.button('Dùng làm mẫu sửa').props.onClick();
   await h.button('Xem trước chi phí').props.onClick();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(h.calls.preview.length, 1);
   assert.equal(h.calls.create.length, 0);
   assert.equal(h.calls.activeReads, 0);
   assert.equal(h.button('Tạo phiên bản mới'), undefined);
+  for (const nonPrepared of [false, undefined, null]) {
+    const blocked = harness({ admin: true, requiresRecipe: nonPrepared });
+    assert.equal(blocked.effects.length, 0);
+    const alert = blocked.render().find(node => node.type === Alert);
+    assert.ok(alert && alert.props.title === 'Không áp dụng công thức');
+    assert.equal(blocked.button('Tạo phiên bản mới'), undefined);
+  }
 });
 
 test('ADMIN creation and activation require confirmation; duplicate submits blocked', async () => {
   const h = harness(); await h.init();
-  h.button('Dùng làm bản nháp').props.onClick();
+  h.button('Dùng làm mẫu sửa').props.onClick();
   h.button('Tạo phiên bản mới').props.onClick();
   assert.equal(h.calls.create.length, 0);
   const dialog = h.render().find(node => node.type === ConfirmDialog);
@@ -118,7 +141,7 @@ test('ADMIN creation and activation require confirmation; duplicate submits bloc
 
 test('Failed Recipe create retains draft and blocks write retries until list reload', async () => {
   const h = harness({ saveError: { response: { status: 409 } } }); await h.init();
-  h.button('Dùng làm bản nháp').props.onClick(); h.button('Tạo phiên bản mới').props.onClick();
+  h.button('Dùng làm mẫu sửa').props.onClick(); h.button('Tạo phiên bản mới').props.onClick();
   await h.render().find(node => node.type === ConfirmDialog).props.onConfirm();
   assert.equal(h.calls.create.length, 1);
   assert.equal(h.button('Tạo phiên bản mới').props.disabled, true);

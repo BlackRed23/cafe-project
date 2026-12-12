@@ -2,6 +2,7 @@
   "name": "cafe-project-system",
   "private": true,
   "scripts": {
+    "verify": "node scripts/ci/local-quality.cjs verify",
     "test": "node scripts/ci/run-regression.cjs full",
     "test:mock": "node scripts/ci/run-regression.cjs mock",
     "test:smoke": "node scripts/ci/run-regression.cjs smoke",

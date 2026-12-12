@@ -43,6 +43,34 @@ export const expInventorySchema = z.strictObject({
     excludedExpired: decimal.optional(), excludedQuality: decimal.optional()
 });
 
+export const expPackagedInventorySchema = z.strictObject({
+    productId: expId, inventoryId: expId, sourceId: expId, sourceVersion: expId,
+    readAt: instant, evidenceRef: expId, unit: z.string().min(1).max(40),
+    physical: z.number().int().nonnegative(), reserved: z.number().int().nonnegative(),
+    usable: z.number().int().nonnegative(), available: z.number().int().nonnegative(),
+    minThreshold: z.number().int().nonnegative(),
+    expiredQuantity: z.number().int().nonnegative(),
+    nearExpiryQuantity: z.number().int().nonnegative(),
+    canSell: z.boolean()
+});
+
+export const expPreparedProducibilitySchema = z.strictObject({
+    productId: expId, recipeId: expId.nullable(), recipeVersion: z.number().int().positive().nullable(),
+    producibleServings: z.number().int().nonnegative(), canSell: z.boolean(),
+    saleUnavailableReason: z.enum(['INSUFFICIENT_INGREDIENTS', 'RECIPE_INVALID', 'STOCK_UNVERIFIED']).nullable(),
+    evidenceRef: expId, sourceId: expId, sourceVersion: expId, readAt: instant
+});
+
+export const expForecastSummarySchema = z.strictObject({
+    itemId: expId, itemType: z.enum(['PRODUCT', 'INGREDIENT']),
+    method: z.string().min(1).max(64), validationStatus: z.string().min(1).max(64),
+    confidence: z.string().min(1).max(32), selectedWindowDays: z.number().int().positive().nullable(),
+    dailyRate: z.number().finite().nonnegative().nullable(),
+    mae: z.number().finite().nonnegative().nullable().optional(),
+    wape: z.number().finite().nonnegative().nullable().optional(),
+    evidenceRef: expId, readAt: instant
+});
+
 export const expActSchema = z.strictObject({
     status: z.enum(['SUCCEEDED', 'HELD_POLICY', 'NOT_EXECUTED']),
     attempts: z.number().int().min(0).max(2),
@@ -85,6 +113,9 @@ export const explanationSnapshotSchema = z.strictObject({
     runId: expId, graphId: expId, actorId: expId, decisionId: expId,
     evidence: z.array(expEvidenceSchema).max(100),
     inventory: expInventorySchema.optional(),
+    packagedInventory: expPackagedInventorySchema.optional(),
+    preparedProducibility: z.array(expPreparedProducibilitySchema).max(100).optional(),
+    forecastSummary: expForecastSummarySchema.optional(),
     selection: toolSelectionDecisionSchema.optional(),
     plan: replanPlanSchema.optional(),
     act: expActSchema.optional(), observation: expObservationSchema.optional(),

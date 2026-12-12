@@ -35,15 +35,17 @@ const lockActiveProducts = async (tx: Prisma.TransactionClient, ids: string[]): 
         throw new HttpError(409, 'Product inactive or unavailable. Refresh your cart.');
     }
     for (const product of products) {
-        if (product.requiresRecipe === null) throw new HttpError(409, 'Review requiresRecipe before enabling sales.');
-        if (product.requiresRecipe) {
+        if (product.requiresRecipe === null) {
+            throw new HttpError(400, 'Sản phẩm chưa được phân loại kho, không thể tạo đơn hàng.');
+        }
+        if (product.requiresRecipe === true) {
             const recipes = await tx.recipe.findMany({ where: { productId: product.id, isActive: true },
                 include: { ingredients: { include: { ingredient: true } } } });
             const now = new Date();
             if (recipes.length !== 1 || recipes.some(recipe => !recipe.ingredients.some(item => !item.isOptional) || !recipe.yieldQuantity.gt(0) ||
                 recipe.effectiveFrom > now || (recipe.effectiveTo !== null && recipe.effectiveTo <= now) ||
                 recipe.ingredients.some(item => !item.quantityBase.gt(0) || !item.ingredient.isActive || item.ingredient.deletedAt !== null))) {
-                throw new HttpError(409, 'Product recipe is invalid or unavailable.');
+                throw new HttpError(400, 'Sản phẩm pha chế chưa có công thức đang hoạt động hợp lệ.');
             }
         }
     }
@@ -614,14 +616,19 @@ export const orderRepository = {
             });
             const productById = new Map(products.map((product) => [product.id, product]));
 
-            const activeRecipes = await tx.recipe.findMany({
-                where: { productId: { in: productIds }, isActive: true },
-                include: {
-                    ingredients: {
-                        include: { ingredient: true }
-                    }
-                }
-            });
+            const preparedProductIds = products
+                .filter((product) => product.requiresRecipe === true)
+                .map((product) => product.id);
+            const activeRecipes = preparedProductIds.length > 0
+                ? await tx.recipe.findMany({
+                      where: { productId: { in: preparedProductIds }, isActive: true },
+                      include: {
+                          ingredients: {
+                              include: { ingredient: true }
+                          }
+                      }
+                  })
+                : [];
             const recipeProducts = new Set<string>();
             const now = new Date();
             for (const recipe of activeRecipes) {
@@ -630,7 +637,7 @@ export const orderRepository = {
                     (recipe.effectiveTo !== null && recipe.effectiveTo <= now) ||
                     recipe.ingredients.some(item => !item.quantityBase.gt(0) ||
                         !item.ingredient.isActive || item.ingredient.deletedAt !== null)) {
-                    throw new HttpError(409, 'Product recipe is invalid or unavailable.');
+                    throw new HttpError(400, 'Sản phẩm pha chế chưa có công thức đang hoạt động hợp lệ.');
                 }
                 recipeProducts.add(recipe.productId);
             }
@@ -657,9 +664,15 @@ export const orderRepository = {
                 const product = productById.get(item.productId);
                 if (!product) throw new Error('Không tìm thấy sản phẩm.');
 
-                const activeRecipe = activeRecipeByProductId.get(item.productId);
-                if (!activeRecipe) {
-                    // Sản phẩm chưa có công thức -> kiểm tra tồn kho legacy Inventory
+                if (product.requiresRecipe === null) {
+                    throw new HttpError(400, `Sản phẩm "${product.name}" chưa được phân loại kho, không thể tạo đơn hàng.`);
+                } else if (product.requiresRecipe === true) {
+                    const activeRecipe = activeRecipeByProductId.get(item.productId);
+                    if (!activeRecipe) {
+                        throw new HttpError(400, `Sản phẩm pha chế "${product.name}" chưa có công thức đang hoạt động.`);
+                    }
+                } else {
+                    // Sản phẩm đóng gói -> kiểm tra tồn kho thành phẩm (Inventory FEFO)
                     const balance = product.inventory ? packagedStockBalance(product.inventory, now) : null;
                     const availableStock = balance?.valid ? balance.available : 0;
                     if (!product.inventory || availableStock < item.quantity) {
@@ -706,15 +719,16 @@ export const orderRepository = {
                     items: {
                         create: input.items.map((item) => {
                             const product = productById.get(item.productId)!;
-                            const activeRecipe = activeRecipeByProductId.get(item.productId);
+                            const isPrepared = product.requiresRecipe === true;
+                            const activeRecipe = isPrepared ? activeRecipeByProductId.get(item.productId) : null;
                             const itemToppings = item.toppings ?? [];
 
                             return {
                                 productId: item.productId,
                                 quantity: item.quantity,
                                 price: product.price,
-                                recipeId: activeRecipe?.id ?? null,
-                                recipeVersion: activeRecipe?.version ?? null,
+                                recipeId: isPrepared ? (activeRecipe?.id ?? null) : null,
+                                recipeVersion: isPrepared ? (activeRecipe?.version ?? null) : null,
                                 consumptionStatus: ConsumptionStatus.PENDING,
                                 toppings:
                                     itemToppings.length > 0
@@ -746,14 +760,17 @@ export const orderRepository = {
                 include: orderInclude
             });
 
-            // Giữ chỗ kho cho từng OrderItem
+            // Giữ chỗ kho cho từng OrderItem theo product.requiresRecipe
             for (const createdItem of order.items) {
                 const product = productById.get(createdItem.productId)!;
-                const activeRecipe = createdItem.recipeId
-                    ? activeRecipeByProductId.get(createdItem.productId)
-                    : null;
 
-                if (activeRecipe) {
+                if (product.requiresRecipe === null) {
+                    throw new HttpError(400, `Sản phẩm "${product.name}" chưa được phân loại kho, không thể tạo đơn hàng.`);
+                } else if (product.requiresRecipe === true) {
+                    const activeRecipe = activeRecipeByProductId.get(createdItem.productId);
+                    if (!activeRecipe) {
+                        throw new HttpError(400, `Sản phẩm pha chế "${product.name}" chưa có công thức đang hoạt động.`);
+                    }
                     // Tính tổng nguyên liệu cần giữ chỗ cho dòng OrderItem này (recipe + toppings)
                     const needMap = new Map<string, { name: string; baseUnit: string; qty: Prisma.Decimal }>();
 

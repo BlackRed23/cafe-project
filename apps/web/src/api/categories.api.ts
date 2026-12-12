@@ -1,10 +1,27 @@
-﻿import { apiClient, unwrapApiField, unwrapApiList } from "./client";
-import type { Category } from "../types/category.types";
+import { apiClient, unwrapApiField, unwrapApiList } from "./client";
+import type {
+  Category,
+  CategoryKind,
+  CreateCategoryPayload,
+  StorefrontCategory,
+  UpdateCategoryPayload,
+} from "../types/category.types";
 
 export const categoriesApi = {
-  getCategories: async (): Promise<Category[]> => {
-    const response = await apiClient.get("/categories");
+  getCategories: async (params?: { kind?: CategoryKind; search?: string }): Promise<Category[]> => {
+    const query: Record<string, string> = {
+      kind: params?.kind ?? "PRODUCT",
+    };
+    if (params?.search && params.search.trim()) {
+      query.search = params.search.trim();
+    }
+    const response = await apiClient.get("/categories", { params: query });
     return unwrapApiList<Category>(response.data, "categories");
+  },
+
+  getStorefrontCategories: async (): Promise<StorefrontCategory[]> => {
+    const response = await apiClient.get("/categories/storefront");
+    return unwrapApiList<StorefrontCategory>(response.data, "categories");
   },
 
   getCategoryById: async (id: string): Promise<Category> => {
@@ -12,12 +29,12 @@ export const categoriesApi = {
     return unwrapApiField<Category>(response.data, "category");
   },
 
-  createCategory: async (payload: Partial<Category>): Promise<Category> => {
+  createCategory: async (payload: CreateCategoryPayload): Promise<Category> => {
     const response = await apiClient.post("/categories", payload);
     return unwrapApiField<Category>(response.data, "category");
   },
 
-  updateCategory: async (id: string, payload: Partial<Category>): Promise<Category> => {
+  updateCategory: async (id: string, payload: UpdateCategoryPayload): Promise<Category> => {
     const response = await apiClient.put(`/categories/${id}`, payload);
     return unwrapApiField<Category>(response.data, "category");
   },

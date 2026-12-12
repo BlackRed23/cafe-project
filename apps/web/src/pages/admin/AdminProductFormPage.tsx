@@ -66,6 +66,9 @@ const LegacyAdminProductFormPage: React.FC = () => {
   const [createdProductId, setCreatedProductId] = useState<string | null>(null);
   const [isFinishingRecipeSetup, setIsFinishingRecipeSetup] = useState(false);
   const [activateAfterRecipe, setActivateAfterRecipe] = useState(false);
+  const persistedRequiresRecipe: boolean | null = createdProductId
+    ? true
+    : (loadedProduct?.requiresRecipe ?? null);
 
   const [errors, setErrors] = useState<ReturnType<typeof validateProduct>>({});
   const [apiError, setApiError] = useState<string | null>(null);
@@ -78,8 +81,8 @@ const LegacyAdminProductFormPage: React.FC = () => {
   useEffect(() => {
     const fetchCategories = async () => {
       try {
-        const data = await categoriesApi.getCategories();
-        setCategories(data);
+        const data = await categoriesApi.getCategories({ kind: "PRODUCT" });
+        setCategories(data.filter((c) => !c.kind || c.kind === "PRODUCT"));
       } catch (err) {
         console.error(err);
         addToast("error", productFailure(err).message);
@@ -210,6 +213,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
 
       if (isEdit && id) {
         const saved = await productsApi.updateProduct(id, { ...payload, expectedUpdatedAt: expectedUpdatedAt! }, selectedImage ?? undefined);
+        setLoadedProduct(saved);
         setExpectedUpdatedAt(saved.updatedAt);
         if (saved.isActive && saved.canSell === false) addToast("warning", "Đã lưu cho phép bán, nhưng sản phẩm đang tạm ngưng: " + saleUnavailableMessage(saved));
       } else if (requiresRecipe === true) {
@@ -281,8 +285,12 @@ const LegacyAdminProductFormPage: React.FC = () => {
     );
   }
 
+  const showRecipePendingNotice = isEdit && !!id && requiresRecipe === true && persistedRequiresRecipe !== true;
+  const showRecipeManager = ((isEdit && !!id) || !!createdProductId) && requiresRecipe === true && persistedRequiresRecipe === true;
+  const hasRecipePanel = showRecipePendingNotice || showRecipeManager;
+
   return (
-    <div className="product-workspace product-form max-w-4xl mx-auto flex flex-col gap-6 pb-12">
+    <div className={`product-workspace product-form ${hasRecipePanel ? "product-form--with-recipe" : "mx-auto"} w-full flex flex-col gap-6 pb-12`}>
       {/* Back link */}
       <div>
         <Link
@@ -294,16 +302,19 @@ const LegacyAdminProductFormPage: React.FC = () => {
         </Link>
       </div>
 
-      <div className="bg-white border border-slate-200/80 rounded-2xl shadow-sm overflow-hidden">
+      <div className={hasRecipePanel ? "product-form-split" : undefined}>
+      <div className="min-w-0 bg-white border border-slate-200/80 rounded-xl shadow-sm overflow-hidden">
         {/* Card Header */}
         <div className="px-6 py-5 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
           <div>
             <h3 className="text-lg font-bold text-slate-800">
               {isEdit ? "Cập nhật sản phẩm" : "Thêm sản phẩm mới"}
             </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              {isEdit ? "Chỉnh sửa thông tin sản phẩm & công thức giá vốn" : "Điền thông tin để thêm sản phẩm vào hệ thống"}
-            </p>
+            {!isEdit && (
+              <p className="text-xs text-slate-400 mt-0.5">
+                Điền thông tin để thêm sản phẩm vào hệ thống
+              </p>
+            )}
           </div>
           {isEdit && (
             <div className="text-right">
@@ -480,12 +491,21 @@ const LegacyAdminProductFormPage: React.FC = () => {
 
             <div>
               <label htmlFor="product-recipe-class" className="ds-label">Phân loại công thức</label>
-              <select id="product-recipe-class" value={requiresRecipe === null ? 'unreviewed' : String(requiresRecipe)} onChange={e => setRequiresRecipe(e.target.value === 'unreviewed' ? null : e.target.value === 'true')} aria-invalid={!!errors.requiresRecipe} aria-describedby="product-recipe-help">
+              <select id="product-recipe-class" value={requiresRecipe === null ? 'unreviewed' : String(requiresRecipe)} onChange={e => setRequiresRecipe(e.target.value === 'unreviewed' ? null : e.target.value === 'true')} aria-invalid={!!errors.requiresRecipe} aria-describedby={errors.requiresRecipe ? "product-recipe-help" : undefined}>
                 <option value="unreviewed" disabled={requiresRecipe !== null}>Chưa đánh giá</option>
                 <option value="true">Cần công thức</option>
                 <option value="false">Không cần công thức</option>
               </select>
-              <p id="product-recipe-help" className="product-help">{errors.requiresRecipe || 'Chưa đánh giá không đồng nghĩa với không cần công thức. Sản phẩm cần công thức phải có đúng một công thức hợp lệ trước khi bật bán.'}</p>
+              {errors.requiresRecipe && <p id="product-recipe-help" className="product-help">{errors.requiresRecipe}</p>}
+              {isEdit && loadedProduct && loadedProduct.requiresRecipe !== null && requiresRecipe !== loadedProduct.requiresRecipe && (
+                <div className="mt-2">
+                  <Alert tone="warning" title="Thay đổi loại sản phẩm">
+                    {requiresRecipe === false
+                      ? "Chuyển từ sản phẩm pha chế sang sản phẩm đóng gói sẽ bị chặn nếu vẫn còn công thức đang kích hoạt hoặc đơn hàng chưa hoàn tất đang tham chiếu công thức."
+                      : "Chuyển từ sản phẩm đóng gói sang sản phẩm pha chế sẽ bị chặn nếu kho thành phẩm còn tồn vật lý, tồn giữ chỗ, lô hàng còn tồn hoặc yêu cầu/đơn mua hàng mở."}
+                  </Alert>
+                </div>
+              )}
             </div>
             {/* Active toggle */}
             <div className="flex items-center gap-3 p-4 bg-slate-50 rounded-xl border border-slate-100">
@@ -507,18 +527,20 @@ const LegacyAdminProductFormPage: React.FC = () => {
                 {isActive ? "Cho phép bán" : "Ngưng bán"}
               </span>
             </div>
+            {requiresRecipe === true && persistedRequiresRecipe !== true && (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                {isEdit
+                  ? "Sản phẩm pha chế chỉ được bật bán sau khi đã lưu phân loại và có công thức đang hoạt động. Nếu chưa có công thức, hãy tắt trạng thái Đang bán trước khi bấm Cập nhật sản phẩm."
+                  : "Sản phẩm pha chế mới sẽ được lưu ở trạng thái ngưng bán trước để bạn tạo công thức hợp lệ rồi mới bật bán."}
+              </p>
+            )}
             {isActive && loadedProduct?.saleUnavailableReason && <Alert tone="warning" title="Sản phẩm chưa thể bán">{saleUnavailableMessage(loadedProduct)}. Hệ thống sẽ tự cho phép bán khi đủ điều kiện và ADMIN vẫn bật bán.</Alert>}
 
             {/* Additional details section */}
             <div className="pt-6 border-t border-slate-200/80 space-y-5">
-              <div>
-                <h4 className="text-base font-bold text-slate-900 font-serif">
-                  Thông tin chi tiết sản phẩm (không bắt buộc)
-                </h4>
-                <p className="text-xs text-slate-500 mt-1">
-                  Bổ sung các thông tin mở rộng giúp khách hàng hiểu rõ hơn về nguồn gốc, cách sử dụng và bảo quản sản phẩm.
-                </p>
-              </div>
+              <h4 className="text-base font-bold text-slate-900 font-serif">
+                Thông tin chi tiết sản phẩm (không bắt buộc)
+              </h4>
 
               <div className="grid md:grid-cols-2 gap-5">
                 <div>
@@ -613,7 +635,28 @@ const LegacyAdminProductFormPage: React.FC = () => {
         </div>
       </div>
 
-      {((isEdit && id) || createdProductId) && <RecipeManager key={createdProductId ?? id} productId={createdProductId ?? id!} productName={name} disabled={isLoading || isSaved && !createdProductId} onBusyChange={setIsSavingRecipe} onChanged={isEdit ? () => setNeedsReload(true) : undefined} onRecipeSaved={createdProductId ? handleRecipeSaved : undefined} />}
+      {showRecipePendingNotice && (
+        <section className="recipe-manager min-w-0" aria-label={`Công thức — ${name}`}>
+          <Alert tone="warning" title="Cần lưu sản phẩm trước khi tạo công thức">
+            Hãy tắt trạng thái Đang bán (nếu chưa có công thức) và bấm Lưu sản phẩm trước, sau đó tạo công thức rồi bật bán lại.
+          </Alert>
+        </section>
+      )}
+
+      {showRecipeManager && (
+        <RecipeManager
+          key={createdProductId ?? id}
+          productId={createdProductId ?? id!}
+          productName={name}
+          requiresRecipe={persistedRequiresRecipe}
+          layout="stacked"
+          disabled={isLoading || (isSaved && !createdProductId)}
+          onBusyChange={setIsSavingRecipe}
+          onChanged={isEdit ? () => setNeedsReload(true) : undefined}
+          onRecipeSaved={createdProductId ? handleRecipeSaved : undefined}
+        />
+      )}
+      </div>
 
       <ConfirmDialog isOpen={confirmReload} onClose={() => setConfirmReload(false)} onConfirm={() => window.location.reload()} title="Tải lại sản phẩm?" message="Nội dung chưa lưu sẽ bị thay thế bằng dữ liệu mới nhất. Hãy sao chép nội dung cần giữ trước khi tiếp tục." confirmText="Tải lại" />
 

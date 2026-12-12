@@ -46,7 +46,13 @@
 .product-workspace .ds-table th { background: var(--product-soft); color: var(--product-muted); white-space: nowrap; font-size: 0.6875rem; letter-spacing: 0.04em; }
 .product-workspace .ds-table :is(th, td) { padding: 1rem; border-color: var(--product-line); }
 .product-workspace .ds-table td { vertical-align: middle; }
-.product-form { max-width: 64rem; }
+.product-form { max-width: 60rem; width: 100%; }
+.product-form--with-recipe { max-width: 100%; width: 100%; }
+.product-form-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.product-form-split > *, .product-form .grid > * { min-width: 0; }
+@media (min-width: 1024px) {
+  .product-form-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
 .product-form > div > div:first-child { flex-wrap: wrap; gap: 1rem; }
 .product-form fieldset { min-width: 0; }
 @media (prefers-color-scheme: dark) {

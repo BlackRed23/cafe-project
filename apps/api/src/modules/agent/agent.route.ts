@@ -9,7 +9,11 @@ import {
     recommendReorder,
     scanInventory
 } from './agent.controller';
-import { recommendReorderSchema, scanInventorySchema } from './agent.validator';
+import { recommendReorderSchema, scanInventorySchema, startInventoryAnalysisSchema } from './agent.validator';
+import {
+    readPackagedInventoryAnalysisSnapshot,
+    readPreparedInventoryAnalysisSnapshot
+} from './inventory-analysis-evidence.service';
 import { createPurchaseProposalRouter } from './purchase-proposal.route';
 import { requireProposalService } from './purchase-proposal.route';
 import { purchaseProposalService } from './purchase-proposal.service';
@@ -27,8 +31,16 @@ import { authorizeRestrictedAgentRead } from './agent-read-attestation';
 import { authorizeRestrictedAgentProductRead } from './agent-read-attestation';
 import { createHash } from 'node:crypto';
 import { readAutomaticPurchasePlan } from '../purchase/automatic-purchase-draft.service';
-import { procurementBatchSchema, procurementCommitSchema, readProcurementBatch, commitProcurementBatch } from '../purchase/automatic-purchase-draft.service';
-import { aiPurchaseProposalStatusViaAgentService, proposePurchasesViaAgentService } from './agent.client';
+import { procurementBatchSchema, procurementCommitSchema, readProcurementBatch, commitProcurementBatch, reconcileProcurementCommit } from '../purchase/automatic-purchase-draft.service';
+import {
+    aiPurchaseProposalStatusViaAgentService,
+    proposePurchasesViaAgentService,
+    retryFailedPurchaseScanViaAgentService,
+    excludeFailedPurchaseScanViaAgentService,
+    startInventoryAnalysisViaAgentService,
+    getInventoryAnalysisStatusViaAgentService,
+    retryFailedInventoryAnalysisViaAgentService
+} from './agent.client';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
 
 const router = Router();
@@ -82,6 +94,17 @@ router.post('/internal/procurement-milp/snapshot', requireProposalService,
         if (!parsed.success) throw new HttpError(400, 'Phạm vi tối ưu không hợp lệ.');
         const authorities = await procurementAuthorities(req, parsed.data);
         sendSuccess(res, 200, 'Đã đọc dữ liệu tối ưu.', await readProcurementBatch(parsed.data, authorities));
+    }));
+router.get('/internal/procurement-milp/reconcile', requireProposalService,
+    asyncHandler(async (req, res) => {
+        const query = z.strictObject({
+            idempotencyKey: z.string().min(1).max(200).optional(),
+            scanSessionId: z.string().min(1).max(200).optional()
+        }).safeParse(req.query);
+        if (!query.success || (!query.data.idempotencyKey && !query.data.scanSessionId)) {
+            throw new HttpError(400, 'Tham số đối soát không hợp lệ.');
+        }
+        sendSuccess(res, 200, 'Kết quả đối soát PR.', await reconcileProcurementCommit(query.data));
     }));
 router.post('/internal/procurement-milp/commit', requireProposalService,
     asyncHandler(async (req, res) => {
@@ -195,12 +218,84 @@ router.get('/internal/ingredients/:ingredientId/reconcile-purchase-demand', requ
             await reconcilePurchaseDemand(req.params.ingredientId));
     }));
 
+// Isolated read-only inventory analysis snapshots (P0: zero purchasing module access).
+const internalInventoryAnalysisSnapshotQuery = z.strictObject({
+    actorId: z.string().trim().min(1).max(120),
+    ids: z.string().max(4000).optional()
+});
+const parseIdList = (raw?: string): string[] | undefined => {
+    if (!raw || !raw.trim()) return undefined;
+    const list = raw.split(',').map(v => v.trim()).filter(Boolean);
+    if (list.some(id => !/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(id))) {
+        throw new HttpError(400, 'Danh sách mã mặt hàng không hợp lệ.');
+    }
+    return list;
+};
+router.get('/internal/inventory-analysis/packaged/snapshot', requireProposalService,
+    asyncHandler(async (req, res) => {
+        const parsed = internalInventoryAnalysisSnapshotQuery.safeParse(req.query);
+        if (!parsed.success) throw new HttpError(400, 'INVALID_AGENT_READ_PRINCIPAL');
+        const actor = await prisma.user.findUnique({ where: { id: parsed.data.actorId }, select: { role: true, isActive: true } });
+        if (!actor?.isActive || actor.role !== 'ADMIN') throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
+        sendSuccess(res, 200, 'Verified packaged inventory analysis snapshot; read only.',
+            await readPackagedInventoryAnalysisSnapshot(parseIdList(parsed.data.ids)));
+    }));
+router.get('/internal/inventory-analysis/prepared/snapshot', requireProposalService,
+    asyncHandler(async (req, res) => {
+        const parsed = internalInventoryAnalysisSnapshotQuery.safeParse(req.query);
+        if (!parsed.success) throw new HttpError(400, 'INVALID_AGENT_READ_PRINCIPAL');
+        const actor = await prisma.user.findUnique({ where: { id: parsed.data.actorId }, select: { role: true, isActive: true } });
+        if (!actor?.isActive || actor.role !== 'ADMIN') throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
+        sendSuccess(res, 200, 'Verified prepared inventory analysis snapshot; read only.',
+            await readPreparedInventoryAnalysisSnapshot(parseIdList(parsed.data.ids)));
+    }));
+
+// Dedicated ADMIN-only background Inventory Analysis endpoints (strictly separated from purchasing).
+router.post('/inventory-analysis/packaged', ...adminOnly, validateBody(startInventoryAnalysisSchema),
+    asyncHandler(async (req: AuthenticatedRequest, res) => {
+        const body = req.body as { productIds?: string[] };
+        sendSuccess(res, 202, 'Đã tiếp nhận phiên phân tích kho sản phẩm đóng gói.',
+            await startInventoryAnalysisViaAgentService('PACKAGED_INVENTORY_ANALYSIS', { productIds: body.productIds }, req.user!.id));
+    }));
+router.post('/inventory-analysis/prepared', ...adminOnly, validateBody(startInventoryAnalysisSchema),
+    asyncHandler(async (req: AuthenticatedRequest, res) => {
+        const body = req.body as { ingredientIds?: string[] };
+        sendSuccess(res, 202, 'Đã tiếp nhận phiên phân tích kho nguyên liệu và khả năng pha chế.',
+            await startInventoryAnalysisViaAgentService('PREPARED_INVENTORY_ANALYSIS', { ingredientIds: body.ingredientIds }, req.user!.id));
+    }));
+router.get('/inventory-analysis/status', ...adminOnly,
+    asyncHandler(async (req: AuthenticatedRequest, res) => {
+        const parsed = z.strictObject({
+            purpose: z.enum(['PACKAGED_INVENTORY_ANALYSIS', 'PREPARED_INVENTORY_ANALYSIS']).optional(),
+            sessionId: z.string().regex(/^inv_[0-9]+_[a-f0-9]{16}$/).optional()
+        }).safeParse(req.query);
+        if (!parsed.success || (!parsed.data.purpose && !parsed.data.sessionId)) {
+            throw new HttpError(400, 'Tham số truy vấn phiên phân tích kho không hợp lệ.');
+        }
+        sendSuccess(res, 200, 'Trạng thái phiên phân tích kho.',
+            await getInventoryAnalysisStatusViaAgentService(req.user!.id, parsed.data));
+    }));
+router.post('/inventory-analysis/:sessionId/retry-failed', ...adminOnly,
+    asyncHandler(async (req: AuthenticatedRequest, res) => {
+        if (!/^inv_[0-9]+_[a-f0-9]{16}$/.test(req.params.sessionId)) {
+            throw new HttpError(400, 'Mã phiên phân tích kho không hợp lệ.');
+        }
+        sendSuccess(res, 202, 'Đã đưa các mặt hàng thất bại vào hàng đợi phân tích lại.',
+            await retryFailedInventoryAnalysisViaAgentService(req.params.sessionId, req.user!.id));
+    }));
+
 router.get('/logs', ...canView, asyncHandler(getLogs));
 router.get('/ai-purchase-proposal', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) => {
-    sendSuccess(res, 200, 'Trạng thái đề xuất nhập hàng từ AI.', await aiPurchaseProposalStatusViaAgentService(req.user!.id));
+    sendSuccess(res, 200, 'Trạng thái đề xuất nhập hàng từ AI.', await aiPurchaseProposalStatusViaAgentService(req.user!.id, typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined));
 }));
 router.post('/ai-purchase-proposal', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) => {
-    sendSuccess(res, 200, 'Kết quả đề xuất nhập hàng từ AI.', await proposePurchasesViaAgentService(req.user!.id));
+    sendSuccess(res, 202, 'Kết quả đề xuất nhập hàng từ AI.', await proposePurchasesViaAgentService(req.user!.id));
+}));
+router.post('/ai-purchase-proposal/:sessionId/retry-failed', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) => {
+    sendSuccess(res, 200, 'Đã đưa các mặt hàng lỗi kỹ thuật vào hàng đợi thử lại.', await retryFailedPurchaseScanViaAgentService(req.params.sessionId, req.user!.id));
+}));
+router.post('/ai-purchase-proposal/:sessionId/exclude-failed', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) => {
+    sendSuccess(res, 200, 'Đã loại các mặt hàng lỗi kỹ thuật và tiếp tục tổng hợp phần còn lại.', await excludeFailedPurchaseScanViaAgentService(req.params.sessionId, req.user!.id));
 }));
 router.post('/scan-inventory', ...adminOnly, validateBody(scanInventorySchema), asyncHandler(scanInventory));
 router.post('/recommend-reorder', ...adminOnly, validateBody(recommendReorderSchema), asyncHandler(recommendReorder));

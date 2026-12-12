@@ -186,10 +186,17 @@ const ensureProductExists = async (id: string, includeInactive = false): Promise
 };
 
 const ensureCategoryExists = async (categoryId: string): Promise<void> => {
-    const exists = await productRepository.categoryExists(categoryId);
+    const category = await productRepository.findCategoryById(categoryId);
 
-    if (!exists) {
-        throw new HttpError(404, 'Category not found.');
+    if (!category) {
+        throw new HttpError(404, 'Không tìm thấy danh mục sản phẩm.');
+    }
+
+    if (category.kind !== 'PRODUCT') {
+        throw new HttpError(
+            400,
+            'Sản phẩm chỉ được gán vào danh mục sản phẩm (PRODUCT), không thể gán vào danh mục nguyên liệu.'
+        );
     }
 };
 

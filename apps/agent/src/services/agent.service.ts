@@ -9,6 +9,13 @@ import { fixAgentLogDisplayOutput, fixVietnameseMojibakeText } from '../utils/te
 import { calculateReorderPoint, DELAY_BUFFER_DAYS, SAFETY_BUFFER_DAYS } from '../utils/inventory.utils';
 import { replenishmentPlan } from '../workflows/planning/replenishment';
 import { pendingPurchaseReason } from '../workflows/orchestration/pending-purchase-graph';
+import { enqueuePurchaseScan, getPurchaseScanStatus, scanTargetKey,
+    acquireSyncScanLock, renewSyncScanLock, releaseSyncScanLock, type ScanTarget,
+    type PurchaseScanItem, type PurchaseScanRequest, type ScanExecution } from './purchase-scan-session';
+import { getScanConfig } from '../config/scan-config';
+import { isTechnicalScanFailure } from './scan-error-classifier';
+import { tryReuseCachedAnalysis, saveCachedItemAnalysis } from './scan-item-cache';
+import { clearSessionRetryBudget } from '../integrations/llm/provider-gate';
 
 export type ScanInventoryScope = 'ALL' | 'PRODUCT' | 'INGREDIENT';
 
@@ -499,28 +506,10 @@ const notificationForAgentFailed = (): AgentNotification => ({
 });
 
 
-let activeScanSessionId: string | null = null;
-let activeTriggerType: string | null = null;
-let activeScanStartedAt: number | null = null;
 
 let lastManualScanAt: number = 0;
 const MANUAL_SCAN_COOLDOWN_MS = 60 * 1000;
-const AI_PURCHASE_COOLDOWN_MS = 5 * 60 * 1000;
-const AI_PURCHASE_LOCK = 'agent:manual-ai-purchase-proposal';
-const AI_PURCHASE_COMPLETED = 'AI_PURCHASE_PROPOSAL_COMPLETED';
-
-async function aiPurchaseCooldown(tx: Prisma.TransactionClient) {
-    const last = await tx.agentLog.findFirst({ where: { action: AI_PURCHASE_COMPLETED },
-        orderBy: { triggered_at: 'desc' }, select: { triggered_at: true } });
-    return last ? Math.max(0, Math.ceil((last.triggered_at.getTime() + AI_PURCHASE_COOLDOWN_MS - Date.now()) / 1000)) : 0;
-}
-
-async function tryAiPurchaseLock(tx: Prisma.TransactionClient) {
-    const [row] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtextextended(${AI_PURCHASE_LOCK}, 0)) AS locked`;
-    return row?.locked === true;
-}
-
-const INVENTORY_PROVIDER_RETRY_CODES = new Set(['PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE']);
+// Provider retries are handled centrally in integrations/llm/provider-gate.ts
 const inventoryScanFailureText = (code: string): string => {
     switch (code) {
         case 'PROVIDER_TIMEOUT': return 'Mô hình AI không phản hồi trong thời gian cho phép. Chưa xác minh được mặt hàng.';
@@ -542,45 +531,23 @@ const inventoryScanFailureText = (code: string): string => {
 };
 
 export const agentService = {
-    async aiPurchaseProposalStatus(userId?: string) {
+    async aiPurchaseProposalStatus(userId?: string, sessionId?: string) {
         await requireAgentUser(userId, ['ADMIN']);
-        return prisma.$transaction(async tx => {
-            const locked = await tryAiPurchaseLock(tx);
-            return { running: !locked || Boolean(activeScanSessionId), cooldownRemainingSeconds: await aiPurchaseCooldown(tx) };
-        });
+        return getPurchaseScanStatus(sessionId);
     },
-    async proposePurchases(userId?: string) {
+    async proposePurchases(userId?: string, request: PurchaseScanRequest = { scope: 'ALL' }) {
         const actor = await requireAgentUser(userId, ['ADMIN']);
-        return prisma.$transaction(async tx => {
-            if (!await tryAiPurchaseLock(tx)) return { results: [], createdPurchaseRequests: [],
-                activeScanSessionId: 'ai-purchase-running', agentWarning: 'Đang có phiên đề xuất nhập hàng từ AI.' };
-            const remaining = await aiPurchaseCooldown(tx);
-            if (remaining > 0) return { results: [], createdPurchaseRequests: [], cooldownRemainingSeconds: remaining };
-            const result = await agentService.scanInventory({ scope: 'ALL', createPendingPurchaseRequests: true,
-                triggerType: 'MANUAL_ADMIN_SCAN', sourceType: 'AI_PURCHASE_PROPOSAL' }, actor, true).catch(async () => {
-                await tx.agentLog.create({ data: { action: AI_PURCHASE_COMPLETED, result: 'FAILED', createdBy: actor, triggered_at: new Date(),
-                    reference_type: 'AgentScan', output: JSON.stringify({ sessionStatus: 'SCAN_FAILED', cooldownSeconds: 300 }) } });
-                return { results: [], createdPurchaseRequests: [], cooldownRemainingSeconds: 300,
-                    agentWarning: 'Phiên đề xuất không hoàn tất. Kiểm tra nhật ký trước khi thử lại sau 5 phút.' };
-            });
-            // Partial scans (missing supplier, blocked purchase, etc.) still
-            // consume the manual AI proposal slot. Do not allow immediate retries.
-            if (!('scanSessionId' in result) || !result.scanSessionId) return result;
-            await tx.agentLog.create({ data: { action: AI_PURCHASE_COMPLETED, result: result.sessionStatus === 'PURCHASE_SCAN_COMPLETED' ? 'SUCCESS' : 'SKIPPED', createdBy: actor, triggered_at: new Date(),
-                reference_type: 'AgentScan', reference_id: result.scanSessionId,
-                output: JSON.stringify({ scanSessionId: result.scanSessionId, sessionStatus: result.sessionStatus, cooldownSeconds: 300 }) } });
-            return { ...result, cooldownRemainingSeconds: 300 };
-        }, { maxWait: 5000, timeout: 1800000 });
+        return enqueuePurchaseScan(actor, request);
     },
-    async scanInventory(input: ScanInventoryInput = { triggerType: 'MANUAL_SCAN' }, userId?: string, aiPurchaseProposal = false) {
+    async scanInventory(input: ScanInventoryInput = { triggerType: 'MANUAL_SCAN' }, userId?: string, execution?: ScanExecution) {
         userId = await requireAgentUser(userId);
         const triggerType = input.triggerType || 'MANUAL_SCAN';
         const createPending = input.createPendingPurchaseRequests === true;
-        if (createPending && (triggerType !== 'MANUAL_ADMIN_SCAN' || input.inventoryObservationOnly))
+        if (createPending && (triggerType !== 'MANUAL_ADMIN_SCAN' || input.inventoryObservationOnly || !execution))
             throw new AgentHttpError(403, 'Chỉ quản lý được yêu cầu quét và lập yêu cầu nhập chờ duyệt.');
         const settings = await getAgentSettings();
 
-        if (!aiPurchaseProposal && triggerType === 'MANUAL_ADMIN_SCAN' && input.scanBatch !== true) {
+        if (!execution && triggerType === 'MANUAL_ADMIN_SCAN' && input.scanBatch !== true) {
             const now = Date.now();
             if (lastManualScanAt > 0 && now - lastManualScanAt < MANUAL_SCAN_COOLDOWN_MS) {
                 const remaining = Math.ceil((MANUAL_SCAN_COOLDOWN_MS - (now - lastManualScanAt)) / 1000);
@@ -593,30 +560,39 @@ export const agentService = {
             }
         }
 
-        if (activeScanSessionId) {
-            return {
-                results: [],
-                createdPurchaseRequests: [],
-                activeScanSessionId,
-                activeTriggerType,
-                startedAt: activeScanStartedAt,
-                agentWarning: `AI Agent đang quét tồn kho, vui lòng chờ hoàn tất.`
-            };
-        }
-
-        const scanSessionId = `scan_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-        activeScanSessionId = scanSessionId;
-        activeTriggerType = triggerType;
-        activeScanStartedAt = Date.now();
-        if (!aiPurchaseProposal && triggerType === 'MANUAL_ADMIN_SCAN') {
-            lastManualScanAt = Date.now();
+        const scanSessionId = execution?.id ?? `scan_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        const scanStartedAtMs = Date.now();
+        // Single-flight across processes: DB lock row + renewable lease, no in-memory session state.
+        let syncHeartbeat: ReturnType<typeof setInterval> | undefined;
+        let syncLockHeld = false;
+        if (!execution) {
+            const lock = await acquireSyncScanLock(scanSessionId, triggerType);
+            if (!lock.acquired) {
+                return {
+                    results: [],
+                    createdPurchaseRequests: [],
+                    activeScanSessionId: lock.activeScanSessionId,
+                    activeTriggerType: lock.activeTriggerType,
+                    startedAt: lock.startedAt,
+                    agentWarning: `AI Agent đang quét tồn kho, vui lòng chờ hoàn tất.`
+                };
+            }
+            syncLockHeld = true;
+            syncHeartbeat = setInterval(() => {
+                void renewSyncScanLock(scanSessionId).catch(error =>
+                    logger.warn(`[AgentScan] lease renew failed | sessionId=${scanSessionId} | ${error instanceof Error ? error.message : 'FAILED'}`));
+            }, getScanConfig().heartbeatIntervalMs);
+            syncHeartbeat.unref?.();
+            if (triggerType === 'MANUAL_ADMIN_SCAN') {
+                lastManualScanAt = Date.now();
+            }
         }
 
         let sessionLog;
         try {
             const scanStartedAt = new Date();
             logger.info(`[AgentScan] SESSION START | sessionId=${scanSessionId} | trigger=${triggerType} | sourceType=${input.sourceType} | sourceId=${input.sourceId}`);
-            sessionLog = await agentRepository.createLog({
+            sessionLog = execution ? { id: execution.logId } : await agentRepository.createLog({
                 action: 'SCAN_INVENTORY_SESSION',
                 input: JSON.stringify({ scanSessionId, triggerType, ...(createPending ? { createPendingPurchaseRequests: true } : {}), sourceType: input.sourceType, sourceId: input.sourceId, productIds: input.productIds, startedAt: scanStartedAt.toISOString() }),
                 output: JSON.stringify({ scanSessionId }),
@@ -640,12 +616,12 @@ export const agentService = {
                 });
 
                 await agentRepository.updateLog(sessionLog.id, {
-                    result: input.scope === 'PRODUCT' ? 'SKIPPED' : 'SUCCESS',
+                    result: createPending || input.scope === 'PRODUCT' ? 'SKIPPED' : 'SUCCESS',
                     reasoning: input.scope === 'PRODUCT' ? 'AI đang tắt; lượt đối chiếu sản phẩm đóng gói chưa chạy.' : 'AI Agent đã quét xong tồn kho (nhưng đang bị tắt).',
                     output: JSON.stringify({
                         scanSessionId,
                         finishedAt: new Date().toISOString(),
-                        durationMs: Date.now() - (activeScanStartedAt || Date.now()),
+                        durationMs: Date.now() - scanStartedAtMs,
                         totalChecked: 0,
                         createdPurchaseRequestCount: 0,
                         skippedDuplicateCount: 0,
@@ -655,15 +631,12 @@ export const agentService = {
                     })
                 });
 
-                activeScanSessionId = null;
-                activeTriggerType = null;
-                activeScanStartedAt = null;
 
                 const productFailures = input.scope === 'PRODUCT' ? (input.productIds ?? []).map(productId => ({
                     productId, reason: 'AI_DISABLED'
                 })) : [];
                 return { results: [toLogDto(log)], createdPurchaseRequests: [], scanSessionId,
-                    sessionStatus: input.scope === 'PRODUCT' ? 'AI_DISABLED' : 'SUCCESS',
+                    sessionStatus: createPending || input.scope === 'PRODUCT' ? 'AI_DISABLED' : 'SUCCESS',
                     ...(input.scope === 'PRODUCT' ? { productGraph: { id: scanSessionId, products: [],
                         classifications: [], registeredBackendReads: 0, checkpointDurable: false,
                         auditDurable: true, evaluated: false, llmSelected: false, failures: productFailures } } : {}),
@@ -676,41 +649,48 @@ export const agentService = {
                 const { pendingPurchaseReason } =
                     await import('../workflows/orchestration/pending-purchase-graph');
                 const { runOptimizedPendingBatch, procurementKey } = await import('../workflows/orchestration/optimized-purchase-batch');
-                type PurchaseScanOutcome = import('../workflows/orchestration/optimized-purchase-batch').ProcurementOutcome;
                 type ProcurementReadSource = import('../workflows/orchestration/optimized-purchase-batch').ProcurementReadSource;
                 try {
-                    if (process.env.AGENT_GRAPH_READONLY !== 'YES' || process.env.AGENT_GRAPH_PG_READONLY !== 'YES' ||
-                        process.env.AGENT_GRAPH_LLM_READ_PLANNER !== 'YES')
+                    if (!getScanConfig().orchestratorGraphEnabled)
                         throw new AgentHttpError(409, 'Chưa bật đầy đủ cấu hình phân tích tồn kho bằng AI.');
                     const scope = input.scope ?? 'ALL';
-                    const explicitItems = Boolean(input.ingredientIds?.length || input.productIds?.length);
-                    const { inventoryScanCandidates } = await import('./restricted-analysis');
-                    const candidates = explicitItems ? undefined : await inventoryScanCandidates(scope);
-                    const [ingredients, products] = candidates ? [[], []] : await Promise.all([
-                        scope === 'PRODUCT' ? [] : prisma.ingredient.findMany({
-                            where: { isActive: true, deletedAt: null, ...(input.ingredientIds?.length ?
-                                { id: { in: input.ingredientIds } } : {}) }, select: { id: true, name: true },
-                            orderBy: { id: 'asc' } }),
-                        scope === 'INGREDIENT' ? [] : prisma.product.findMany({
-                            where: { isActive: true, requiresRecipe: false, deletedAt: null,
-                                pendingDeleteUntil: null, inventory: { isNot: null }, ...(input.productIds?.length ?
-                                    { id: { in: input.productIds } } : {}) }, select: { id: true, name: true },
-                            orderBy: { id: 'asc' } })
-                    ]);
-                    const targets = candidates?.targets ?? [...ingredients.map(row => ({ ...row, kind: 'INGREDIENT' as const })),
-                        ...products.map(row => ({ ...row, kind: 'PRODUCT' as const }))];
-                    const skippedSafe = candidates?.skippedSafe ?? 0;
-                    type ScanItem = { id: string; name: string; kind: 'INGREDIENT' | 'PRODUCT';
-                        verified: boolean; graphId?: string; reason?: string; reasonCode?: string;
-                        attempts: number; previousGraphId?: string;
-                        purchase?: PurchaseScanOutcome;
-                        stock?: { physical: string; reserved: string; available: string; threshold: string;
-                            shortage: string; unit: string; batchCount: number; expired: string;
-                            qualityHold?: string; nearExpiry: boolean; supplierCount?: number;
-                            openPurchaseRequestCount?: number } };
-                    const items: ScanItem[] = [];
-                    const pendingReads: ProcurementReadSource[] = [];
+                    const { inventoryScanCandidates, resolveScanTargets, hasExplicitScanIds } = await import('./restricted-analysis');
+                    const requestedIds = { ingredientIds: input.ingredientIds, productIds: input.productIds };
+                    const explicitItems = hasExplicitScanIds(requestedIds);
+                    let targets: ScanTarget[];
+                    let skippedSafe: number;
+                    if (execution?.targets) {
+                        targets = execution.targets;
+                        skippedSafe = execution.skippedSafe;
+                    } else if (explicitItems) {
+                        // Explicit IDs: load only those IDs; a kind without IDs yields 0 items.
+                        const [ingredients, products] = await Promise.all([
+                            input.ingredientIds?.length ? prisma.ingredient.findMany({
+                                where: { isActive: true, deletedAt: null, id: { in: [...new Set(input.ingredientIds)] } },
+                                select: { id: true, name: true }, orderBy: { id: 'asc' } }) : [],
+                            input.productIds?.length ? prisma.product.findMany({
+                                where: { isActive: true, requiresRecipe: false, deletedAt: null, pendingDeleteUntil: null,
+                                    inventory: { isNot: null }, id: { in: [...new Set(input.productIds)] } },
+                                select: { id: true, name: true }, orderBy: { id: 'asc' } }) : []
+                        ]);
+                        targets = resolveScanTargets(scope, requestedIds, [
+                            ...ingredients.map(row => ({ ...row, kind: 'INGREDIENT' as const })),
+                            ...products.map(row => ({ ...row, kind: 'PRODUCT' as const }))]);
+                        skippedSafe = 0;
+                    } else {
+                        const candidates = await inventoryScanCandidates(scope);
+                        targets = resolveScanTargets(scope, requestedIds, candidates.targets);
+                        skippedSafe = candidates.skippedSafe;
+                    }
+                    if (execution && !execution.targets && explicitItems &&
+                        targets.length !== new Set(input.ingredientIds ?? []).size + new Set(input.productIds ?? []).size)
+                        throw new AgentHttpError(400, 'Một số mặt hàng không thuộc phạm vi quét hoặc không còn hoạt động.');
+                    await execution?.initialize(targets, skippedSafe);
+                    type ScanItem = PurchaseScanItem;
+                    const items: ScanItem[] = new Array(targets.length);
+                    const pendingReads = new Map<string, ProcurementReadSource>();
                     const observe = async (target: typeof targets[number], childSession: string): Promise<ScanItem> => {
+                        pendingReads.delete(scanTargetKey(target));
                         let readItem: ScanItem | undefined;
                         try {
                             const graph = target.kind === 'PRODUCT'
@@ -759,7 +739,7 @@ export const agentService = {
                                 ...(reasonCode ? { reasonCode, reason: inventoryScanFailureText(reasonCode) } : {}) };
                             if (!createPending || !verified || !stock) return readItem;
                             if (Number(stock.available) > Number(stock.threshold) &&
-                                !stock.openPurchaseRequestCount && graph.purchasePlan?.decision !== 'EXISTING') {
+                                stock.openPurchaseRequestCount === 0 && graph.purchasePlan?.decision !== 'EXISTING') {
                                 readItem.purchase = { state: 'NOT_NEEDED', reasonCode: 'NO_SHORTAGE',
                                     reason: pendingPurchaseReason('NO_SHORTAGE') };
                             } else if (graph.status !== 'SUCCEEDED' || !graph.purchasePlan ||
@@ -768,7 +748,7 @@ export const agentService = {
                                 readItem.purchase = { state: 'BLOCKED', reasonCode: code, reason: pendingPurchaseReason(code) };
                             } else {
                                 // Collect all verified reads before optimizing supplier-level costs.
-                                pendingReads.push({
+                                pendingReads.set(target.kind + ':' + target.id, {
                                     graphId: graph.graphId, auditId: graph.log.id, scanSessionId: childSession,
                                     plan: graph.purchasePlan
                                 });
@@ -781,7 +761,7 @@ export const agentService = {
                                 return readItem;
                             }
                             await logLiveGraphHold(userId, childSession, error);
-                            const reasonCode = error instanceof Error && ['STALE_CONTEXT', 'FORBIDDEN',
+                            const reasonCode = error instanceof Error && ['PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE', 'STALE_CONTEXT', 'FORBIDDEN',
                                 'NOT_FOUND', 'ANOMALOUS_INVENTORY', 'INVALID_INVENTORY_SCOPE',
                                 'INVALID_GRAPH_CHECKPOINT'].includes(error.message)
                                 ? error.message : 'INVENTORY_OBSERVATION_UNVERIFIED';
@@ -789,34 +769,96 @@ export const agentService = {
                                 reason: inventoryScanFailureText(reasonCode) };
                         }
                     };
-                    for (const [index, target] of targets.entries()) {
-                        items.push(await observe(target, scanSessionId + '_' + index));
-                    }
-                    // Finish the initial pass first. Retry only temporary provider
-                    // failures, at most once, with a fresh graph and source reads.
-                    // Keep the original failure audit; never retry denied/invalid
-                    // tools or claim success based on a cached observation.
-                    const timeout = Number(process.env.LLM_TIMEOUT_MS || 30000);
-                    const retryBudget = 165000; // below API's 180s minimum scan timeout
-                    for (const [index, previous] of items.entries()) {
-                        const transientReason = previous.verified && previous.purchase?.state === 'BLOCKED'
-                            ? previous.purchase.reasonCode : previous.reasonCode;
-                        if (!transientReason || !INVENTORY_PROVIDER_RETRY_CODES.has(transientReason)) continue;
-                        if (!Number.isFinite(timeout) || timeout <= 0 ||
-                            Date.now() - scanStartedAt.getTime() + timeout + 10000 > retryBudget) {
-                            previous.reason += ' Chưa thử lại vì phiên quét đã gần giới hạn thời gian.';
-                            continue;
+                    const scanCfg = getScanConfig();
+                    const freshForMs = scanCfg.evidenceFreshMs;
+                    const fresh = (at: number) => Date.now() - at < freshForMs;
+                    const savedAt: number[] = [];
+                    const persist = async (index: number, item: ScanItem) => {
+                        items[index] = item;
+                        savedAt[index] = Date.now();
+                        await execution?.persist(item, pendingReads.get(scanTargetKey(item)));
+                    };
+                    const childId = (index: number, attempt: number) => scanSessionId + '_' + index + '_a' + attempt +
+                        (execution ? '_' + execution.owner.slice(0, 8) : '');
+                    const concurrency = execution ? scanCfg.concurrency : 1;
+                    // The provider has its own admission limit. Workers consume every target,
+                    // never truncate the scan at the concurrency value.
+                    const runPass = async (indices: number[], task: (index: number) => Promise<void>) => {
+                        let cursor = 0;
+                        let stopped = false;
+                        const workers = Array.from({ length: Math.min(concurrency, indices.length) }, async () => {
+                            try {
+                                while (!stopped && cursor < indices.length) {
+                                    const index = indices[cursor++]!;
+                                    await execution?.assertOwner();
+                                    await task(index);
+                                }
+                            } catch (error) { stopped = true; throw error; }
+                        });
+                        const settled = await Promise.allSettled(workers);
+                        const failed = settled.find(result => result.status === 'rejected');
+                        if (failed?.status === 'rejected') throw failed.reason;
+                    };
+                    await runPass(targets.map((_, index) => index), async index => {
+                        const target = targets[index]!;
+                        const stored = execution?.completed[scanTargetKey(target)];
+                        if (stored && (stored.item.excluded || (fresh(stored.savedAt) && stored.item.verified))) {
+                            items[index] = stored.item.purchase?.reasonCode === 'SCAN_INCOMPLETE'
+                                ? { ...stored.item, purchase: undefined }
+                                : stored.item;
+                            savedAt[index] = stored.savedAt;
+                            if (stored.read && !stored.item.excluded) pendingReads.set(scanTargetKey(target), stored.read);
+                            return;
                         }
-                        logger.info('[AgentScan] RETRY | sessionId=' + scanSessionId +
-                            ' | itemId=' + previous.id + ' | reason=' + transientReason);
-                        await new Promise(resolve => setTimeout(resolve, 1000));
-                        const retried = await observe(targets[index]!, scanSessionId + '_' + index + '_retry1');
-                        items[index] = { ...retried, attempts: 2, previousGraphId: previous.graphId };
+                        if (execution) {
+                            const cached = await tryReuseCachedAnalysis(target.kind, target.id);
+                            if (cached) {
+                                if (cached.read) pendingReads.set(scanTargetKey(target), cached.read);
+                                await persist(index, cached.item);
+                                return;
+                            }
+                        }
+                        const attempts = (stored?.item.attempts ?? 0) + 1;
+                        const item = await observe(target, childId(index, attempts));
+                        const finalItem = { ...item, attempts, previousGraphId: stored?.item.graphId };
+                        if (execution && finalItem.verified) {
+                            await saveCachedItemAnalysis(target.kind, target.id, finalItem, pendingReads.get(scanTargetKey(target)));
+                        }
+                        await persist(index, finalItem);
+                    });
+                    // A long scan/restart may age only some of the saved evidence.
+                    // Refresh those once, rather than repeating every item or using stale reads.
+                    if (execution) await runPass(items.map((_, index) => index).filter(index =>
+                        items[index]!.verified && !fresh(savedAt[index]!)), async index => {
+                        const previous = items[index]!;
+                        const item = await observe(targets[index]!, childId(index, previous.attempts + 1));
+                        await persist(index, { ...item, attempts: previous.attempts + 1, previousGraphId: previous.graphId });
+                    });
+                    for (const [index, item] of items.entries()) {
+                        if (!execution || !item.verified || fresh(savedAt[index]!)) continue;
+                        pendingReads.delete(scanTargetKey(item));
+                        await persist(index, { ...item, purchase: { state: 'BLOCKED', reasonCode: 'GRAPH_EVIDENCE_STALE',
+                            reason: pendingPurchaseReason('GRAPH_EVIDENCE_STALE') } });
                     }
-                    if (createPending && pendingReads.length) {
-                        const outcomes = await runOptimizedPendingBatch(userId, pendingReads);
+                    const technicalFailures = items.filter(item => isTechnicalScanFailure(item));
+                    const incompleteScan = items.length !== targets.length || technicalFailures.length > 0;
+                    if (createPending && incompleteScan) {
+                        // Preserve verified business decisions (e.g. existing PR), but never dispatch READY writes on technical failures.
+                        const known = await runOptimizedPendingBatch(userId, [...pendingReads.values()].filter(read => read.plan.decision !== 'READY'));
                         for (const item of items) {
-                            const read = pendingReads.find(r => r.plan.itemType === item.kind && r.plan.itemId === item.id);
+                            if (item.excluded) continue;
+                            const read = pendingReads.get(item.kind + ':' + item.id);
+                            if (!read) continue;
+                            item.purchase = known.get(procurementKey(read.plan)) ?? { state: 'BLOCKED', reasonCode: 'SCAN_INCOMPLETE',
+                                reason: 'Phiên tạm dừng do có mặt hàng lỗi kỹ thuật; chưa lập yêu cầu nhập hàng.' };
+                        }
+                    } else if (createPending && pendingReads.size) {
+                        await execution?.beginAggregation();
+                        const outcomes = await runOptimizedPendingBatch(userId, [...pendingReads.values()], execution ?
+                            { batchId: execution.id, beforeCommit: execution.assertOwner } : undefined);
+                        for (const item of items) {
+                            if (item.excluded) continue;
+                            const read = pendingReads.get(item.kind + ':' + item.id);
                             if (read) item.purchase = outcomes.get(procurementKey(read.plan));
                         }
                     }
@@ -836,12 +878,11 @@ export const agentService = {
                     });
                     return { results: [], createdPurchaseRequests, scanSessionId, scanSummary,
                         sessionStatus: createPending ?
-                            (verifiedCount === targets.length && purchaseBlocked === 0 ? 'PURCHASE_SCAN_COMPLETED' : 'PURCHASE_SCAN_PARTIAL') :
+                            (incompleteScan ? 'PURCHASE_SCAN_BLOCKED' :
+                                (verifiedCount === targets.length && purchaseBlocked === 0 ? 'PURCHASE_SCAN_COMPLETED' : 'PURCHASE_SCAN_PARTIAL')) :
                             (verifiedCount === targets.length ? 'GRAPH_READONLY_VERIFIED' : 'GRAPH_READONLY_HELD') };
                 } finally {
-                    activeScanSessionId = null;
-                    activeTriggerType = null;
-                    activeScanStartedAt = null;
+                    clearSessionRetryBudget(scanSessionId);
                 }
             }
             // Explicit opt-in safety bridge. In this mode the existing AgentWorkflow's
@@ -881,9 +922,6 @@ export const agentService = {
                         scanned: products.length, failed: productFailures.length,
                         graphIds: graphs.map(graph => graph.graphId), createdPurchaseRequestCount: 0 })
                 });
-                activeScanSessionId = null;
-                activeTriggerType = null;
-                activeScanStartedAt = null;
                 return { results: graphLogs, createdPurchaseRequests: [], scanSessionId, sessionStatus: graphStatus,
                     productGraph: { id: graphs.map(graph => graph.graphId).join(','), products,
                         classifications: [...new Set(graphs.flatMap(graph => graph.classifications))],
@@ -927,9 +965,6 @@ export const agentService = {
                         graphCheckpointDurable: graph?.checkpointDurable === true
                     })
                 });
-                activeScanSessionId = null;
-                activeTriggerType = null;
-                activeScanStartedAt = null;
                 return {
                     results: [toLogDto(graphLog)],
                     createdPurchaseRequests: purchaseRequestId ? [{ id: purchaseRequestId }] : [],
@@ -1929,7 +1964,7 @@ export const agentService = {
             }
 
             const scanFinishedAt = Date.now();
-            const durationMs = scanFinishedAt - (activeScanStartedAt || scanFinishedAt);
+            const durationMs = scanFinishedAt - scanStartedAtMs;
             const summary = {
                 totalProductsScanned: inventories.length,
                 productScanned: inventories.length,
@@ -1960,15 +1995,9 @@ export const agentService = {
                 })
             });
 
-            activeScanSessionId = null;
-            activeTriggerType = null;
-            activeScanStartedAt = null;
 
             return { results, createdPurchaseRequests, createdProposals, scanSessionId, sessionStatus: 'SUCCESS', summary };
         } catch (error) {
-            activeScanSessionId = null;
-            activeTriggerType = null;
-            activeScanStartedAt = null;
 
             if (sessionLog) {
                 await agentRepository.updateLog(sessionLog.id, {
@@ -1983,6 +2012,12 @@ export const agentService = {
                 });
             }
             throw error;
+        } finally {
+            if (syncHeartbeat) clearInterval(syncHeartbeat);
+            if (syncLockHeld) {
+                await releaseSyncScanLock(scanSessionId).catch(error =>
+                    logger.error(`[AgentScan] lock release failed | sessionId=${scanSessionId}`, error));
+            }
         }
     },
 
@@ -2188,23 +2223,57 @@ export const agentService = {
         }
         const inventories = await agentRepository.findInventories();
         const lowStock = inventories.filter(inventory => inventory.quantity - inventory.reservedStock <= inventory.minThreshold);
-        const summary = {
-            principal: 'system', triggerType, mode: 'LOG_ONLY',
-            totalChecked: inventories.length, lowStockProductIds: lowStock.map(inventory => inventory.productId),
-            purchaseWritesBlocked: true
-        };
-        await agentRepository.createLog({
-            action: 'SCAN_INVENTORY', result: 'SUCCESS',
-            input: JSON.stringify({ principal: 'system', triggerType, mode: 'LOG_ONLY' }),
-            output: JSON.stringify(summary),
-            reasoning: 'Read-only stock threshold analysis; system purchasing disabled pending requester design.',
-            fallback_used: false
-        });
-        const { runScheduledReadOnlyAnalysis } = await import('./restricted-analysis');
-        const graph = process.env.AGENT_GRAPH_READONLY === 'YES' &&
-            process.env.AGENT_GRAPH_PG_READONLY === 'YES'
-            ? await runScheduledReadOnlyAnalysis() : { status: 'GRAPH_DISABLED', scans: [] };
-        return { ...summary, graph };
+        const scanCfg = getScanConfig();
+        let graph: { status: string; scans: Array<{ status?: string }> } = { status: 'GRAPH_DISABLED', scans: [] };
+        let mode: 'DISABLED' | 'LOG_ONLY' | 'GRAPH_READONLY' | 'GRAPH_AUTO_PENDING_PR' = scanCfg.scheduledScanMode;
+        let result: 'SUCCESS' | 'SKIPPED' | 'PARTIAL' | 'FAILED' = 'SUCCESS';
+        try {
+            if (scanCfg.graphReadOnlyEnabled) {
+                const { runScheduledReadOnlyAnalysis } = await import('./restricted-analysis');
+                graph = await runScheduledReadOnlyAnalysis(scanCfg);
+                if (graph.status === 'DISABLED') {
+                    mode = 'DISABLED';
+                    result = 'SKIPPED';
+                } else if (graph.status === 'GRAPH_DISABLED') {
+                    mode = 'LOG_ONLY';
+                    result = 'SUCCESS';
+                } else if (graph.status === 'SCOPE_LIMIT') {
+                    result = 'SKIPPED';
+                } else if (graph.status === 'NO_RISK' || graph.status === 'NO_NEW_SHORTAGE' ||
+                    graph.status === 'VERIFIED' || graph.status === 'REPLAYED') {
+                    result = 'SUCCESS';
+                } else {
+                    const succeeded = graph.scans.filter(s => s.status === 'SUCCEEDED' || s.status === 'REPLAYED').length;
+                    const failed = graph.scans.filter(s => s.status === 'FAILED').length;
+                    result = succeeded > 0 ? 'PARTIAL' : failed > 0 ? 'FAILED' : 'SKIPPED';
+                }
+            }
+            const summary = {
+                principal: 'system', triggerType, mode,
+                totalChecked: inventories.length, lowStockProductIds: lowStock.map(inventory => inventory.productId),
+                purchaseWritesBlocked: mode !== 'GRAPH_AUTO_PENDING_PR'
+            };
+            await agentRepository.createLog({
+                action: 'SCAN_INVENTORY', result,
+                input: JSON.stringify({ principal: 'system', triggerType, mode }),
+                output: JSON.stringify({ ...summary, graphStatus: graph.status, scanCount: graph.scans.length }),
+                reasoning: scanCfg.graphReadOnlyEnabled
+                    ? `Scheduled graph analysis completed with mode=${mode}, status=${graph.status}.`
+                    : 'Read-only stock threshold analysis; graph disabled.',
+                fallback_used: false
+            });
+            return { ...summary, graph };
+        } catch (err) {
+            await agentRepository.createLog({
+                action: 'SCAN_INVENTORY', result: 'FAILED',
+                input: JSON.stringify({ principal: 'system', triggerType, mode }),
+                output: JSON.stringify({ principal: 'system', triggerType, mode, error: err instanceof Error ? err.message : String(err) }),
+                reasoning: 'Scheduled inventory scan failed.',
+                error_message: err instanceof Error ? err.message : String(err),
+                fallback_used: false
+            }).catch(() => {});
+            throw err;
+        }
     },
 
     async createLog(data: Parameters<typeof agentRepository.createLog>[0]) {

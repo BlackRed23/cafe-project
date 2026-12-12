@@ -8,7 +8,8 @@ export const recipeInclude = {
             sku: true,
             price: true,
             costPrice: true,
-            servingUnit: true
+            servingUnit: true,
+            requiresRecipe: true
         }
     },
     ingredients: {

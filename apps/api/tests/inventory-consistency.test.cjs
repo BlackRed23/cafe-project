@@ -23,9 +23,9 @@ function evaluate(file, dependencies) {
 const { HttpError } = evaluate('common/http-error.ts', {});
 const { packagedStockBalance } = evaluate('../../../packages/database/src/inventory-alert.ts', { 'node:crypto': require('node:crypto'), '@prisma/client': require('@prisma/client') });
 
-function fixture({ quantity = 20, reservedStock = 5, batchQuantity = 20, expirationDate = "2099-01-01", failAt } = {}) {
+function fixture({ quantity = 20, reservedStock = 5, batchQuantity = 20, expirationDate = "2099-01-01", requiresRecipe = false, failAt } = {}) {
     let state = {
-        inventory: { id: 'inv', productId: 'product', quantity, reservedStock },
+        inventory: { id: 'inv', productId: 'product', quantity, reservedStock, product: { requiresRecipe, isActive: true, deletedAt: null } },
         batches: [{ id: 'batch', inventoryId: 'inv', batchCode: 'OLD', quantity: batchQuantity, expirationDate: new Date(expirationDate) }],
         history: []
     };
@@ -94,7 +94,7 @@ function fixture({ quantity = 20, reservedStock = 5, batchQuantity = 20, expirat
         '../../common/http-error': { HttpError }
     });
     // Deliberately stale quantity/product: neither may be trusted at the write boundary.
-    const stale = { id: 'inv', productId: 'stale-product', quantity: 9999, reservedStock: 0 };
+    const stale = { id: 'inv', productId: 'stale-product', quantity: 9999, reservedStock: 0, product: { requiresRecipe } };
     return { repo, stale, calls, state: () => structuredClone(state) };
 }
 
@@ -233,7 +233,7 @@ test('service passes batch ID and leaves stale-snapshot rejection to repository;
     let args;
     const updated = {
         id: 'inv', productId: 'product', quantity: 18, reservedStock: 5, minThreshold: 10,
-        product: { name: 'Coffee', sku: 'SKU', category: { name: 'Drinks' } }, batches: []
+        product: { name: 'Coffee', sku: 'SKU', requiresRecipe: false, category: { name: 'Drinks' } }, batches: []
     };
     const service = loadService({
         findById: async () => ({ ...updated, quantity: 0 }),
@@ -336,4 +336,16 @@ test('adjust rejects an expired batch without committed writes', async () => {
     const before = f.state();
     await assert.rejects(f.repo.adjustStock(f.stale, 2, null, 'admin', 'batch'), /hết hạn/);
     assert.deepEqual(f.state(), before);
+});
+
+test('prepared product (requiresRecipe: true) is rejected for packaged stock import and adjust without committed writes', async () => {
+    const f = fixture({ requiresRecipe: true });
+    const before = f.state();
+    await assert.rejects(f.repo.importStock(f.stale, 4, 'note', 'admin', 'NEW', '2030-02-01'), e => e instanceof HttpError && e.statusCode === 400);
+    await assert.rejects(f.repo.adjustStock(f.stale, 2, 'count', 'admin', 'batch'), e => e instanceof HttpError && e.statusCode === 400);
+    assert.deepEqual(f.state(), before);
+    const effects = [];
+    const service = loadService({ findById: async () => f.stale, adjustStock: f.repo.adjustStock }, effects);
+    await assert.rejects(service.adjustInventory({ inventoryId: 'inv', batchId: 'batch', quantity: 2 }, 'admin'), e => e instanceof HttpError && e.statusCode === 400);
+    assert.deepEqual(effects, []);
 });

@@ -17,6 +17,13 @@ import { calculateHeldStocktakeScenario, stocktakeScenarioSourceSchema,
     type StocktakeScenarioAnalysis, type StocktakeScenarioSource } from '../perception/stocktake-scenario-continuation';
 import { buildD4Plan, evaluateD4Plan,
     type D4Context, type D4Plan, type D4PlanStep, type D4Recommendation } from '../planning/d4-purchasing-intelligence';
+import type { AnalysisPurpose, InventoryAnalysisEvidence, InventoryAnalysisPurpose, InventoryAnalysisResult } from '@cafe-project/types';
+import {
+    verifyInventoryAnalysisResult,
+    type CandidateFindingInput,
+    type CandidateRecommendationInput,
+    type FreshnessCheckMap
+} from '../evaluation/inventory-analysis-verifier';
 
 export type AgentGraphInput = {
     requestId: string;
@@ -39,6 +46,8 @@ export type AgentGraphInput = {
     d4Intelligence?: true;
     /** Explicit, separately gated D4 proposal workflow. Never implied by READ mode. */
     purchaseFlow?: true;
+    /** Explicit business purpose; only PACKAGED/PREPARED_INVENTORY_ANALYSIS enters isolated analysis branch. */
+    purpose?: AnalysisPurpose;
 };
 export type AgentGraphStatus =
     'RUNNING' | 'AWAITING_APPROVAL' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED' | 'UNKNOWN' | 'DEGRADED_LLM' | 'HELD_POLICY';
@@ -132,6 +141,7 @@ export type AgentGraphResult = {
     d4ThresholdScenario?: D4ThresholdScenario;
     productEvidence?: z.infer<typeof productInventoryEvidenceSchema>[];
     purchasePlan?: PurchaseDraftPlan;
+    inventoryAnalysisResult?: InventoryAnalysisResult;
 };
 
 type Operations = {
@@ -181,6 +191,22 @@ type Operations = {
     registryCapabilities?(): { name: string; version: string; bound: boolean; mode: 'MOCK' | 'BACKEND' }[];
     /** Optional policy selection for the existing read tool path; never authorizes execution. */
     selectRead?(actorId: string, name: string, input: unknown, hasTrustedPerception: boolean): Promise<ToolSelectionDecision>;
+    /** Isolated read-only inventory analysis runner (zero purchase tools/services). */
+    inventoryAnalysis?(input: {
+        actorId: string;
+        graphId: string;
+        purpose: InventoryAnalysisPurpose;
+        requestId: string;
+    }): Promise<{
+        evidence: InventoryAnalysisEvidence[];
+        candidateFindings: CandidateFindingInput[];
+        candidateRecommendations: CandidateRecommendationInput[];
+        limitations?: string[];
+        freshness?: FreshnessCheckMap;
+        auditRef: string;
+        checkpointRef: string;
+        summary?: InventoryAnalysisResult['summary'];
+    }>;
     checkpoint(event: AgentGraphEvent, execution?: Execution): Promise<void>;
 };
 const knownStatus = (status: Execution['status']): AgentGraphStatus =>
@@ -248,6 +274,17 @@ const State = Annotation.Root({
         reducer: (_left, right) => right, default: () => ({})
     }),
     d4ReplanCount: Annotation<number>({ reducer: (_left, right) => right, default: () => 0 }),
+    inventoryAnalysisDraft: Annotation<{
+        evidence: InventoryAnalysisEvidence[];
+        candidateFindings: CandidateFindingInput[];
+        candidateRecommendations: CandidateRecommendationInput[];
+        limitations?: string[];
+        freshness?: FreshnessCheckMap;
+        auditRef: string;
+        checkpointRef: string;
+        summary?: InventoryAnalysisResult['summary'];
+    } | undefined>(),
+    inventoryAnalysisResult: Annotation<InventoryAnalysisResult | undefined>(),
     errorCode: Annotation<string | undefined>(),
     trace: Annotation<AgentGraphEvent[]>({
         reducer: (left, right) => [...left, ...right],
@@ -398,8 +435,9 @@ export function compileAgentLangGraph(ops: Operations) {
                     (productId ? state.request.productIds?.length !== 1 : state.perception.length !== 1) ||
                     !ops.selectD4LlmRead) throw new Error('INVENTORY_LLM_UNAVAILABLE');
                 const selected = await ops.selectD4LlmRead(state.request.actorId, steps,
-                    productId ? 'Inspect current packaged-product stock, reservations and expiry lots.' :
-                        'Choose the first inventory read to verify current ingredient stock and expiry lots. ' +
+                    productId ? 'Target productId ' + productId + '. Inspect current packaged-product stock, reservations and expiry lots.' :
+                        'Target ingredientId ' + context!.ingredientId +
+                        '. Choose the first inventory read to verify current ingredient stock and expiry lots. ' +
                         'Current verified stock: ' + context!.physicalQuantity + ' ' + context!.baseUnit +
                         '; available: ' + context!.availableQuantity + '; threshold: ' + context!.thresholdQuantity + '.');
                 const first = steps.find(step => step.tool === selected.tool);
@@ -499,7 +537,8 @@ export function compileAgentLangGraph(ops: Operations) {
                 const step: D4PlanStep = { id: 'draft-plan', tool: 'getPurchaseDraftPlan',
                     version: '1.0.0', input, dependsOn: [] };
                 const selected = await ops.selectD4LlmRead(state.request.actorId, [step],
-                    'Verified available stock ' + available + ', threshold ' + threshold +
+                    'Target ' + input.itemType + ' itemId ' + input.itemId +
+                    '. Verified available stock ' + available + ', threshold ' + threshold +
                     '. Inspect actual purchase commitments, eligible supplier, pack and price before deciding whether a pending request can be prepared.');
                 if (selected.tool !== step.tool || !selected.proof)
                     throw new Error('INVENTORY_LLM_SELECTION_UNVERIFIED');
@@ -1828,13 +1867,85 @@ export function compileAgentLangGraph(ops: Operations) {
             return { ...await emit(state, 'evaluation', 'audit', clean ? 'OUTCOME_VERIFIED' : 'OUTCOME_HELD'),
                 execution: verified.execution, status: knownStatus(verified.execution.status) };
         })
+        .addNode('inventory_analysis_purpose', async state => {
+            const purpose = state.request.purpose;
+            if ((purpose !== 'PACKAGED_INVENTORY_ANALYSIS' && purpose !== 'PREPARED_INVENTORY_ANALYSIS') || !ops.inventoryAnalysis) {
+                return {
+                    ...await emit(state, 'inventory_analysis_purpose', 'audit', 'INVENTORY_ANALYSIS_HELD', 'INVALID_ANALYSIS_PURPOSE'),
+                    status: 'HELD_POLICY' as const,
+                    errorCode: 'INVALID_ANALYSIS_PURPOSE'
+                };
+            }
+            try {
+                const draft = await ops.inventoryAnalysis({
+                    actorId: state.request.actorId,
+                    graphId: state.graphId,
+                    purpose,
+                    requestId: state.request.requestId
+                });
+                return {
+                    ...await emit(state, 'inventory_analysis_purpose', 'evidence_verification', 'ANALYSIS_COLLECTED'),
+                    inventoryAnalysisDraft: draft,
+                    status: 'RUNNING' as const
+                };
+            } catch (error) {
+                const code = errorCode(error);
+                return {
+                    ...await emit(state, 'inventory_analysis_purpose', 'audit', 'INVENTORY_ANALYSIS_HELD', code),
+                    status: 'HELD_POLICY' as const,
+                    errorCode: code
+                };
+            }
+        })
+        .addNode('evidence_verification', async state => {
+            const purpose = state.request.purpose;
+            const draft = state.inventoryAnalysisDraft;
+            if ((purpose !== 'PACKAGED_INVENTORY_ANALYSIS' && purpose !== 'PREPARED_INVENTORY_ANALYSIS') || !draft) {
+                return {
+                    ...await emit(state, 'evidence_verification', 'audit', 'EVIDENCE_UNVERIFIED', 'MISSING_ANALYSIS_DRAFT'),
+                    status: 'HELD_POLICY' as const,
+                    errorCode: 'MISSING_ANALYSIS_DRAFT'
+                };
+            }
+            const verified = verifyInventoryAnalysisResult({
+                analysisId: state.request.requestId,
+                purpose,
+                graphId: state.graphId,
+                analyzedAt: new Date(ops.now()).toISOString(),
+                auditRef: draft.auditRef,
+                checkpointRef: draft.checkpointRef,
+                evidence: draft.evidence,
+                candidateFindings: draft.candidateFindings,
+                candidateRecommendations: draft.candidateRecommendations,
+                limitations: draft.limitations,
+                freshness: draft.freshness,
+                summary: draft.summary
+            });
+            const eventStatus = verified.verificationStatus === 'VERIFIED'
+                ? 'EVIDENCE_VERIFIED'
+                : verified.verificationStatus === 'PARTIAL'
+                    ? 'EVIDENCE_PARTIAL'
+                    : verified.verificationStatus === 'STALE'
+                        ? 'EVIDENCE_STALE'
+                        : 'EVIDENCE_UNVERIFIED';
+            return {
+                ...await emit(state, 'evidence_verification', 'audit', eventStatus),
+                inventoryAnalysisResult: verified,
+                classifications: verified.findings.map(f => f.ruleCode),
+                status: 'SUCCEEDED' as const
+            };
+        })
         .addNode('audit', async state => ({ ...await emit(state, 'audit', END, 'CHECKPOINTED') }))
         .addEdge(START, 'intake')
         .addConditionalEdges('intake', s => s.errorCode ? 'audit' :
+            (s.request.purpose === 'PACKAGED_INVENTORY_ANALYSIS' || s.request.purpose === 'PREPARED_INVENTORY_ANALYSIS')
+                ? 'inventory_analysis_purpose' :
             s.request.purchaseFlow && s.request.mode === 'RESUME' && s.proposalReference
                 ? 'd4_proposal_observe' :
             s.request.proposalReview && !s.request.jointReview ? 'backend_proposal_review' :
                 s.request.productIds?.length ? (s.request.inventoryObservationOnly ? 'inventory_observation' : 'product_collector') : 'data_collector')
+        .addConditionalEdges('inventory_analysis_purpose', s => s.errorCode ? 'audit' : 'evidence_verification')
+        .addEdge('evidence_verification', 'audit')
         .addEdge('backend_proposal_review', 'audit')
         .addConditionalEdges('product_collector', s => s.errorCode ? 'audit' : 'product_analysis')
         .addConditionalEdges('product_analysis', s => s.status === 'HELD_POLICY' ? 'audit' :
@@ -1928,5 +2039,6 @@ export function graphResult(state: typeof State.State): AgentGraphResult {
             ingredientVersion: reconciliation.ingredientVersion,
             evidenceComplete: reconciliation.evidenceComplete } } : {}),
         ...(state.proposalReference ? { proposalReference: state.proposalReference } : {}),
-        ...(state.purchaseRequestId ? { purchaseRequestId: state.purchaseRequestId } : {}) };
+        ...(state.purchaseRequestId ? { purchaseRequestId: state.purchaseRequestId } : {}),
+        ...(state.inventoryAnalysisResult ? { inventoryAnalysisResult: state.inventoryAnalysisResult } : {}) };
 }

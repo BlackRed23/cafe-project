@@ -1,11 +1,11 @@
 import '../../config/env';
-import { generateNativeToolPlan, type NativePlannerDiagnostic } from './native-tool-planner';
+import { generateNativeToolPlan, normalizeBoundToolArguments, type NativePlannerDiagnostic } from './native-tool-planner';
 import { validateDynamicPlan, type DynamicToolName, type DynamicToolPlan, type ToolChoicePolicy } from '../../workflows/planning/dynamic-plan';
 import { TOOL_CONTRACTS } from '../../tools/contracts/tool-contracts';
 import { z } from 'zod';
 
 type Config = Record<string, string | undefined>;
-type PlannerTool = { name: DynamicToolName; purpose: string };
+type PlannerTool = { name: DynamicToolName; purpose: string; boundInput?: unknown };
 export type LlmProviderName = 'openai' | 'anthropic' | 'openai-compatible';
 
 export function validateLlmPlannerProposal(raw: unknown, allowedTools: readonly PlannerTool[]): DynamicToolPlan {
@@ -60,6 +60,7 @@ async function generateAnthropicPlan(prompt: string, tools: PlannerTool[], key: 
         if (!contract || contract.status !== 'IMPLEMENTED' || !['READ', 'CALCULATION'].includes(contract.category)) {
             throw new Error('INVALID_PLANNING_REQUEST');
         }
+        if (tool.boundInput !== undefined && !contract.input.safeParse(tool.boundInput).success) throw new Error('INVALID_PLANNING_REQUEST');
         return { name: contract.name, description: contract.purpose,
             input_schema: z.toJSONSchema(contract.input) };
     });
@@ -91,7 +92,9 @@ async function generateAnthropicPlan(prompt: string, tools: PlannerTool[], key: 
         const c = call as { name?: unknown; input?: unknown };
         if (typeof c.name !== 'string' || !catalog.some(t => t.name === c.name)) throw new Error('TOOL_NOT_AVAILABLE');
         const contract = TOOL_CONTRACTS[c.name as DynamicToolName];
-        const input = contract.input.safeParse(c.input);
+        const bound = tools.find(tool => tool.name === c.name)?.boundInput;
+        const candidate = bound === undefined ? c.input : normalizeBoundToolArguments(c.input, bound);
+        const input = contract.input.safeParse(candidate);
         if (!input.success) throw new Error('INVALID_TOOL_ARGUMENTS');
         return { id: `step_${i + 1}`, tool: c.name as DynamicToolName, input: input.data, dependsOn: [] };
     }) };
