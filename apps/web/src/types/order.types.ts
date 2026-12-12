@@ -2,9 +2,6 @@ import type { Product } from "./product.types";
 
 export type PaymentMethod =
   | "CASH"
-  | "BANK_TRANSFER"
-  | "VIET_QR"
-  | "MOMO"
   | "VNPAY";
 export type PaymentStatus =
   | "PENDING"

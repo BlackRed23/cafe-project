@@ -9,12 +9,7 @@ import {
 import { HttpError } from '../../common/http-error';
 import { createAgentLogViaAgentService } from '../agent/agent.client';
 import type { JwtUserPayload } from '../auth/auth.service';
-import {
-    createMoMoPayUrl,
-    verifyMoMoSignature,
-    type MoMoIpnPayload
-} from './momo.gateway';
-import { getMoMoConfig, getVNPayConfig } from './payment-gateway.config';
+import { getVNPayConfig } from './payment-gateway.config';
 import { createVNPayUrl, verifyVNPaySignature, type VNPayIpnQuery } from './vnpay.gateway';
 import { paymentRepository, type PaymentRecord } from './payment.repository';
 import type {
@@ -38,9 +33,7 @@ export interface VNPayIpnResponse {
 }
 
 export const MANUAL_CONFIRMABLE_METHODS = new Set<PaymentMethod>([
-    PaymentMethod.CASH,
-    PaymentMethod.BANK_TRANSFER,
-    PaymentMethod.VIET_QR
+    PaymentMethod.CASH
 ]);
 
 /**
@@ -234,7 +227,7 @@ export const createPaymentUrl = async (
         throw new HttpError(409, 'Không thể thanh toán đơn hàng đã bị hủy.');
     }
 
-    const method = input.method === 'MOMO' ? PaymentMethod.MOMO : PaymentMethod.VNPAY;
+    const method = PaymentMethod.VNPAY;
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 15 * 60 * 1000);
     // Amount always sourced from Order DB (totalAmount already includes shippingFee from order.repository.ts)
@@ -250,28 +243,6 @@ export const createPaymentUrl = async (
     const merchantRef = attempt.merchantRef ?? `${order.id}_${attempt.attemptNo}`;
 
     try {
-        if (method === PaymentMethod.MOMO) {
-            const momoRes = await createMoMoPayUrl({
-                merchantRef,
-                orderId: order.id,
-                amount: amountNumber,
-                orderInfo: `Thanh toan don hang ${order.id}`
-            });
-
-            await paymentRepository.markAttemptPendingWithPayload(
-                attempt.id,
-                momoRes.requestPayload as Prisma.InputJsonValue,
-                momoRes.responsePayload as Prisma.InputJsonValue
-            );
-
-            return {
-                payUrl: momoRes.payUrl,
-                paymentId: attempt.id,
-                merchantRef,
-                expiresAt
-            };
-        }
-
         const vnpayRes = createVNPayUrl({
             merchantRef,
             orderId: order.id,
@@ -307,166 +278,6 @@ export const createPaymentUrl = async (
             errObj.requestPayload,
             errObj.responsePayload
         );
-        throw error;
-    }
-};
-
-export const processMoMoWebhook = async (
-    payload: MoMoIpnPayload,
-    headers?: Record<string, unknown>
-): Promise<{ status: 'APPLIED' | 'ALREADY_PROCESSED' | 'FAILED' }> => {
-    const rawPayload = (payload ?? {}) as Prisma.InputJsonValue;
-    const rawHeaders = headers ? (headers as Prisma.InputJsonValue) : undefined;
-
-    // 1. Verify HMAC-SHA256 signature first
-    let signatureValid = false;
-    try {
-        signatureValid = verifyMoMoSignature(payload) && payload.partnerCode === getMoMoConfig().partnerCode;
-    } catch {
-        signatureValid = false;
-    }
-
-    if (!signatureValid) {
-        await paymentRepository.createCallbackLog({
-            method: PaymentMethod.MOMO,
-            providerEventId: null,
-            eventType: 'MOMO_IPN',
-            paymentId: null,
-            signatureValid: false,
-            rawPayload,
-            headers: rawHeaders,
-            status: CallbackStatus.REJECTED_INVALID_SIGNATURE,
-            errorMessage: 'Invalid MoMo HMAC-SHA256 signature'
-        });
-        throw new HttpError(400, 'Invalid signature.');
-    }
-
-    const merchantRef = String(payload.orderId ?? '').trim();
-    const resultCode = Number(payload.resultCode);
-    const isSuccess = resultCode === 0;
-    const transIdStr =
-        payload.transId !== undefined && payload.transId !== null && String(payload.transId).trim() !== ''
-            ? String(payload.transId).trim()
-            : null;
-    const providerEventId = transIdStr
-        ? `MOMO:${merchantRef}:${transIdStr}:${resultCode}`
-        : `MOMO:${merchantRef}:${String(payload.resultCode ?? 'UNKNOWN')}`;
-
-    // 2. Idempotency check via atomic create on PaymentCallback.providerEventId @unique
-    let callbackLog: { id: string };
-    try {
-        callbackLog = await paymentRepository.createCallbackLog({
-            method: PaymentMethod.MOMO,
-            providerEventId,
-            eventType: 'MOMO_IPN',
-            signatureValid: true,
-            rawPayload,
-            headers: rawHeaders,
-            status: CallbackStatus.VERIFIED
-        });
-    } catch (error) {
-        if (isPrismaUniqueError(error)) {
-            await paymentRepository.incrementCallbackRetryByEventId(providerEventId);
-            const previous = await paymentRepository.findCallbackByEventId(providerEventId);
-            if (!previous || (previous.status !== CallbackStatus.VERIFIED && !previous.errorMessage?.startsWith('PROCESSING_ERROR:'))) {
-                return { status: 'ALREADY_PROCESSED' };
-            }
-            callbackLog = previous;
-        } else {
-            throw error;
-        }
-    }
-
-    try {
-        // Exact attempt identity only; legacy order IDs must not select a newer attempt.
-        const payment = await paymentRepository.findByMerchantRef(merchantRef);
-
-        if (!payment || (isSuccess && !transIdStr)) {
-            await paymentRepository.updateCallbackLog(callbackLog.id, {
-                status: CallbackStatus.FAILED,
-                errorMessage: `Payment not found for merchantRef=${merchantRef}`
-            });
-            throw new HttpError(404, `Payment not found for order ${merchantRef}`);
-        }
-
-        // 4. Verify amount against DB Payment.amount
-        const expectedAmount = new Prisma.Decimal(payment.amount);
-        const receivedAmount = String(payload.amount ?? '');
-        if (payment.method !== PaymentMethod.MOMO || payment.currency !== 'VND' || !/^\d+$/.test(receivedAmount) || !expectedAmount.eq(receivedAmount)) {
-            console.warn(
-                `[PAYMENT][MOMO] Amount mismatch for payment ${payment.id}: expected=${expectedAmount}, received=${payload.amount}`
-            );
-            await paymentRepository.updateCallbackLog(callbackLog.id, {
-                paymentId: payment.id,
-                status: CallbackStatus.FAILED,
-                errorMessage: `AMOUNT_MISMATCH: expected ${expectedAmount}, got ${payload.amount}`
-            });
-            return { status: 'FAILED' };
-        }
-
-        // 5. Execute atomic DB transaction
-        if (isSuccess) {
-            const txResult = await paymentRepository.applySuccessfulWebhookTx({
-                callbackId: callbackLog.id,
-                payment,
-                providerTxnId: transIdStr ? `MOMO:${transIdStr}` : null,
-                method: PaymentMethod.MOMO
-            });
-
-            if (txResult.outcome === 'DUPLICATE_PAYMENT_OTHER_ATTEMPT') {
-                console.warn(
-                    `[PAYMENT][MOMO] DUPLICATE_PAYMENT warning: Order ${payment.orderId} already PAID, but attempt ${payment.id} received PAID IPN (transId=${transIdStr}). Manual refund required.`
-                );
-                return { status: 'FAILED' };
-            }
-
-            if (txResult.outcome === 'PAID_AFTER_CANCEL') {
-                console.warn(
-                    `[PAYMENT][MOMO] PAID_AFTER_CANCEL warning: Order ${payment.orderId} was CANCELLED before PAID IPN arrived (paymentId=${payment.id}, transId=${transIdStr}). Flagged REFUND_REQUIRED.`
-                );
-                createAgentLogViaAgentService({
-                    action: 'PAYMENT_PAID_AFTER_CANCEL',
-                    result: 'WARNING',
-                    reasoning: `Đơn hàng ${payment.orderId} đã hủy nhưng nhận được IPN thanh toán MoMo thành công. Cần hoàn tiền thủ công.`,
-                    input: {
-                        orderId: payment.orderId,
-                        paymentId: payment.id,
-                        providerTxnId: transIdStr
-                    }
-                }).catch(() => {});
-                return { status: 'APPLIED' };
-            }
-
-            if (txResult.outcome === 'ALREADY_PAID_SAME_ATTEMPT') {
-                return { status: 'ALREADY_PROCESSED' };
-            }
-
-            return { status: 'APPLIED' };
-        }
-
-        await paymentRepository.applyFailedWebhookTx({
-            callbackId: callbackLog.id,
-            payment,
-            failureCode: String(payload.resultCode ?? 'FAILED'),
-            failureMessage: typeof payload.message === 'string' ? payload.message : 'MoMo payment failed'
-        });
-
-        return { status: 'FAILED' };
-    } catch (error) {
-        if (error instanceof HttpError) {
-            throw error;
-        }
-        if (isPrismaUniqueError(error)) {
-            await paymentRepository.updateCallbackLog(callbackLog.id, {
-                status: CallbackStatus.DUPLICATED,
-                errorMessage: 'Duplicate providerTxnId (P2002)'
-            });
-            return { status: 'ALREADY_PROCESSED' };
-        }
-        await paymentRepository.updateCallbackLog(callbackLog.id, {
-            status: CallbackStatus.FAILED,
-            errorMessage: 'PROCESSING_ERROR: ' + (error instanceof Error ? error.message : 'Unexpected webhook processing error')
-        });
         throw error;
     }
 };

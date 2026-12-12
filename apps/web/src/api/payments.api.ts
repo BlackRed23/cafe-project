@@ -11,7 +11,7 @@ export interface CreatePaymentUrlResponse {
 export const paymentsApi = {
   createPaymentUrl: async (
     orderId: string,
-    method: "MOMO" | "VNPAY"
+    method: "VNPAY"
   ): Promise<CreatePaymentUrlResponse> => {
     const response = await apiClient.post("/payments/create-url", { orderId, method });
     return unwrapApiData<CreatePaymentUrlResponse>(response.data);

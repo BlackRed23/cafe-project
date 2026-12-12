@@ -7,7 +7,6 @@ import type { PaymentMethod } from "../types/order.types";
 import type { Product } from "../types/product.types";
 import { formatCurrency } from "../utils/formatCurrency";
 import { detectShippingZone, calculateShippingFee, getZoneLabel, FREE_SHIPPING_THRESHOLD } from "../utils/shipping";
-import { STORE_BANK_INFO } from "../utils/payment";
 import { Button } from "../components/common/Button";
 import { ArrowLeft, ShoppingBag, Sparkles, AlertCircle, User, Phone, MapPin, MessageSquare, CreditCard, Truck, Gift } from "lucide-react";
 import { useToast } from "../contexts/ToastContext";
@@ -23,12 +22,6 @@ const PAYMENT_OPTIONS: Array<{
     title: "Tiền mặt khi nhận hàng (CASH)",
     desc: "Thanh toán trực tiếp cho nhân viên giao hàng khi nhận được sản phẩm.",
     badge: "COD",
-  },
-  {
-    method: "BANK_TRANSFER",
-    title: "Chuyển khoản ngân hàng",
-    desc: `Chuyển khoản tới ${STORE_BANK_INFO.bankName} - STK ${STORE_BANK_INFO.accountNo} (${STORE_BANK_INFO.accountName}).`,
-    badge: "24/7",
   },
   {
     method: "VNPAY",

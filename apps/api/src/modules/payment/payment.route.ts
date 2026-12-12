@@ -9,7 +9,6 @@ import {
     findPaymentByOrder,
     getRefundHandler,
     markPaymentRefundedHandler,
-    momoWebhookHandler,
     patchPaymentStatus,
     reconcilePaymentHandler,
     reconcileRefundHandler,
@@ -20,7 +19,6 @@ import {
     attestCashRefundSchema,
     createPaymentUrlSchema,
     markRefundedSchema,
-    momoWebhookSchema,
     paymentStatusSchema,
     requestRefundSchema,
 } from './payment.validator';
@@ -29,7 +27,6 @@ const router = Router();
 
 // Public Webhook / IPN routes (No JWT required, protected by HMAC signature)
 // Placed BEFORE parameterized routes like /:id/status
-router.post('/webhook/momo', validateBody(momoWebhookSchema), asyncHandler(momoWebhookHandler));
 router.get('/webhook/vnpay-ipn', asyncHandler(vnpayIpnHandler));
 
 // Authenticated routes

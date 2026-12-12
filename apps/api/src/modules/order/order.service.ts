@@ -283,7 +283,7 @@ export const getOrderById = async (id: string, user: JwtUserPayload): Promise<Or
 };
 
 /**
- * BUG-1: Endpoint chuyên dụng xác nhận đã nhận tiền thủ công (CASH / BANK_TRANSFER / VIET_QR)
+ * BUG-1: Endpoint chuyên dụng xác nhận đã nhận tiền thủ công (CASH)
  */
 export const confirmOrderPayment = async (
     id: string,
@@ -365,7 +365,7 @@ export const updateOrderStatus = async (id: string, input: OrderStatusInput, use
 };
 
 /**
- * BUG-6 (Mở rộng): Tự động hủy các đơn hàng Online (MOMO / VNPAY) quá hạn chưa thanh toán
+ * BUG-6 (Mở rộng): Tự động hủy các đơn hàng Online (VNPAY) quá hạn chưa thanh toán
  * và hoàn trả tồn kho giữ chỗ (Ingredient.reserved / Inventory.reservedStock).
  */
 export const resolveUnpaidOnlineOrderCancelMinutes = (rawEnvValue?: string): number => {

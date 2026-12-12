@@ -21,7 +21,7 @@ export const markRefundedSchema = z.object({
 
 export const createPaymentUrlSchema = z.object({
     orderId: z.string().trim().min(1, 'orderId là bắt buộc.'),
-    method: z.enum(['MOMO', 'VNPAY'])
+    method: z.enum(['VNPAY'])
 });
 
 export const requestRefundSchema = z.object({
@@ -35,27 +35,8 @@ export const attestCashRefundSchema = z.object({
     receiptRef: z.string().trim().regex(/^[a-zA-Z0-9_-]{8,120}$/)
 }).strict();
 
-export const momoWebhookSchema = z
-    .object({
-        partnerCode: z.string().optional(),
-        orderId: z.string().optional(),
-        requestId: z.string().optional(),
-        amount: z.union([z.number(), z.string()]).optional(),
-        orderInfo: z.string().optional(),
-        orderType: z.string().optional(),
-        transId: z.union([z.number(), z.string()]).optional(),
-        resultCode: z.union([z.number(), z.string()]).optional(),
-        message: z.string().optional(),
-        payType: z.string().optional(),
-        responseTime: z.union([z.number(), z.string()]).optional(),
-        extraData: z.string().optional(),
-        signature: z.string().optional()
-    })
-    .passthrough();
-
 export type PaymentStatusInput = z.infer<typeof paymentStatusSchema>;
 export type MarkRefundedInput = z.infer<typeof markRefundedSchema>;
 export type CreatePaymentUrlInput = z.infer<typeof createPaymentUrlSchema>;
-export type MoMoWebhookInput = z.infer<typeof momoWebhookSchema>;
 export type RequestRefundInput = z.infer<typeof requestRefundSchema>;
 export type AttestCashRefundInput = z.infer<typeof attestCashRefundSchema>;
