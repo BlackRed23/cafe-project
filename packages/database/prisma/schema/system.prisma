@@ -84,6 +84,66 @@ model SystemSetting {
   updatedAt DateTime @updatedAt
 }
 
+enum PurchaseOrderEmailProvider {
+  GMAIL
+}
+
+enum PurchaseOrderEmailAuthMethod {
+  APP_PASSWORD
+}
+
+enum PurchaseOrderEmailAccountStatus {
+  UNCONFIGURED
+  ACTIVE
+  INACTIVE
+}
+
+model PurchaseOrderEmailAccount {
+  id                   String                          @id @default(cuid())
+  provider             PurchaseOrderEmailProvider
+  email                String
+  smtpHost             String
+  smtpPort             Int
+  smtpSecurity         String                          @default("STARTTLS")
+  authMethod           PurchaseOrderEmailAuthMethod
+  encryptedCredential  String
+  credentialNonce      String
+  credentialAuthTag    String
+  encryptionKeyVersion Int                             @default(1)
+  status               PurchaseOrderEmailAccountStatus @default(INACTIVE)
+  configurationVersion Int                             @default(1)
+  verifiedAt           DateTime
+  activatedAt          DateTime?
+  createdById          String
+  updatedById          String
+  createdAt            DateTime                        @default(now())
+  updatedAt            DateTime                        @updatedAt
+
+  auditLogs PurchaseOrderEmailAccountAudit[]
+
+  @@index([status])
+  @@index([email])
+}
+
+model PurchaseOrderEmailAccountAudit {
+  id                   String                     @id @default(cuid())
+  accountId            String?
+  account              PurchaseOrderEmailAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  actorId              String
+  action               String
+  provider             String
+  previousEmail        String?
+  newEmail             String?
+  configurationVersion Int?
+  verificationStatus   String
+  activationStatus     String
+  errorCode            String?
+  createdAt            DateTime                   @default(now())
+
+  @@index([createdAt])
+  @@index([accountId])
+}
+
 // Chuyển tiếp (Transitional)
 model AgentLog {
   id             String   @id @default(uuid())

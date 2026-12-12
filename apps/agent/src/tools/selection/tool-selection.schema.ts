@@ -33,6 +33,7 @@ export const toolSelectionInputSchema = z.strictObject({
         quantityBase: z.string().regex(/^(0|[1-9]\d{0,11})(\.\d{1,3})?$/).optional()
     }),
     requestedTool: z.string().min(1).max(120).optional(),
+    purpose: z.enum(['PACKAGED_INVENTORY_ANALYSIS', 'PREPARED_INVENTORY_ANALYSIS', 'PURCHASE_PROPOSAL']).optional(),
     previousTool: z.string().min(1).max(120).optional(),
     previousOutcome: z.enum(['NOT_RUN', 'INSUFFICIENT_DATA', 'INVALID_OUTPUT', 'TIMEOUT']),
     recoveryCount: z.number().int().nonnegative().max(2)

@@ -6,7 +6,8 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { inventoryApi } from "../../api/inventory.api";
 import { ingredientsApi } from "../../api/ingredients.api";
 import type { Ingredient } from "../../types/ingredient.types";
-import { AgentPurchaseScanPanel } from "../../features/agent/AgentPurchaseScanPanel";
+import { InventoryAnalysisPanel } from "../../features/inventory/InventoryAnalysisPanel";
+import { AgentDemandAnalysisPanel } from "../../features/agent/AgentDemandAnalysisPanel";
 import { StockReconciliation } from "../../features/inventory/StockReconciliation";
 import { AdminStocktakesPage } from "./AdminStocktakesPage";
 import "../../features/agent/agent-workspace.css";
@@ -35,7 +36,15 @@ const LegacyAdminInventoryPage: React.FC = () => {
   const [inventories, setInventories] = useState<Inventory[]>([]);
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab");
-  const inventoryGroup = tab === "prepared" || tab === "ingredients" ? "PREPARED" : tab === "reconcile" ? "RECONCILE" : tab === "stocktake-history" ? "HISTORY" : "PACKAGED";
+  const inventoryGroup = tab === "prepared" || tab === "ingredients"
+    ? "PREPARED"
+    : tab === "reconcile"
+      ? "RECONCILE"
+      : tab === "stocktake-history"
+        ? "HISTORY"
+        : isAdmin && (tab === "demand-analysis" || tab === "analysis")
+          ? "DEMAND_ANALYSIS"
+          : "PACKAGED";
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [preparedLoading, setPreparedLoading] = useState(true);
   const [preparedError, setPreparedError] = useState<string | null>(null);
@@ -682,6 +691,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
           {([
             { key: "PACKAGED", label: "Kho sản phẩm đóng gói" },
             { key: "PREPARED", label: "Sản phẩm pha chế" },
+            ...(isAdmin ? [{ key: "DEMAND_ANALYSIS" as const, label: "Phân tích nhu cầu" }] : []),
           ] as const).map(group => (
             <button
               key={group.key}
@@ -695,7 +705,13 @@ const LegacyAdminInventoryPage: React.FC = () => {
                   setPreparedError(null);
                   setPreparedRefreshKey(value => value + 1);
                 }
-                setParams(group.key === "PACKAGED" ? {} : { tab: "prepared" });
+                setParams(
+                  group.key === "PACKAGED"
+                    ? {}
+                    : group.key === "PREPARED"
+                      ? { tab: "prepared" }
+                      : { tab: "demand-analysis" }
+                );
                 setSearch("");
                 setActiveInventoryTab("ALL");
               }}
@@ -718,7 +734,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
           {renderStockFilters(false)}
 
           <div className="flex flex-wrap items-center gap-3 ml-auto py-2 sm:py-0 pr-2">
-            {isAdmin && <AgentPurchaseScanPanel compact fixedScope="PRODUCT" onComplete={() => { void fetchInventories(); }} />}
+            {isAdmin && <InventoryAnalysisPanel purpose="PACKAGED_INVENTORY_ANALYSIS" onComplete={() => { void fetchInventories(); }} />}
             {!isStaff && (
               <>
                 <Link
@@ -766,7 +782,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--admin-line)]">
               {renderStockFilters(true)}
               <div className="ml-auto flex flex-wrap items-center gap-3 py-2 sm:py-0 pr-2">
-                {isAdmin && <AgentPurchaseScanPanel compact fixedScope="INGREDIENT" onComplete={() => { setPreparedLoading(true); setPreparedError(null); setPreparedRefreshKey(value => value + 1); }} />}
+                {isAdmin && <InventoryAnalysisPanel purpose="PREPARED_INVENTORY_ANALYSIS" onComplete={() => { setPreparedLoading(true); setPreparedError(null); setPreparedRefreshKey(value => value + 1); }} />}
                 {isAdmin && <Link to="/admin/agent-logs" className="text-sm font-semibold text-Brown-600 hover:text-Brown-800 hover:underline whitespace-nowrap">Xem Nhật ký Agent</Link>}
               </div>
             </div>
@@ -775,6 +791,11 @@ const LegacyAdminInventoryPage: React.FC = () => {
             </div>}
             {preparedLoading ? <Loading message="Đang tải tồn kho nguyên liệu..." /> : !preparedError && <DataTable key="prepared-ingredients" columns={ingredientColumns} data={filteredIngredients} searchPlaceholder="Tìm tên hoặc SKU nguyên liệu..." searchValue={search} onSearchChange={setSearch} />}
           </section>
+        )}
+        {inventoryGroup === "DEMAND_ANALYSIS" && isAdmin && (
+          <div className="agent-workspace">
+            <AgentDemandAnalysisPanel />
+          </div>
         )}
         {inventoryGroup === "RECONCILE" && <StockReconciliation />}
         {inventoryGroup === "HISTORY" && <AdminStocktakesPage />}

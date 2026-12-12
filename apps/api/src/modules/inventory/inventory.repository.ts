@@ -143,8 +143,14 @@ export const inventoryRepository = {
         return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             // Lock the aggregate before batch reads/writes, matching order/receipt write order.
             await tx.$queryRaw`SELECT "id" FROM "Inventory" WHERE "id" = ${inventory.id} FOR UPDATE`;
-            const current = await tx.inventory.findUnique({ where: { id: inventory.id } });
+            const current = await tx.inventory.findUnique({
+                where: { id: inventory.id },
+                include: { product: { select: { requiresRecipe: true } } }
+            });
             if (!current) throw new HttpError(404, 'Không tìm thấy tồn kho.');
+            if (current.product.requiresRecipe !== false) {
+                throw new HttpError(400, 'Chỉ sản phẩm đóng gói (không cần công thức) mới được phép nhập kho thành phẩm.');
+            }
             const finalBatchCode = batchCode?.trim() || `${current.productId.slice(0, 8)}-${Date.now()}`;
             if (await tx.inventoryBatch.findFirst({ where: { inventoryId: current.id, batchCode: finalBatchCode } })) {
                 throw new HttpError(409, 'Mã lô đã tồn tại trong kho.');
@@ -201,6 +207,9 @@ export const inventoryRepository = {
             await tx.$queryRaw`SELECT "id" FROM "Inventory" WHERE "id" = ${inventory.id} FOR UPDATE`;
             const current = await tx.inventory.findUnique({ where: { id: inventory.id }, include: inventoryInclude });
             if (!current) throw new HttpError(404, 'Không tìm thấy tồn kho.');
+            if (current.product.requiresRecipe !== false) {
+                throw new HttpError(400, 'Chỉ sản phẩm đóng gói (không cần công thức) mới được phép điều chỉnh tồn kho thành phẩm.');
+            }
             if (reconciliation) {
                 const prior = await tx.inventoryTransaction.findUnique({ where: { idempotencyKey: reconciliation.requestKey } });
                 if (prior) {

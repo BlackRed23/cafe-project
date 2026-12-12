@@ -90,7 +90,15 @@ function fixture() {
     });
     const settings = load('modules/system-setting/system-setting.service.ts', { '../../common/http-error': { HttpError },
         './system-setting.repository': { internalAgentSettingPrefixes, systemSettingRepository: { findByKey: async key => state.settings[key] ?? null } },
-        './system-setting.validator': { systemSettingKeySchema: { safeParse: key => ({ success: true, data: key }) } } });
+        './system-setting.validator': { systemSettingKeySchema: { safeParse: key => ({ success: true, data: key }) } },
+        '../email/email.service': {
+            verifyStoreEmailForSmtp: async () => { throw Error('Unexpected email/SMTP call in read-only sales/reorder test'); }
+        },
+        '../email-account/email-account.repository': {
+            emailAccountRepository: new Proxy({}, {
+                get(_t, prop) { return () => { throw Error(`Unexpected emailAccountRepository.${String(prop)} call in read-only sales/reorder test`); }; }
+            })
+        } });
     const ingredientService = load('modules/ingredient/ingredient.service.ts', { '@cafe-project/database': db, 'node:crypto': require('node:crypto'), '../../common/http-error': { HttpError },
         '../../common/pg-transaction-retry': transactionRetry,
         '../../common/ingredient-batch-availability': load('common/ingredient-batch-availability.ts', {}),

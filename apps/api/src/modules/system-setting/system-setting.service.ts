@@ -2,6 +2,8 @@
 import type { Prisma } from '@cafe-project/database';
 import { internalAgentSettingPrefixes, systemSettingRepository, type SystemSettingRecord } from './system-setting.repository';
 import { systemSettingKeySchema } from './system-setting.validator';
+import { verifyStoreEmailForSmtp } from '../email/email.service';
+import { emailAccountRepository } from '../email-account/email-account.repository';
 
 const DEFAULT_SETTINGS: Record<string, string> = {
     'ai.enabled': 'true',
@@ -102,7 +104,23 @@ export const upsertSetting = async (key: string, value: string): Promise<SystemS
         (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value) * 86400000))) {
         throw new HttpError(400, 'Near-expiry threshold must be nonnegative whole days.');
     }
-    const setting = await systemSettingRepository.upsert(normalizedKey, value);
+    let valueToPersist = value;
+    if (normalizedKey === 'store.email') {
+        const activeAccount = await emailAccountRepository.findActive();
+        if (activeAccount) {
+            throw new HttpError(
+                409,
+                'Email cửa hàng đang đồng bộ với tài khoản gửi email đặt hàng. Vui lòng thay đổi tại mục "Tài khoản gửi email đặt hàng".',
+                'STORE_EMAIL_MANAGED_BY_EMAIL_ACCOUNT'
+            );
+        }
+        const verification = verifyStoreEmailForSmtp(value);
+        if (!verification.ok) {
+            throw new HttpError(verification.status, verification.message, verification.code);
+        }
+        valueToPersist = verification.email;
+    }
+    const setting = await systemSettingRepository.upsert(normalizedKey, valueToPersist);
 
     return toDto(setting);
 };

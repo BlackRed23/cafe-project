@@ -10,6 +10,9 @@ import { Loading } from "../../components/common/Loading";
 import { EmptyState } from "../../components/common/EmptyState";
 import { Modal } from "../../components/common/Modal";
 import { Button } from "../../components/common/Button";
+import { useAuth } from "../../contexts/AuthContext";
+import { AgentTechnicalPanel } from "../../features/agent/AgentTechnicalPanel";
+import { WorkflowEvidenceDetail } from "../../features/agent/WorkflowEvidenceDetail";
 import { agentTriggerLabel, knownAgentReasonText } from "../../features/agent/agentWorkspace.presentation";
 
 const STATUS_META: Record<AgentLogStatus, { label: string; className: string; icon: React.ReactNode }> = {
@@ -43,7 +46,12 @@ const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
 const getLogScanSessionId = (log: AgentLog): string => {
-  const value = log.scanSessionId || asRecord(log.input).scanSessionId || asRecord(log.output).scanSessionId;
+  const value =
+    log.scanSessionId ||
+    asRecord(log.input).analysisSessionId ||
+    asRecord(log.output).analysisSessionId ||
+    asRecord(log.input).scanSessionId ||
+    asRecord(log.output).scanSessionId;
   return typeof value === "string" ? value : "";
 };
 const parentScanId = (id: string) => id.replace(/^(scan_[0-9]+_[a-z0-9]+)_[0-9]+(?:_retry1)?$/, "$1");
@@ -139,6 +147,9 @@ const getAgentActionLabel = (log: AgentLog) => {
     String(action || "").includes("INGREDIENT");
 
   if (action === "AGENT_SERVICE_UNAVAILABLE") return "Tiếp nhận kết quả từ AI Agent";
+  if (action === "PACKAGED_INVENTORY_ANALYSIS_SESSION") return "Phân tích kho đóng gói (Chỉ đọc)";
+  if (action === "PREPARED_INVENTORY_ANALYSIS_SESSION") return "Phân tích kho pha chế (Chỉ đọc)";
+  if (action === "INVENTORY_ANALYSIS_RETRY_FAILED") return "Thử lại phân tích kho";
   if (action === "SCAN_INVENTORY_SESSION") return "Kiểm tra tồn kho";
   if (action === "AGENT_PENDING_PR_HELD" || action === "AGENT_PENDING_PR_CREATED")
     return isIngredient ? "Lập yêu cầu nhập nguyên liệu" : "Lập yêu cầu nhập hàng";
@@ -233,6 +244,13 @@ const getAgentActionLabel = (log: AgentLog) => {
 };
 
 const getAgentStatusLabel = (log: AgentLog) => {
+  if (log.action === "PACKAGED_INVENTORY_ANALYSIS_SESSION" || log.action === "PREPARED_INVENTORY_ANALYSIS_SESSION") {
+    const verification = asRecord(log.output).verificationStatus;
+    if (verification === "VERIFIED") return "Đã xác minh";
+    if (verification === "PARTIAL") return "Xác minh một phần";
+    if (verification === "STALE") return "Dữ liệu đã cũ";
+    if (verification === "UNVERIFIED") return "Chưa xác minh";
+  }
   if (log.action === 'BACKEND_LOW_STOCK_ALERT') return 'Đã phát cảnh báo tồn kho';
   if (log.action === 'BACKEND_INVENTORY_EVENT_QUALIFIED') return 'Kho đủ điều kiện kích hoạt Agent';
   if (log.action === 'AGENT_INVENTORY_EVENT_ACCEPTED') return 'Agent đã tiếp nhận biến động kho';
@@ -469,7 +487,11 @@ const isInventoryScanLog = (log: AgentLog) => {
 export const AdminAgentLogsPage: React.FC = () => <LegacyAdminAgentLogsPage />;
 
 const LegacyAdminAgentLogsPage: React.FC = () => {
+  const { isAdmin } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
+  const runIdParam = searchParams.get("runId") || "";
+  const proposalGraphParam = searchParams.get("proposalGraph") || "";
+  const isTraceView = isAdmin && (searchParams.get("tab") === "trace" || Boolean(runIdParam) || Boolean(proposalGraphParam));
   const [logs, setLogs] = useState<AgentLog[]>([]);
   const [pagination, setPagination] = useState<AgentLogsPagination | undefined>();
   const [isLoading, setIsLoading] = useState(true);
@@ -775,7 +797,7 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
       seen.add(key);
       return true;
     });
-  }, [logs, search, statusFilter, itemTypeFilter, showSessionLogs, scanSessionIdParam, productIdParam, sourceIdParam, productNameParam, dateFilter]);
+  }, [logs, search, statusFilter, itemTypeFilter, scanSessionIdParam, productIdParam, sourceIdParam, productNameParam, dateFilter]);
 
   // Collapse only adjacent, visually identical generic records; keep every audit entry accessible.
   const groupedLogs = useMemo(() => {
@@ -837,7 +859,26 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
     setSearchParams(new URLSearchParams());
   };
 
-  if (isLoading && logs.length === 0) {
+  const selectTechnical = (key: "runId" | "proposalGraph", id: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", "trace");
+    next.set(key, id);
+    setSearchParams(next);
+  };
+
+  const switchLogsView = (nextView: "logs" | "trace") => {
+    const next = new URLSearchParams(searchParams);
+    if (nextView === "trace") {
+      next.set("tab", "trace");
+    } else {
+      if (next.get("tab") === "trace") next.delete("tab");
+      next.delete("runId");
+      next.delete("proposalGraph");
+    }
+    setSearchParams(next);
+  };
+
+  if (isLoading && logs.length === 0 && !isTraceView) {
     return <Loading message="Đang tải nhật ký hoạt động AI..." />;
   }
 
@@ -846,13 +887,17 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
     const evidence = sessionRuns?.id === scanSessionIdParam ? sessionRuns : null;
     const run = evidence?.runs.find(item => item.auditId === sessionAuditId);
     return <div className="space-y-5 text-[var(--admin-ink)]">
-      <Link to="/admin/agent" className="text-sm underline">Quay lại giám sát AI Agent</Link>
+      <Link to="/admin/agent-logs" className="text-sm underline">Quay lại nhật ký AI Agent</Link>
       <section className="space-y-3 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-5">
         <h1 className="text-xl font-bold">{run ? 'Chi tiết phân tích mặt hàng' : 'Chi tiết phiên kiểm tra tồn kho'}</h1>
         {summary ? <><p>{summary.createdAt ? formatDate(summary.createdAt) : 'Chưa ghi nhận thời gian'} · {getAgentStatusLabel(summary)}</p><p>{getAgentLogDisplayDescription(summary)}</p></> : <p>Chưa tìm thấy bản ghi tổng kết của phiên này.</p>}
         <details className="text-xs text-[var(--admin-muted)]"><summary>Mã đối chiếu phiên kiểm tra</summary><p className="break-all">{scanSessionIdParam}</p></details>
       </section>
-      {run ? <section className="space-y-4 rounded-xl border border-[var(--admin-line)] p-5"><Button onClick={() => setSessionAuditId('')}>Quay lại danh sách mặt hàng</Button><WorkflowActivitySummary run={run}/></section> : <section className="space-y-3 rounded-xl border border-[var(--admin-line)] p-5">
+      {run ? <section className="space-y-4 rounded-xl border border-[var(--admin-line)] p-5">
+        <Button onClick={() => setSessionAuditId('')}>Quay lại danh sách mặt hàng</Button>
+        <div className="agent-workspace"><WorkflowEvidenceDetail run={run} showAuditLink={false} /></div>
+        <details className="text-sm"><summary className="cursor-pointer font-semibold">Tóm tắt nhật ký hoạt động</summary><div className="mt-3"><WorkflowActivitySummary run={run}/></div></details>
+      </section> : <section className="space-y-3 rounded-xl border border-[var(--admin-line)] p-5">
         <h2 className="font-bold">Kết quả phân tích từng mặt hàng</h2>
         {!evidence ? <p>Đang tải kết quả phân tích...</p> : evidence.error ? <p>Không tải được dữ liệu phân tích của phiên này.</p> : !evidence.runs.length ? <p>Chưa có bằng chứng phân tích từng mặt hàng được lưu cho phiên này.</p> : evidence.runs.map(item => <div key={item.auditId} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--admin-line)] p-4"><div><p className="font-semibold">{[...item.ingredients, ...(item.products ?? [])].map(value => value.name || value.id).join(', ') || 'Chưa ghi nhận mặt hàng'}</p><p className="text-sm text-[var(--admin-muted)]">{item.completion?.reason || (item.evaluated ? 'Đã ghi nhận đánh giá' : 'Chưa hoàn tất đánh giá')}</p></div><Button onClick={() => setSessionAuditId(item.auditId)}>Xem phân tích</Button></div>)}
       </section>}
@@ -862,6 +907,46 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-6">
+      {isAdmin && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--admin-line)] pb-3" role="tablist" aria-label="Chế độ xem Nhật ký Agent">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!isTraceView}
+            onClick={() => switchLogsView("logs")}
+            className={"inline-flex min-h-10 items-center justify-center whitespace-nowrap rounded-md px-4 py-2 text-sm font-semibold transition-colors " +
+              (!isTraceView
+                ? "bg-[var(--admin-primary)] text-[var(--admin-on-primary)]"
+                : "text-[var(--admin-muted)] hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)]")}
+          >
+            Nhật ký hoạt động
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isTraceView}
+            onClick={() => switchLogsView("trace")}
+            className={"inline-flex min-h-10 items-center justify-center whitespace-nowrap rounded-md px-4 py-2 text-sm font-semibold transition-colors " +
+              (isTraceView
+                ? "bg-[var(--admin-primary)] text-[var(--admin-on-primary)]"
+                : "text-[var(--admin-muted)] hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)]")}
+          >
+            Truy vết phiên &amp; Graph
+          </button>
+        </div>
+      )}
+
+      {isTraceView ? (
+        <div className="agent-workspace">
+          <AgentTechnicalPanel
+            selectedId={runIdParam}
+            selectedGraph={proposalGraphParam}
+            selectRun={(id) => selectTechnical("runId", id)}
+            selectGraph={(id) => selectTechnical("proposalGraph", id)}
+          />
+        </div>
+      ) : (
+        <>
       {error && (
         <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium rounded-xl">
           {error}
@@ -916,9 +1001,6 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-bold text-[var(--admin-ink)]">Tóm tắt quét tồn kho hôm nay</h2>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--admin-muted)]">
-              Số lần quét được gom theo phiên quét trong log. Nếu log chưa có scanId, hệ thống gom theo trigger và thời điểm gần nhau. Tóm tắt dựa trên dữ liệu log đã tải.
-            </p>
           </div>
           <select className="text-sm border border-slate-200 rounded-lg bg-slate-50 text-slate-700 px-3 py-1.5 outline-none min-w-[120px]">
             <option value="today">Hôm nay</option>
@@ -966,28 +1048,21 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
       </div>
 
       {(scanSessionIdParam || productIdParam || sourceIdParam) && (
-        <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
-          <div className="flex flex-col gap-1 text-sm text-blue-800">
-            <div className="flex items-center gap-2">
-              <Info size={18} className="text-blue-600 shrink-0" />
-              {productNameParam ? (
-                <span className="font-semibold block sm:inline">Đang xem Nhật ký Agent của sản phẩm: {productNameParam}</span>
-              ) : productIdParam ? (
-                <span className="font-semibold block sm:inline">Đang lọc theo sản phẩm: {productIdParam}</span>
-              ) : null}
-            </div>
+        <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs text-[var(--admin-ink)]">
+            <Info size={14} className="shrink-0 text-[var(--admin-accent)]" />
+            {productNameParam || productIdParam ? (
+              <span className="font-medium break-all">Sản phẩm: {productNameParam || productIdParam}</span>
+            ) : null}
             {scanSessionIdParam && (
-              <div className="flex items-center gap-2 pl-[26px]">
-                <span className="font-semibold block sm:inline">Phiên quét: <span className="font-mono bg-white px-1.5 py-0.5 rounded border border-blue-100">{scanSessionIdParam}</span></span>
-              </div>
+              <span className="min-w-0 truncate" title={scanSessionIdParam}>
+                Phiên quét: <span className="font-mono">{scanSessionIdParam.length > 24 ? `${scanSessionIdParam.slice(0, 12)}…${scanSessionIdParam.slice(-8)}` : scanSessionIdParam}</span>
+              </span>
             )}
-            {filterNote && (
-              <div className="flex items-center gap-2 pl-[26px] mt-1 text-xs text-amber-600 font-medium">
-                {filterNote}
-              </div>
-            )}
+            {sourceIdParam && !scanSessionIdParam && !productIdParam && <span>Đang lọc theo nguồn xử lý</span>}
+            {filterNote && <span className="basis-full text-[var(--admin-muted)]">{filterNote}</span>}
           </div>
-          <Button size="sm" variant="outline" className="bg-white border-blue-200 text-blue-700 hover:bg-blue-100 shrink-0" onClick={clearFilters}>
+          <Button size="sm" variant="outline" className="shrink-0" onClick={clearFilters}>
             Xóa bộ lọc
           </Button>
         </div>
@@ -1239,6 +1314,8 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
             </div>
           </div>
         </Modal>
+      )}
+        </>
       )}
     </div>
   );

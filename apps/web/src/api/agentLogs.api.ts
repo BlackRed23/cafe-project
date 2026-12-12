@@ -157,15 +157,42 @@ const cleanParams = (query?: AgentLogsQuery) => {
 };
 
 export const agentLogsApi = {
-  getAiPurchaseProposalStatus: async (): Promise<{ running: boolean; cooldownRemainingSeconds: number }> => {
-    const response = await apiClient.get('/agent/ai-purchase-proposal');
+  getAiPurchaseProposalStatus: async (sessionId?: string): Promise<import('../types/agentLog.types').PurchaseScanStatus> => {
+    const response = await apiClient.get('/agent/ai-purchase-proposal', { timeout: 15000, params: { sessionId } });
     return unwrapApiData(response.data);
   },
-  proposePurchases: async (): Promise<ScanInventoryResponse> => {
-    const response = await apiClient.post('/agent/ai-purchase-proposal', {});
-    const data = unwrapApiData<ScanInventoryWire>(response.data);
-    return { ...data, results: (data.results ?? []).map(normalizeAgentLog),
-      createdPurchaseRequests: data.createdPurchaseRequests ?? [] };
+  proposePurchases: async (): Promise<import('../types/agentLog.types').PurchaseScanStatus> => {
+    const response = await apiClient.post('/agent/ai-purchase-proposal', {}, { timeout: 20000 });
+    return unwrapApiData(response.data);
+  },
+  retryFailedPurchaseScan: async (sessionId: string): Promise<import('../types/agentLog.types').PurchaseScanStatus> => {
+    const response = await apiClient.post(`/agent/ai-purchase-proposal/${encodeURIComponent(sessionId)}/retry-failed`, {}, { timeout: 20000 });
+    return unwrapApiData(response.data);
+  },
+  excludeFailedPurchaseScan: async (sessionId: string): Promise<import('../types/agentLog.types').PurchaseScanStatus> => {
+    const response = await apiClient.post(`/agent/ai-purchase-proposal/${encodeURIComponent(sessionId)}/exclude-failed`, {}, { timeout: 20000 });
+    return unwrapApiData(response.data);
+  },
+  startInventoryAnalysis: async (
+    purpose: import('../types/inventory-analysis.types').InventoryAnalysisPurpose
+  ): Promise<import('../types/inventory-analysis.types').InventoryAnalysisSessionStatus> => {
+    const endpoint = purpose === 'PACKAGED_INVENTORY_ANALYSIS'
+      ? '/agent/inventory-analysis/packaged'
+      : '/agent/inventory-analysis/prepared';
+    const response = await apiClient.post(endpoint, {}, { timeout: 20000 });
+    return unwrapApiData(response.data);
+  },
+  getInventoryAnalysisStatus: async (
+    params: { purpose?: import('../types/inventory-analysis.types').InventoryAnalysisPurpose; sessionId?: string }
+  ): Promise<import('../types/inventory-analysis.types').InventoryAnalysisSessionStatus> => {
+    const response = await apiClient.get('/agent/inventory-analysis/status', { timeout: 15000, params });
+    return unwrapApiData(response.data);
+  },
+  retryFailedInventoryAnalysis: async (
+    sessionId: string
+  ): Promise<import('../types/inventory-analysis.types').InventoryAnalysisSessionStatus> => {
+    const response = await apiClient.post(`/agent/inventory-analysis/${encodeURIComponent(sessionId)}/retry-failed`, {}, { timeout: 20000 });
+    return unwrapApiData(response.data);
   },
   scanInventory: async (payload: ScanInventoryRequest): Promise<ScanInventoryResponse> => {
     const response = await apiClient.post("/agent/scan-inventory", payload);

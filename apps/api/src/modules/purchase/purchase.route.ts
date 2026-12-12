@@ -12,7 +12,7 @@ import {
     poSelectSupplierSchema, poReceiptSchema, poDiscrepancySchema, poReturnSchema,
     poInvoiceSchema, purchasingHoldSchema, purchasingAssignSchema,
     poOverdeliveryAmendmentSchema, poShelfLifeRuleSchema, poCancelResolutionSchema,
-    purchasingAggregationSchema
+    purchasingAggregationSchema, poConsolidateSchema
 } from './purchase-order.validator';
 import { sendSuccess } from '../../common/response';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
@@ -34,6 +34,10 @@ purchaseOrderRoutes.post('/', ...adminOnly, validateBody(poCreateSchema),
     asyncHandler(async (req: AuthenticatedRequest, res) =>
         sendSuccess(res, 201, 'Đã lập PO từ yêu cầu được duyệt.',
             await purchaseOrderService.create(req.body, req.user!))));
+purchaseOrderRoutes.post('/consolidate', ...adminOnly, validateBody(poConsolidateSchema),
+    asyncHandler(async (req: AuthenticatedRequest, res) =>
+        sendSuccess(res, 201, 'Đã gộp các yêu cầu đã duyệt cùng nhà cung cấp thành 1 PO nháp.',
+            await purchaseOrderService.consolidateApprovedRequestsToOrder(req.body, req.user!))));
 purchaseOrderRoutes.get('/:id', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) =>
     sendSuccess(res, 200, 'Chi tiết PO và lịch sử nghiệp vụ.',
         await purchaseOrderService.get(req.params.id!, req.user!))));
@@ -110,7 +114,7 @@ router.post('/sourcing-holds', ...adminOnly, validateBody(purchasingHoldSchema),
             await purchaseOrderService.createSourcingHold(req.body, req.user!))));
 router.post('/demand-aggregations', ...adminOnly, validateBody(purchasingAggregationSchema),
     asyncHandler(async (req: AuthenticatedRequest, res) =>
-        sendSuccess(res, 201, 'ADMIN đã duyệt nhóm nguồn; từng PR còn nguyên, chờ chính sách hợp nhất.',
+        sendSuccess(res, 201, 'Đã xử lý yêu cầu tổng hợp PR.',
             await purchaseOrderService.aggregateIndependentDemand(req.body, req.user!))));
 router.get('/shelf-life-rules', ...adminOnly,
     asyncHandler(async (req: AuthenticatedRequest, res) =>

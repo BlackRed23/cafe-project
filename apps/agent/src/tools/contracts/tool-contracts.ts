@@ -8,8 +8,12 @@ const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/);
 const qty = z.number().finite().nonnegative().max(1e12);
 const unit = z.enum(['g', 'ml', 'piece']);
 const object = z.strictObject;
-const ingredient = object({ ingredientId: id });
-const product = object({ productId: id });
+const ingredient = object({
+    ingredientId: id.describe('Verified ingredient ID from the current inventory scope')
+});
+const product = object({
+    productId: id.describe('Verified product ID from the current inventory scope')
+});
 export const demandForecastSchema = object({
     version: z.literal('BUSINESS_DAY_SMA_V1'), basis: z.literal('VERIFIED_PHYSICAL_ORDER_CONSUMPTION'),
     timezone: z.literal('Asia/Ho_Chi_Minh'), cutoffAt: z.iso.datetime(),
@@ -80,7 +84,10 @@ const supplier = object({ supplierId: id, ingredientId: id, purchaseUnit: z.stri
     conversionQuantity: qty.positive(), baseUnit: unit, pricePerBaseUnit: qty });
 const dates = object({ productId: id, from: z.iso.datetime(), to: z.iso.datetime() })
     .refine(v => Date.parse(v.from) < Date.parse(v.to) && Date.parse(v.to) - Date.parse(v.from) <= 90 * 86400000);
-export const purchaseDraftScopeSchema = object({ itemType: z.enum(['INGREDIENT', 'PRODUCT']), itemId: id });
+export const purchaseDraftScopeSchema = object({
+    itemType: z.enum(['INGREDIENT', 'PRODUCT']).describe('Verified item type: INGREDIENT or PRODUCT'),
+    itemId: id.describe('Verified ingredientId or productId matching itemType')
+});
 export const purchaseDraftPlanSchema = purchaseDraftScopeSchema.extend({
     capturedAt: z.iso.datetime(), policy: z.literal('VERIFIED_THRESHOLD_REVIEW_V1'),
     decision: z.enum(['READY', 'EXISTING', 'BLOCKED']),
@@ -114,7 +121,7 @@ export type PendingDraftActionInput = z.infer<typeof pendingDraftActionInput>;
 export const pendingDraftActionOutput = object({
     status: z.enum(['CREATED', 'EXISTS']), purchaseRequestId: id,
     requestNumber: z.string().min(1),
-    requestStatus: z.enum(['PENDING', 'APPROVED', 'SENT', 'RECEIVED', 'COMPLETED', 'REJECTED']),
+    requestStatus: z.enum(['PENDING', 'APPROVED', 'SENT', 'RECEIVED', 'COMPLETED', 'REJECTED', 'MERGED']),
     supplierId: id, supplierName: z.string().min(1),
     quantity: qty.int().positive(), unitPrice: z.string().regex(/^\d+\.\d{2}$/),
     message: z.string()

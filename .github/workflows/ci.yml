@@ -28,6 +28,7 @@ jobs:
   # Rubric stage 1: BUILD. Never migrate or seed a database in CI.
   build:
     name: '01 / Build + typecheck'
+    if: ${{ !(github.event_name == 'push' && github.ref_name == 'production') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -57,6 +58,7 @@ jobs:
   # Rubric stage 2: lint/static analysis. Do not hide existing lint debt.
   lint:
     name: '02 / Lint'
+    if: ${{ !(github.event_name == 'push' && github.ref_name == 'production') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -82,6 +84,7 @@ jobs:
   # Tests are checked out with source; selection and byte guards fail closed.
   test:
     name: '03 / Selected regression'
+    if: ${{ !(github.event_name == 'push' && github.ref_name == 'production') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -91,7 +94,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Configure test report directory
-        run: echo "CAFE_TEST_REPORT_DIR=$RUNNER_TEMP/cafe-test-reports" >> "$GITHUB_ENV"
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cafe-test-reports" "$RUNNER_TEMP/regression-artifact"
+          echo "CAFE_TEST_REPORT_DIR=$RUNNER_TEMP/cafe-test-reports" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -101,7 +108,12 @@ jobs:
           node-version: '24'
           cache: npm
       - name: Check regression inventory and integrity before installing dependencies
-        run: node scripts/ci/run-regression.cjs full --list
+        id: integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/regression-artifact"
+          node scripts/ci/run-regression.cjs full --list 2>&1 | tee "$RUNNER_TEMP/regression-integrity.log"
       - run: npm ci
       - name: Build dependencies and prepare browser
         run: |
@@ -109,7 +121,11 @@ jobs:
           npm run build
           npx playwright install --with-deps chromium
       - name: Verify selection and registry guards
-        run: node --test testing/ci/*.test.cjs
+        id: guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test testing/ci/*.test.cjs 2>&1 | tee "$RUNNER_TEMP/regression-guards.log"
       - name: Select and execute required tier
         id: regression
         shell: bash
@@ -120,22 +136,75 @@ jobs:
           set -euo pipefail
           tier=smoke
           if [[ "$EVENT" == pull_request ]]; then tier=pr; fi
-          if [[ "$EVENT" == push && ( "$REF_NAME" == main || "$REF_NAME" == production ) ]]; then tier=full; fi
+          if [[ "$EVENT" == push && "$REF_NAME" == main ]]; then tier=full; fi
           if [[ "$EVENT" == schedule || "$EVENT" == release || "$EVENT" == workflow_dispatch ]]; then tier=full; fi
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
           node scripts/ci/run-regression.cjs "$tier" 2>&1 | tee "$RUNNER_TEMP/regression.log"
       - name: Upload test execution log
         if: always()
         shell: bash
+        env:
+          INTEGRITY_OUTCOME: ${{ steps.integrity.outcome }}
+          GUARDS_OUTCOME: ${{ steps.guards.outcome }}
+          REGRESSION_OUTCOME: ${{ steps.regression.outcome }}
+          REGRESSION_TIER: ${{ steps.regression.outputs.tier }}
+          JOB_STATUS: ${{ job.status }}
         run: |
-          mkdir -p "$RUNNER_TEMP/regression-artifact"
+          set -euo pipefail
+          artifact_dir="$RUNNER_TEMP/regression-artifact"
+          mkdir -p "$artifact_dir"
+          has_integrity_log=false
+          has_guards_log=false
+          has_execution_log=false
+          if [[ -f "$RUNNER_TEMP/regression-integrity.log" ]]; then
+            cp "$RUNNER_TEMP/regression-integrity.log" "$artifact_dir/"
+            has_integrity_log=true
+          fi
+          if [[ -f "$RUNNER_TEMP/regression-guards.log" ]]; then
+            cp "$RUNNER_TEMP/regression-guards.log" "$artifact_dir/"
+            has_guards_log=true
+          fi
           if [[ -f "$RUNNER_TEMP/regression.log" ]]; then
-            cp "$RUNNER_TEMP/regression.log" "$RUNNER_TEMP/regression-artifact/"
+            cp "$RUNNER_TEMP/regression.log" "$artifact_dir/"
+            has_execution_log=true
           fi
-          if [[ -d "$CAFE_TEST_REPORT_DIR" ]]; then
+          if [[ -d "${CAFE_TEST_REPORT_DIR:-}" ]]; then
             find "$CAFE_TEST_REPORT_DIR" -maxdepth 1 -type f -name '*.jsonl' \
-              -exec cp {} "$RUNNER_TEMP/regression-artifact/" \;
+              -exec cp {} "$artifact_dir/" \;
           fi
+          execution_status="NOT_EXECUTED"
+          not_executed_reason=""
+          if [[ "$REGRESSION_OUTCOME" == "success" ]]; then
+            execution_status="PASS"
+          elif [[ "$REGRESSION_OUTCOME" == "failure" ]]; then
+            execution_status="FAIL"
+          elif [[ "$REGRESSION_OUTCOME" == "cancelled" ]]; then
+            execution_status="CANCELLED"
+            not_executed_reason="Job cancelled before regression execution completed."
+          else
+            if [[ "$INTEGRITY_OUTCOME" == "failure" ]]; then
+              not_executed_reason="Blocked at regression inventory/integrity check before dependency installation."
+            elif [[ "$GUARDS_OUTCOME" == "failure" ]]; then
+              not_executed_reason="Blocked at selection and registry guard tests."
+            elif [[ "$JOB_STATUS" == "cancelled" ]]; then
+              not_executed_reason="Job cancelled before regression execution."
+            else
+              not_executed_reason="Blocked by a preceding setup or build step before regression execution."
+            fi
+          fi
+          {
+            echo "job_status=${JOB_STATUS:-unknown}"
+            echo "integrity_check_outcome=${INTEGRITY_OUTCOME:-not_run}"
+            echo "registry_guards_outcome=${GUARDS_OUTCOME:-not_run}"
+            echo "regression_execution_status=${execution_status}"
+            echo "regression_tier=${REGRESSION_TIER:-not_selected}"
+            echo "has_integrity_log=${has_integrity_log}"
+            echo "has_guards_log=${has_guards_log}"
+            echo "has_execution_log=${has_execution_log}"
+            if [[ -n "$not_executed_reason" ]]; then
+              echo "reason=${not_executed_reason}"
+            fi
+          } > "$artifact_dir/regression-status.txt"
       - name: Upload test execution log artifact
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -148,6 +217,7 @@ jobs:
   # Rubric stage 4: dependency, secret and configuration scanning.
   security:
     name: '04 / Security scanning'
+    if: ${{ !(github.event_name == 'push' && github.ref_name == 'production') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -175,26 +245,19 @@ jobs:
           ignore-unfixed: false
           exit-code: '1'
 
-  production-release-gate:
-    name: 'Production release / Full regression required'
-    if: github.event_name == 'push' && github.ref_name == 'production'
-    needs: [build, lint, test, security]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require successful Full on this exact source revision
-        env:
-          TIER: ${{ needs.test.outputs.tier }}
-        run: test "$TIER" = full
 
   # Rubric stage 5: Docker. Registry publishing gated on successful CI.
   docker:
     name: '05 / Docker ${{ matrix.app }}'
+    if: ${{ !(github.event_name == 'push' && github.ref_name == 'production') }}
     needs: [build, lint, test, security]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
       packages: write
+    env:
+      PUBLIC_API_URL: ${{ vars.CI_PUBLIC_API_URL }}
     strategy:
       fail-fast: false
       matrix:
@@ -209,7 +272,7 @@ jobs:
         shell: bash
         run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
       - name: Login to GHCR on trusted branch only
-        if: github.event_name == 'push' && github.ref_name == 'production'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
@@ -222,8 +285,8 @@ jobs:
           context: .
           file: apps/${{ matrix.app }}/Dockerfile
           build-args: |
-            VITE_API_URL=${{ vars.CI_PUBLIC_API_URL }}
-          push: ${{ github.event_name == 'push' && github.ref_name == 'production' }}
+            VITE_API_URL=${{ env.PUBLIC_API_URL }}
+          push: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
           tags: ghcr.io/${{ steps.image.outputs.owner }}/cafe-${{ matrix.app }}:${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -233,7 +296,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.app }}
           cache-to: type=gha,mode=max,scope=${{ matrix.app }}
       - name: Record published image digest
-        if: github.event_name == 'push' && github.ref_name == 'production'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         shell: bash
         env:
           IMAGE: ghcr.io/${{ steps.image.outputs.owner }}/cafe-${{ matrix.app }}
@@ -245,16 +308,97 @@ jobs:
           }
           printf 'Published image `%s@%s` for source commit `%s`.\n' "$IMAGE" "$DIGEST" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           printf '%s@%s\n' "$IMAGE" "$DIGEST" > "image-${{ matrix.app }}.txt"
+          printf '%s' "$PUBLIC_API_URL" | sha256sum | cut -d' ' -f1 > "config-${{ matrix.app }}.txt"
       - name: Upload verified digest
-        if: github.event_name == 'push' && github.ref_name == 'production'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: image-${{ matrix.app }}
-          path: image-${{ matrix.app }}.txt
+          name: image-${{ matrix.app }}-${{ github.run_attempt }}
+          path: |
+            image-${{ matrix.app }}.txt
+            config-${{ matrix.app }}.txt
           if-no-files-found: error
+          retention-days: 30
+
+  main-release-evidence:
+    name: 'Main / Record verified release'
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    needs: [build, lint, test, security, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*-${{ github.run_attempt }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/main-images
+      - name: Record exact source, Full regression and image digests
+        env:
+          TIER: ${{ needs.test.outputs.tier }}
+          PUBLIC_API_URL: ${{ vars.CI_PUBLIC_API_URL }}
+        run: python3 -B scripts/ci/release-evidence.py record "$RUNNER_TEMP/main-images" "$RUNNER_TEMP/release-evidence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-evidence
+          if-no-files-found: error
+          retention-days: 30
+
+  production-release-gate:
+    name: 'Production / Verify successful Main release'
+    if: github.event_name == 'push' && github.ref_name == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify Main tree, successful CI run and immutable artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLIC_API_URL: ${{ vars.CI_PUBLIC_API_URL }}
+        run: python3 -B scripts/ci/release-evidence.py promote "$RUNNER_TEMP/promoted-release"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: promoted-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/promoted-release
+          if-no-files-found: error
+          retention-days: 30
+
+  staging-integration:
+    name: '06 / Ephemeral staging integration'
+    if: github.event_name == 'push' && github.ref_name == 'production'
+    needs: [production-release-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: promoted-release-${{ github.run_attempt }}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run isolated staging with published image digests
+        run: bash scripts/ci/staging-integration.sh
+
   azure-deploy:
-    name: '06 / Azure VPS deploy + smoke test'
-    needs: [docker, production-release-gate]
+    name: '07 / Azure VPS deploy + smoke test'
+    needs: [production-release-gate, staging-integration]
     if: >-
       github.event_name == 'push' &&
       github.ref_name == 'production' &&
@@ -275,8 +419,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: image-*
-          merge-multiple: true
+          name: promoted-release-${{ github.run_attempt }}
       - name: Verify image digest records
         id: images
         shell: bash

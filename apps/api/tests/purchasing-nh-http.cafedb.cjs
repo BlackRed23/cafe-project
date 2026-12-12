@@ -642,8 +642,42 @@ async function main() {
         await checkQty(f,3);
         return{poId:f.order.id,resolution:'BLOCKED_POLICY'};
       });
-      await caseTest('NH-21R','Independent demand sources retain PRs and require explicit ADMIN grouping',async()=>{
+      await caseTest('NH-21R','Independent demand sources consolidate into one separately approved PR and PO',async()=>{
+        assert.equal(process.env.PURCHASING_TEST_SMTP_SINK,'YES','NH-21R requires isolated local SMTP acceptance');
+        assert.equal(process.env.SMTP_HOST,'127.0.0.1');
+        assert.equal(process.env.SMTP_PORT,'2525');
+        const net=require('node:net');
+        let acceptedMail=0;
+        const smtp=net.createServer(socket=>{
+          let buffer='',dataMode=false;
+          socket.setEncoding('utf8');
+          socket.write('220 local test SMTP\r\n');
+          socket.on('data',chunk=>{
+            buffer+=chunk;
+            let index;
+            while((index=buffer.indexOf('\r\n'))!==-1){
+              const line=buffer.slice(0,index);buffer=buffer.slice(index+2);
+              if(dataMode){if(line==='.') {dataMode=false;acceptedMail++;socket.write('250 accepted locally\r\n');}continue;}
+              if(/^EHLO /i.test(line))socket.write('250-local test\r\n250 AUTH PLAIN\r\n');
+              else if(/^AUTH PLAIN /i.test(line))socket.write('235 authenticated\r\n');
+              else if(/^DATA$/i.test(line)){dataMode=true;socket.write('354 end with dot\r\n');}
+              else if(/^QUIT$/i.test(line))socket.end('221 bye\r\n');
+              else socket.write('250 OK\r\n');
+            }
+          });
+        });
+        await new Promise((resolve,reject)=>{smtp.once('error',reject);smtp.listen(2525,'127.0.0.1',resolve);});
+        const sendLocal=async order=>{
+          const preview=ok(await api('GET','/purchase-orders/'+order.id+'/email-preview'));
+          assert.equal(preview.canSend,true,preview.blockedReason);
+          const sent=ok(await api('POST','/purchase-orders/'+order.id+'/send-email',{
+            requestId:randomUUID(),previewHash:preview.previewHash,confirm:true
+          }));
+          assert.equal(sent.order.status,'SMTP_SUBMITTED');
+        };
+        try {
         const f=await fixture('sources-r');
+        await db.supplier.update({where:{id:f.s.id},data:{email:'supplier-'+run+'@cafe-merge.internal'}});
         const a=await pr(f,10,{demandSourceKey:run+'-independent-a'});
         const b=await pr(f,5,{demandSourceKey:run+'-independent-b'});
         assert.notEqual(a.id,b.id);
@@ -651,13 +685,74 @@ async function main() {
           reason:run+' explicit admin grouping'};
         assert.equal((await api('POST','/purchase-requests/demand-aggregations',body,staff)).status,403);
         const group=ok(await api('POST','/purchase-requests/demand-aggregations',body),201);
-        assert.equal(group.aggregation.status,'ADMIN_GROUPING_APPROVED_PENDING_POLICY');
+        assert.equal(group.aggregation.status,'MERGED_PENDING_APPROVAL');
         assert.equal(group.aggregation.members.length,2);
         assert.equal(ok(await api('POST','/purchase-requests/demand-aggregations',body),201).replayed,true);
         assert.equal((await api('PATCH','/purchase-requests/'+a.id+'/approve',{})).status,409);
-        assert.equal(await db.purchaseRequest.count({where:{id:{in:[a.id,b.id]},status:'PENDING'}}),2);
+        assert.equal(await db.purchaseRequest.count({where:{id:{in:[a.id,b.id]},status:'MERGED'}}),2);
+        const merged=await db.purchaseRequest.findUniqueOrThrow({where:{id:group.purchaseRequestId},include:{items:true}});
+        assert.equal(merged.status,'PENDING');
+        assert.equal(merged.items.length,1);
+        assert.equal(merged.items[0].quantity,15);
+        assert.equal(Number(merged.totalAmount),150);
         await checkQty(f,0);
-        return{sourcePRs:[a.id,b.id],groupId:group.aggregation.id,merge:'BLOCKED_POLICY'};
+        await approvePr(merged);
+        const order=await po(merged);
+        assert.equal(order.items.length,1);
+        assert.equal(order.items[0].quantityOrdered,15);
+        await sendLocal(order);
+        await confirm(order);
+        ok(await receipt(order,12),201);
+        await checkQty(f,12);
+        const sources=await db.purchaseRequestItem.findMany({where:{requestId:{in:[a.id,b.id]}}});
+        assert.equal(sources.reduce((n,item)=>n+item.quantityReceived,0),12);
+        ok(await receipt(order,3),201);
+        await checkQty(f,15);
+        const completed=await db.purchaseRequestItem.findMany({where:{requestId:{in:[a.id,b.id]}}});
+        assert.ok(completed.every(item=>item.quantityReceived===item.quantity));
+        const other=await ingredient('sources-r-other');
+        await mapSupplier(f.s,other);
+        const c=await pr(f,4,{demandSourceKey:run+'-independent-c'});
+        const d=await pr({i:other,s:f.s},6,{demandSourceKey:run+'-independent-d'});
+        const category=await db.category.create({data:{name:run+'-packaged'}});
+        const product=await db.product.create({data:{name:run+'-packaged',sku:run+'-packaged',
+          categoryId:category.id,requiresRecipe:false,price:20}});
+        const inventory=await db.inventory.create({data:{productId:product.id,unit:'gói'}});
+        await db.supplierProduct.create({data:{supplierId:f.s.id,productId:product.id,price:5,
+          purchaseUnit:'thùng 2 gói',conversionQuantity:2,conversionTargetUnit:'gói'}});
+        const e=ok(await api('POST','/purchase-requests',{supplierId:f.s.id,
+          demandSourceKey:run+'-independent-e',items:[{inventoryId:inventory.id,quantity:4,unitPrice:5}]}),201).purchaseRequest;
+        const combined=ok(await api('POST','/purchase-requests/demand-aggregations',{
+          requestId:randomUUID(),purchaseRequestIds:[c.id,d.id,e.id],reason:'Distinct items, same supplier'
+        }),201);
+        const mixed=await db.purchaseRequest.findUniqueOrThrow({where:{id:combined.purchaseRequestId},include:{items:true}});
+        assert.equal(mixed.items.length,3);
+        assert.equal(Number(mixed.totalAmount),120);
+        await approvePr(mixed);
+        const preview=ok(await api('GET','/purchase-requests/'+mixed.id+'/po-readiness'));
+        const mixedOrder=ok(await api('POST','/purchase-orders',{requestId:randomUUID(),
+          purchaseRequestId:mixed.id,currency:'VND',previewHash:preview.previewHash}),201).order;
+        assert.equal(mixedOrder.items.length,3);
+        const packaged=mixedOrder.items.find(item=>!item.ingredientId);
+        assert.equal(packaged.quantityOrdered,2);
+        assert.equal(Number(packaged.conversionToBase),2);
+        await sendLocal(mixedOrder);
+        ok(await api('POST','/purchase-orders/'+mixedOrder.id+'/confirm',{
+          requestId:randomUUID(),reason:run+' verified mixed order',
+          evidenceReference:run+'-mixed-manual-reference'
+        }));
+        ok(await receipt(mixedOrder,1,{requestId:randomUUID(),supplierInvoiceNo:run+'-MIXED',
+          items:mixedOrder.items.map(item=>({purchaseOrderItemId:item.id,receivedQuantity:item.quantityOrdered,
+            batches:[{batchCode:run+'-'+randomUUID(),expirationDate:'2099-01-01T00:00:00.000Z',quantity:item.quantityOrdered}]}))
+        }),201);
+        await checkQty(f,19);
+        await checkQty({i:other},6);
+        assert.equal((await db.inventory.findUniqueOrThrow({where:{id:inventory.id}})).quantity,4);
+        const packagedSource=await db.purchaseRequestItem.findFirstOrThrow({where:{requestId:e.id}});
+        assert.equal(packagedSource.quantityReceived,4);
+        assert.equal(acceptedMail,2);
+        return{sourcePRs:[a.id,b.id],mergedPR:merged.id,poId:order.id,mixedPO:mixedOrder.id,acceptedLocalEmails:acceptedMail};
+        } finally { await new Promise(resolve=>smtp.close(resolve)); }
       });
     }
   }catch(error){out.blocker=error.stack??error.message;process.exitCode=2;

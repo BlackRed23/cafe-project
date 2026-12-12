@@ -65,11 +65,11 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
       setError(null);
       const [productsData, categoriesData] = await Promise.all([
         productsApi.getProducts({ includeInactive: true }),
-        categoriesApi.getCategories().catch(() => [] as Category[])
+        categoriesApi.getCategories({ kind: "PRODUCT" }).catch(() => [] as Category[])
       ]);
       setProducts(productsData);
       setStale(false);
-      setCategories(categoriesData);
+      setCategories(categoriesData.filter((c) => !c.kind || c.kind === "PRODUCT"));
     } catch (err) {
       setError(productFailure(err, "read").message);
     } finally {
@@ -288,8 +288,11 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
       header: "Hành động",
       className: "text-right",
       render: (product: Product) => {
-        const recipeLink = <Button size="sm" variant="outline" onClick={() => setRecipeProduct(product)}>Công thức</Button>;
-        if (isStaff || isRecipeView) return recipeLink;
+        const canManageRecipe = product.requiresRecipe === true;
+        const recipeLink = canManageRecipe
+          ? <Button size="sm" variant="outline" onClick={() => setRecipeProduct(product)}>Công thức</Button>
+          : null;
+        if (isStaff || isRecipeView) return recipeLink ?? <span className="text-xs text-slate-400">—</span>;
         if (product.pendingDeleteUntil) {
           return (
             <div className="flex items-center justify-end gap-1.5">
@@ -465,8 +468,17 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
         />
       )}
 
-      <Modal isOpen={!!recipeProduct} onClose={() => { if (!recipeBusy) setRecipeProduct(null); }} title={`Công thức · ${recipeProduct?.name ?? ''}`} size="xl">
-        {recipeProduct && <RecipeManager key={recipeProduct.id} productId={recipeProduct.id} productName={recipeProduct.name} onBusyChange={setRecipeBusy} onChanged={() => setStale(true)} />}
+      <Modal isOpen={!!recipeProduct && recipeProduct.requiresRecipe === true} onClose={() => { if (!recipeBusy) setRecipeProduct(null); }} title={`Công thức · ${recipeProduct?.name ?? ''}`} size="xl">
+        {recipeProduct && recipeProduct.requiresRecipe === true && (
+          <RecipeManager
+            key={recipeProduct.id}
+            productId={recipeProduct.id}
+            productName={recipeProduct.name}
+            requiresRecipe={recipeProduct.requiresRecipe}
+            onBusyChange={setRecipeBusy}
+            onChanged={() => setStale(true)}
+          />
+        )}
       </Modal>
       <ConfirmDialog isOpen={!!restoreId} onClose={() => { if (!mutationLock.current) setRestoreId(null); }} onConfirm={handleRestore} title="Khôi phục sản phẩm?" message="Sản phẩm sẽ được bật bán nếu phân loại và công thức đáp ứng kiểm tra của máy chủ." confirmText="Khôi phục" isLoading={!!busyId} />
       <Modal isOpen={!!deleteTarget} onClose={() => { if (!mutationLock.current) setDeleteTarget(null); }} title="Kiểm tra xóa vĩnh viễn" size="md">

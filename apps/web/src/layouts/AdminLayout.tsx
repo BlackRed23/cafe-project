@@ -20,7 +20,6 @@ const TITLE_MAP: Record<string, string> = {
   "/admin/purchase-requests": "Quản lý mua hàng",
   "/admin/purchasing": "Mua hàng & đối soát chứng từ",
   "/admin/agent-logs": "Nhật ký AI Agent",
-  "/admin/agent": "Giám sát AI Agent",
   "/admin/system-settings": "Cài đặt hệ thống",
 };
 

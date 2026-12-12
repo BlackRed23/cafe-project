@@ -1,4 +1,15 @@
 import { apiClient, unwrapApiData } from "./client";
+import type {
+  DashboardPeriodPreset,
+  FinanceAnalyticsResponse,
+  InsightsAnalyticsResponse,
+  InventoryAnalyticsResponse,
+  OverviewAnalyticsResponse,
+  ProductAnalyticsResponse,
+  ProductTypeFilter,
+  StaffDashboardSummary,
+  TrendAnalyticsResponse,
+} from "../features/dashboard/dashboard.types";
 
 export interface DailyProfitPoint {
   date: string;
@@ -34,15 +45,49 @@ export interface IngredientUsageStat {
   currentStockValue: number;
 }
 
+export interface AnalyticsQueryParams {
+  period?: DashboardPeriodPreset;
+  from?: string;
+  to?: string;
+  productType?: ProductTypeFilter;
+}
+
 interface DashboardSummary {
-  products?: { total?: number };
-  orders?: { today?: number; pending?: number; completed?: number; totalRevenue?: number; totalCogs?: number; grossProfit?: number; grossMarginPercent?: number };
+  products?: { total?: number; active?: number; inactive?: number };
+  orders?: {
+    total?: number;
+    today?: number;
+    pending?: number;
+    completed?: number;
+    cancelled?: number;
+    totalRevenue?: number;
+    shippingRevenue?: number;
+    grossOrderValue?: number;
+    totalCogs?: number;
+    grossProfit?: number;
+    grossMarginPercent?: number;
+  };
   inventory?: { lowStockCount?: number; outOfStockCount?: number };
   purchaseRequests?: { pending?: number; pendingReceive?: number };
   [key: string]: unknown;
 }
 
+function buildAnalyticsParams(params?: AnalyticsQueryParams) {
+  if (!params) return undefined;
+  const out: Record<string, string> = {};
+  if (params.period) out.period = params.period;
+  if (params.period === "custom" && params.from && params.to) {
+    out.from = params.from;
+    out.to = params.to;
+  }
+  if (params.productType && params.productType !== "ALL") {
+    out.productType = params.productType;
+  }
+  return out;
+}
+
 export const dashboardApi = {
+  // Legacy methods (preserved, with accurate totalOrders mapping)
   getStats: async () => {
     const response = await apiClient.get("/dashboard/summary");
     const summary = unwrapApiData<DashboardSummary>(response.data);
@@ -50,10 +95,7 @@ export const dashboardApi = {
     return {
       ...summary,
       totalProducts: summary?.products?.total ?? 0,
-      totalOrders:
-        (summary?.orders?.today ?? 0) +
-        (summary?.orders?.pending ?? 0) +
-        (summary?.orders?.completed ?? 0),
+      totalOrders: summary?.orders?.total ?? 0,
       lowStockCount: summary?.inventory?.lowStockCount ?? 0,
       pendingPRsCount: summary?.purchaseRequests?.pending ?? 0,
       totalRevenue: summary?.orders?.totalRevenue ?? 0,
@@ -63,12 +105,11 @@ export const dashboardApi = {
     };
   },
 
-  getStaffStats: async () => {
-    const response = await apiClient.get("/dashboard/staff-summary");
+  getStaffStats: async (signal?: AbortSignal): Promise<StaffDashboardSummary> => {
+    const response = await apiClient.get("/dashboard/staff-summary", { signal });
     const summary = unwrapApiData<DashboardSummary>(response.data);
 
     return {
-      ...summary,
       todayOrders: summary?.orders?.today ?? 0,
       lowStockCount: summary?.inventory?.lowStockCount ?? 0,
       outOfStockCount: summary?.inventory?.outOfStockCount ?? 0,
@@ -93,5 +134,72 @@ export const dashboardApi = {
       params: { days },
     });
     return unwrapApiData<IngredientUsageStat[]>(response.data) ?? [];
+  },
+
+  // New Business Data Analytics methods (ADMIN only, strictly READ-ONLY)
+  getAnalyticsOverview: async (
+    params: AnalyticsQueryParams,
+    signal?: AbortSignal
+  ): Promise<OverviewAnalyticsResponse> => {
+    const response = await apiClient.get("/dashboard/analytics/overview", {
+      params: buildAnalyticsParams(params),
+      signal,
+    });
+    return unwrapApiData<OverviewAnalyticsResponse>(response.data);
+  },
+
+  getAnalyticsFinance: async (
+    params: AnalyticsQueryParams,
+    signal?: AbortSignal
+  ): Promise<FinanceAnalyticsResponse> => {
+    const response = await apiClient.get("/dashboard/analytics/finance", {
+      params: buildAnalyticsParams(params),
+      signal,
+    });
+    return unwrapApiData<FinanceAnalyticsResponse>(response.data);
+  },
+
+  getAnalyticsProducts: async (
+    params: AnalyticsQueryParams,
+    signal?: AbortSignal
+  ): Promise<ProductAnalyticsResponse> => {
+    const response = await apiClient.get("/dashboard/analytics/products", {
+      params: buildAnalyticsParams(params),
+      signal,
+    });
+    return unwrapApiData<ProductAnalyticsResponse>(response.data);
+  },
+
+  getAnalyticsInventory: async (
+    params: AnalyticsQueryParams,
+    signal?: AbortSignal
+  ): Promise<InventoryAnalyticsResponse> => {
+    const response = await apiClient.get("/dashboard/analytics/inventory", {
+      params: buildAnalyticsParams(params),
+      signal,
+    });
+    return unwrapApiData<InventoryAnalyticsResponse>(response.data);
+  },
+
+  getAnalyticsTrends: async (
+    params: AnalyticsQueryParams,
+    signal?: AbortSignal
+  ): Promise<TrendAnalyticsResponse> => {
+    const response = await apiClient.get("/dashboard/analytics/trends", {
+      params: buildAnalyticsParams(params),
+      signal,
+    });
+    return unwrapApiData<TrendAnalyticsResponse>(response.data);
+  },
+
+  getAnalyticsInsights: async (
+    params: AnalyticsQueryParams,
+    signal?: AbortSignal
+  ): Promise<InsightsAnalyticsResponse> => {
+    const response = await apiClient.get("/dashboard/analytics/insights", {
+      params: buildAnalyticsParams(params),
+      signal,
+    });
+    return unwrapApiData<InsightsAnalyticsResponse>(response.data);
   },
 };

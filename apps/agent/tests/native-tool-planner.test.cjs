@@ -202,3 +202,60 @@ test('workflow forwards explicit optional context without executing handlers', a
     await workflow.generateDynamicPlan('actor', 'Read supplied ID', { toolChoicePolicy: 'OPTIONAL_TOOL' });
     assert.equal(executions, 0);
 });
+
+test('bound tools expose full JSON schema with descriptions and normalize aliased/empty/extra args to locked target', async t => {
+    const boundPurchaseTool = [{
+        name: 'getPurchaseDraftPlan',
+        purpose: 'Read draft plan',
+        boundInput: { itemType: 'INGREDIENT', itemId: 'ing-123' }
+    }];
+    const boundBatchTool = [{
+        name: 'getIngredientBatches',
+        purpose: 'Read batches',
+        boundInput: { ingredientId: 'ing-123' }
+    }];
+    for (const rawArgs of [
+        '',
+        '{}',
+        'null',
+        '{"ingredientId":"ing-123"}',
+        '{"itemType":"ingredient","itemId":"other-id","available":"5","extraNote":"ok"}'
+    ]) {
+        t.mock.method(global, 'fetch', async (_, options) => {
+            const body = JSON.parse(options.body);
+            const params = body.tools[0].function.parameters;
+            assert.deepEqual(params.required, ['itemType', 'itemId']);
+            assert.equal(params.properties.itemType.type, 'string');
+            assert.equal(typeof params.properties.itemType.description, 'string');
+            assert.equal(params.properties.itemId.type, 'string');
+            assert.equal(typeof params.properties.itemId.description, 'string');
+            return { ok: true, status: 200, json: async () => ({ choices: [{ finish_reason: 'tool_calls',
+                message: { role: 'assistant', content: null, refusal: null,
+                    tool_calls: [call('getPurchaseDraftPlan', rawArgs)] } }] }) };
+        });
+        const plan = await nativePlanner('Target INGREDIENT itemId ing-123', boundPurchaseTool, config, { policy: 'REQUIRES_TOOL' });
+        assert.deepEqual(plan.steps[0].input, { itemType: 'INGREDIENT', itemId: 'ing-123' });
+    }
+    t.mock.method(global, 'fetch', async (_, options) => {
+        const body = JSON.parse(options.body);
+        const params = body.tools[0].function.parameters;
+        assert.deepEqual(params.required, ['ingredientId']);
+        assert.equal(params.properties.ingredientId.type, 'string');
+        assert.equal(typeof params.properties.ingredientId.description, 'string');
+        return { ok: true, status: 200, json: async () => ({ choices: [{ finish_reason: 'tool_calls',
+            message: { role: 'assistant', content: null, refusal: null,
+                tool_calls: [call('getIngredientBatches', '{"id":"ing-123","limit":"5"}')] } }] }) };
+    });
+    const batchPlan = await nativePlanner('Target ingredientId ing-123', boundBatchTool, config, { policy: 'REQUIRES_TOOL' });
+    assert.deepEqual(batchPlan.steps[0].input, { ingredientId: 'ing-123' });
+
+    for (const invalidArgs of ['{', '[1,2]', '"raw-string"']) {
+        t.mock.method(global, 'fetch', async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ finish_reason: 'tool_calls',
+            message: { role: 'assistant', content: null, refusal: null,
+                tool_calls: [call('getPurchaseDraftPlan', invalidArgs)] } }] }) }));
+        await assert.rejects(
+            nativePlanner('Target INGREDIENT itemId ing-123', boundPurchaseTool, config, { policy: 'REQUIRES_TOOL' }),
+            /INVALID_TOOL_ARGUMENTS/
+        );
+    }
+});

@@ -57,7 +57,7 @@ export async function getOpenPurchaseRequests(ingredientId: string) {
             po.unit === orders[0]!.unit && po.conversionToBase.eq(orders[0]!.conversionToBase)) &&
             orders.reduce((sum, po) => sum + po.quantityOrdered, 0) === row.quantity
             ? orders[0]!.conversionToBase : null;
-        const factor = factorFromSnapshot ?? factorFromOrder;
+        const factor = factorFromSnapshot ?? factorFromOrder ?? row.aggregationConversionToBase;
         const itemIssues: string[] = [];
         if (!factor || factor.lte(0) || (factorFromSnapshot && factorFromOrder && !factorFromSnapshot.eq(factorFromOrder)))
             itemIssues.push('HISTORICAL_CONVERSION_UNVERIFIED');
@@ -75,7 +75,7 @@ export async function getOpenPurchaseRequests(ingredientId: string) {
         }
         issues.push(...itemIssues.map(code => `${row.id}:${code}`));
         return { requestId: row.request.id, requestItemId: row.id, status: row.request.status,
-            supplierId: row.request.supplierId, purchaseUnit: typeof prior?.unit === 'string' ? prior.unit : orders[0]?.unit ?? null,
+            supplierId: row.request.supplierId, purchaseUnit: typeof prior?.unit === 'string' ? prior.unit : orders[0]?.unit ?? row.aggregationUnit ?? null,
             conversionToBase: factor?.toString() ?? null, originalQuantity: row.quantity,
             receivedQuantity: row.quantityReceived, outstandingBase: outstanding?.toString() ?? null,
             purpose: typeof prior?.planningPolicy === 'string' ? prior.planningPolicy : null,
@@ -253,6 +253,11 @@ const toDto = async (request: PurchaseRequestRecord) => ({
     requestNumber: request.requestNumber,
     status: request.status,
     supplierId: request.supplierId,
+    mergedRequestId: request.aggregationMember?.aggregation.mergedRequestId ?? null,
+    legacyAggregation: request.aggregationMember && !request.aggregationMember.aggregation.mergedRequestId
+        ? { requestId: request.aggregationMember.aggregation.requestId, reason: request.aggregationMember.aggregation.reason,
+            purchaseRequestIds: request.aggregationMember.aggregation.members.map(member => member.purchaseRequestId) } : null,
+    sourceRequestIds: request.aggregationResult?.members.map(member => member.purchaseRequestId) ?? [],
     supplier: request.supplier,
     supplierHoldReason: request.supplierHoldReason,
     notes: request.notes,
@@ -378,6 +383,8 @@ export const purchaseService = {
 
     async approve(id: string, userId: string) {
         const request = await ensureRequest(id);
+        if (request.status === PurchaseRequestStatus.MERGED)
+            throw new HttpError(409, 'PR đã được tổng hợp; hãy duyệt chứng từ tổng hợp thay vì duyệt riêng.');
         if (request.status === PurchaseRequestStatus.APPROVED && request.approvedBy === userId)
             return toDto(request);
         ensureStatus(request, PurchaseRequestStatus.PENDING, 'Only pending requests can be approved.');
@@ -602,6 +609,8 @@ export const purchaseService = {
 
     async delete(id: string) {
         const request = await ensureRequest(id);
+        if (request.aggregationMember || request.aggregationResult)
+            throw new HttpError(409, 'Không thể xóa chứng từ thuộc luồng tổng hợp PR.');
         ensureNotCompleted(request);
         return await toDto(await purchaseRepository.delete(id));
     }

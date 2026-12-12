@@ -35,7 +35,7 @@ model Ingredient {
   sku                 String    @unique
   name                String
   categoryId          String?
-  category            Category? @relation(fields: [categoryId], references: [id])
+  category            Category? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   baseUnit            String    @default("g")
   costPerBaseUnit     Decimal   @default(0) @db.Decimal(18, 4)
   quantity            Decimal   @default(0) @db.Decimal(14, 3)

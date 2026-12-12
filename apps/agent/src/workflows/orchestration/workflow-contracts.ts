@@ -59,6 +59,7 @@ export interface LLMProvider {
         tools: {
             name: DynamicToolName;
             purpose: string;
+            boundInput?: unknown;
         }[],
         context: { toolChoicePolicy: ToolChoicePolicy; onDiagnostic?: (event: import('../../integrations/llm/native-tool-planner').NativePlannerDiagnostic) => void }
     ): Promise<DynamicToolPlan>;

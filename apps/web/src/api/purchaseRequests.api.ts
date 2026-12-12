@@ -93,6 +93,10 @@ const normalizePurchaseRequest = (request: PurchaseRequestWire): PurchaseRequest
 };
 
 export const purchaseRequestsApi = {
+  aggregate: async (payload: { requestId: string; purchaseRequestIds: string[]; reason: string }) => {
+    const response = await apiClient.post("/purchase-requests/demand-aggregations", payload);
+    return response.data.data as { purchaseRequestId: string | null; fulfillment: string };
+  },
   getPurchaseRequests: async (params?: { status?: string }): Promise<PurchaseRequest[]> => {
     const response = await apiClient.get("/purchase-requests", { params });
     return unwrapApiList<PurchaseRequestWire>(response.data, "purchaseRequests").map(normalizePurchaseRequest);

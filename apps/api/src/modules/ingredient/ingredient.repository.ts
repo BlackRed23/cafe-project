@@ -112,5 +112,15 @@ export const ingredientRepository = {
                 }
             }
         });
+    },
+
+    async findCategoryById(
+        categoryId: string,
+        tx: Prisma.TransactionClient = prisma
+    ): Promise<{ id: string; kind: 'PRODUCT' | 'INGREDIENT' } | null> {
+        return tx.category.findUnique({
+            where: { id: categoryId },
+            select: { id: true, kind: true }
+        });
     }
 };

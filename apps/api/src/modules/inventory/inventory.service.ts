@@ -199,6 +199,12 @@ const ensureInventoryExists = async (id: string): Promise<InventoryRecord> => {
     return inventory;
 };
 
+const assertPackagedProductInventory = (inventory: InventoryRecord): void => {
+    if (inventory.product.requiresRecipe !== false) {
+        throw new HttpError(400, 'Chỉ sản phẩm đóng gói (không cần công thức) mới được phép nhập, điều chỉnh hoặc kiểm kê tồn kho thành phẩm.');
+    }
+};
+
 const toSupplierDto = (supplierProduct: Awaited<ReturnType<typeof getSupplierProductsForSuggestion>>[number]) => ({
     supplierId: supplierProduct.supplierId,
     supplierName: supplierProduct.supplier.name,
@@ -382,6 +388,7 @@ export const getInventoryTransactions = async (): Promise<InventoryTransactionDt
 export const importInventory = async (input: ImportInventoryInput, userId: string): Promise<InventoryMutationDto> => {
     const eventId = randomUUID();
     const inventory = await ensureInventoryExists(input.inventoryId);
+    assertPackagedProductInventory(inventory);
     const stockBefore = inventory.quantity;
     let importQuantity = input.quantity ?? 0;
     let purchaseQuantity: number | undefined;
@@ -482,6 +489,7 @@ export const importInventory = async (input: ImportInventoryInput, userId: strin
 export const adjustInventory = async (input: AdjustInventoryInput, userId: string): Promise<InventoryMutationDto> => {
     const eventId = randomUUID();
     const inventory = await ensureInventoryExists(input.inventoryId);
+    assertPackagedProductInventory(inventory);
 
     if (input.quantity === 0) {
         throw new HttpError(400, 'Số lượng điều chỉnh không được bằng 0.');
