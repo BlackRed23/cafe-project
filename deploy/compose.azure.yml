@@ -1,13 +1,33 @@
+# services:
+#   api:
+#     image: ${API_IMAGE:?API_IMAGE_required}
+#     command: ['npm', 'run', 'start', '-w', '@cafe-project/api']
+#     environment:
+#       NODE_ENV: production
+#       AGENT_BASE_URL: http://agent:5055
+#   agent:
+#     image: ${AGENT_IMAGE:?AGENT_IMAGE_required}
+#     environment:
+#       NODE_ENV: production
+#   web:
+#     image: ${WEB_IMAGE:?WEB_IMAGE_required}
 services:
   api:
     image: ${API_IMAGE:?API_IMAGE_required}
-    command: ['npm', 'run', 'start', '-w', '@cafe-project/api']
+    command: [ 'npm', 'run', 'start', '-w', '@cafe-project/api' ]
+    env_file:
+      - path: ./apps/api/.env
+        required: false
     environment:
       NODE_ENV: production
       AGENT_BASE_URL: http://agent:5055
   agent:
     image: ${AGENT_IMAGE:?AGENT_IMAGE_required}
+    env_file:
+      - path: ./apps/agent/.env
+        required: false
     environment:
       NODE_ENV: production
+      AGENT_BACKEND_READ_BASE_URL: http://api:5000
   web:
     image: ${WEB_IMAGE:?WEB_IMAGE_required}
