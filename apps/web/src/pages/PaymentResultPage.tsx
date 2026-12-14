@@ -23,7 +23,7 @@ export const PaymentResultPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const toast = useToast();
 
-  // MoMo sends orderId=<merchantRef>, VNPay sends vnp_TxnRef=<merchantRef>
+  // VNPay sends vnp_TxnRef=<merchantRef>
   const rawRef =
     searchParams.get("orderId") ||
     searchParams.get("vnp_TxnRef") ||

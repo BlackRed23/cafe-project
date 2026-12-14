@@ -17,7 +17,7 @@ export const createOrderSchema = z.object({
     shippingAddress: z.string().trim().optional(),
     shippingPhone: z.string().trim().optional(),
     note: z.string().trim().optional().nullable(),
-    paymentMethod: z.nativeEnum(PaymentMethod).default(PaymentMethod.CASH)
+    paymentMethod: z.enum([PaymentMethod.CASH, PaymentMethod.VNPAY]).default(PaymentMethod.CASH)
 });
 
 export const orderStatusSchema = z.object({

@@ -9,7 +9,7 @@ export const reconcileProviderPayment = async (paymentId: string, user: JwtUserP
     if (user.role !== 'ADMIN') throw new HttpError(403, 'Chỉ ADMIN được đối soát với cổng thanh toán.');
     const payment = await paymentRepository.findById(paymentId);
     if (!payment) throw new HttpError(404, 'Không tìm thấy giao dịch.');
-    if (payment.method !== PaymentMethod.MOMO && payment.method !== PaymentMethod.VNPAY) {
+    if (payment.method !== PaymentMethod.VNPAY) {
         throw new HttpError(409, 'Không hỗ trợ tra cứu cổng cho phương thức thanh toán này.');
     }
     if (!payment.merchantRef) throw new HttpError(409, 'Thiếu mã thanh toán để tra cứu.');

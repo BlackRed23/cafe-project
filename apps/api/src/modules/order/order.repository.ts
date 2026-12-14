@@ -574,7 +574,7 @@ export const orderRepository = {
             where: {
                 status: OrderStatus.PENDING,
                 paymentStatus: PaymentStatus.PENDING,
-                paymentMethod: { in: [PaymentMethod.MOMO, PaymentMethod.VNPAY] },
+                paymentMethod: { in: [PaymentMethod.VNPAY] },
                 createdAt: { lt: cutoffDate },
                 payments: {
                     none: {
@@ -699,8 +699,7 @@ export const orderRepository = {
             const shippingFee = calculateShippingFee(shippingZone, subtotal);
             const grandTotal = subtotal + shippingFee;
 
-            const isOnlineGateway =
-                input.paymentMethod === PaymentMethod.MOMO || input.paymentMethod === PaymentMethod.VNPAY;
+            const isOnlineGateway = input.paymentMethod === PaymentMethod.VNPAY;
             const initialTxStatus = isOnlineGateway ? TransactionStatus.INITIATED : TransactionStatus.PENDING;
 
             const order = await tx.order.create({
