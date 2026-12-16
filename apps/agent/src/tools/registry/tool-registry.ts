@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { demoTrace } from '../../integrations/llm/demo-trace';
 import { isDeepStrictEqual } from 'node:util';
 import { TOOL_CONTRACTS, ToolError, PENDING_DRAFT_ACTION_CONTRACT,
     type PendingDraftActionInput, type P1ToolName } from '../contracts/tool-contracts';
@@ -46,6 +48,7 @@ export function createToolRegistry(services: ToolServices, mode: 'MOCK' | 'BACKE
                 mode, bound: c.binding !== null && typeof services[c.binding] === 'function' && c.status === 'IMPLEMENTED' }),
         async dispatch(actorId: string, name: string, raw: unknown, version = '1.0.0', guard?: () => Promise<unknown>): Promise<ToolOutcome> {
             const started = Date.now();
+            const toolCallId = randomUUID();
             const evidence: ToolEvidence = { tool: name, version, actorId, mode, startedAt: new Date(started).toISOString(),
                 durationMs: 0, attempts: 0, status: 'FAILED', validated: false, durable: false };
             let timer: ReturnType<typeof setTimeout> | undefined;
@@ -55,7 +58,7 @@ export function createToolRegistry(services: ToolServices, mode: 'MOCK' | 'BACKE
             const liveDiagnostic = mode === 'BACKEND' && Object.prototype.hasOwnProperty.call(TOOL_CONTRACTS, name);
             const diagnostic = (status: string, code?: string) => {
                 if (liveDiagnostic) console.info('[AgentTool]', JSON.stringify({
-                    tool: name, status, stage, timeoutMs, durationMs: Date.now() - started,
+                    toolCallId, startedAt: evidence.startedAt, tool: name, status, stage, timeoutMs, durationMs: Date.now() - started,
                     ...(code ? { code } : {})
                 }));
             };
@@ -76,6 +79,7 @@ export function createToolRegistry(services: ToolServices, mode: 'MOCK' | 'BACKE
                 if (typeof handler !== 'function') throw new ToolError('BLOCKED');
                 timeoutMs = contract.policy.timeoutMs;
                 diagnostic('START');
+                if (liveDiagnostic) demoTrace('[TOOL_START]', { toolCallId, name, arguments: parsed.data });
                 const output = await Promise.race([
                     (async () => {
                         stage = 'WORKFLOW_GUARD';
@@ -108,11 +112,15 @@ export function createToolRegistry(services: ToolServices, mode: 'MOCK' | 'BACKE
                     new Promise<never>((_, reject) => { timer = setTimeout(() => { expired = true; reject(new ToolError('TIMEOUT')); }, contract.policy.timeoutMs); }),
                 ]);
                 diagnostic('VERIFIED');
+                if (liveDiagnostic) demoTrace('[TOOL_VALIDATED]', { toolCallId, name, output });
                 return { ok: true, output, evidence: { ...evidence, status: 'SUCCEEDED', validated: true, durationMs: Date.now() - started } };
             } catch (error) {
                 const status = (error as { statusCode?: number; status?: number } | null)?.statusCode ?? (error as { status?: number } | null)?.status;
-                const code = error instanceof ToolError ? error.code : status === 401 || status === 403 ? 'FORBIDDEN' : status === 404 ? 'NOT_FOUND'
-                    : status === 409 && (error as { code?: string })?.code === 'BLOCKED' ? 'BLOCKED' : 'BACKEND_FAILURE';
+                const errCode = (error as { code?: string } | null)?.code;
+                const code = error instanceof ToolError ? error.code
+                    : status === 401 || status === 403 ? 'FORBIDDEN'
+                    : status === 404 ? (errCode === 'SUPPLIER_NOT_FOUND' || errCode === 'INGREDIENT_NOT_FOUND' ? errCode : 'NOT_FOUND')
+                    : status === 409 && errCode === 'BLOCKED' ? 'BLOCKED' : 'BACKEND_FAILURE';
                 diagnostic('FAILED', code);
                 return { ok: false, error: code, evidence: { ...evidence, durationMs: Date.now() - started } };
             } finally { if (timer) clearTimeout(timer); }

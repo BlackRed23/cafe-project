@@ -1,13 +1,14 @@
 import multer from 'multer';
 import { HttpError } from './http-error';
 
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
 export const upload = multer({
     storage: multer.memoryStorage(),
     limits: {
-        fileSize: MAX_FILE_SIZE,
+        // Busboy signals the limit when it is reached; allow exactly 10 MB.
+        fileSize: MAX_FILE_SIZE + 1,
         files: 1,
         fields: 1,
         fieldSize: 32 * 1024,
@@ -32,5 +33,5 @@ export const validateProductImage = (file: Express.Multer.File): void => {
         (file.mimetype === 'image/webp' && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') ||
         (file.mimetype === 'image/gif' && ['GIF87a', 'GIF89a'].includes(ascii(0, 6)))
     );
-    if (!valid) throw new HttpError(400, 'Tệp ảnh không hợp lệ hoặc vượt quá 5MB.', 'PRODUCT_IMAGE_INVALID');
+    if (!valid) throw new HttpError(400, 'Tệp ảnh không hợp lệ hoặc vượt quá 10 MB.', 'PRODUCT_IMAGE_INVALID');
 };

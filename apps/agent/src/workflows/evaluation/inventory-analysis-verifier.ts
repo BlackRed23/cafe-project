@@ -42,7 +42,7 @@ export type FreshnessCheckMap = Record<string, {
     fingerprint?: string;
 }>;
 
-const PURCHASE_ACTION_PATTERN = /\b(tạo\s*(yêu\s*cầu\s*nhập|pr|po|đơn\s*mua)|create\s*(pr|po|purchase\s*request|purchase\s*order)|submit\s*purchase|tối\s*ưu\s*milp|getPurchaseDraftPlan|createDraftPurchaseRequest)\b/i;
+const PURCHASE_ACTION_PATTERN = /\b(tạo\s*(yêu\s*cầu\s*nhập|pr|po|đơn\s*mua)|create\s*(pr|po|purchase\s*request|purchase\s*order)|submit\s*purchase|getPurchaseDraftPlan|createDraftPurchaseRequest)\b/i;
 
 function num(value: unknown): number | null {
     if (typeof value === 'number' && Number.isFinite(value)) return value;

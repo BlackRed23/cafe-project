@@ -257,6 +257,6 @@ test('4. Session ID namespace, config hash sensitivity, and zero purchase import
     ];
     for (const file of isolatedFiles) {
         const src = fs.readFileSync(file, 'utf8');
-        assert.equal(/purchase-scan-session|optimized-purchase-batch|procurement-milp|automatic-purchase-draft|purchase-order\.service/.test(src), false, `Forbidden purchase import found in ${file}`);
+        assert.equal(/purchase-scan-session|pending-purchase-graph|automatic-purchase-draft|purchase-order\.service/.test(src), false, `Forbidden purchase import found in ${file}`);
     }
 });

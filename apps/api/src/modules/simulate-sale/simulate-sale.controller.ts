@@ -2,7 +2,7 @@ import type { Response } from 'express';
 import { sendError, sendSuccess } from '../../common/response';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
 import { simulateSaleService } from './simulate-sale.service';
-import type { SimulateSaleInput, RandomPreviewInput } from './simulate-sale.validator';
+import type { SimulateSaleInput, RandomPreviewInput, RestoreBatchInput } from './simulate-sale.validator';
 
 export const getSellableSimulateSaleProducts = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     if (!req.user) return sendError(res, 401, 'Authentication is required.');
@@ -28,6 +28,12 @@ export const restoreSimulateSale = async (req: AuthenticatedRequest, res: Respon
     if (!req.user) return sendError(res, 401, 'Authentication is required.');
     const result = await simulateSaleService.restore(req.params.transactionId, req.user.id);
     sendSuccess(res, 200, 'Simulation sale restored.', result);
+};
+
+export const restoreSimulateSaleBatch = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    if (!req.user) return sendError(res, 401, 'Authentication is required.');
+    const result = await simulateSaleService.restoreBatch(req.body as RestoreBatchInput, req.user.id);
+    sendSuccess(res, 200, 'Simulation sales batch restored.', result);
 };
 
 export const getPendingSimulateSaleRestore = async (req: AuthenticatedRequest, res: Response): Promise<void> => {

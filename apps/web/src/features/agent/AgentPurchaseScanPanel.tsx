@@ -215,7 +215,7 @@ export function AgentPurchaseScanPanel({ onComplete, fixedScope, compact = false
           ['Chưa kiểm tra được tồn', summary.failed]
         ].map(([label, value]) => <div key={label} className="agent-stat"><span>{label}</span><strong>{value}</strong></div>)}
       </div>
-      <p className="agent-intro">Số lượng dưới ngưỡng là lượng thiếu tại thời điểm quét, không phải số lượng đặt hàng. MILP xét nhu cầu, quy cách, MOQ, phí vận chuyển, hiệu lực báo giá và yêu cầu đang xử lý; một mặt hàng có thể được phân bổ cho nhiều nhà cung cấp.</p>
+      <p className="agent-intro">Số lượng dưới ngưỡng là lượng thiếu tại thời điểm quét, không phải số lượng đặt hàng. Hệ thống xét nhu cầu tiêu thụ, quy cách, MOQ, hiệu lực báo giá và yêu cầu đang xử lý trước khi lập PR chờ ADMIN duyệt.</p>
       <label className="flex items-center gap-2"><input type="checkbox" checked={showAll} onChange={event => setShowAll(event.target.checked)}/> Hiển thị tất cả mặt hàng đã phân tích</label>
       {!(showAll ? items : needsAttention).length ? <p>Không có mặt hàng cần xử lý trong kết quả trả về.</p> :
         <div className="agent-table-scroll"><table className="agent-table agent-business-table">

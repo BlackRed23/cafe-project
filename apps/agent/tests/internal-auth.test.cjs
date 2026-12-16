@@ -83,7 +83,7 @@ test('operation-specific staff and system permissions',async()=>{
     calls.length=0;
     for(const [method,route] of endpoints) {
         const result=await request(method,route,{'x-agent-internal-token':secret,'x-agent-user-id':'staff'});
-        assert.equal(result.status,method==='GET'&&route==='/logs'?200:403);
+        assert.equal(result.status,403);
     }
     for(const [method,route] of endpoints) {
         const result=await request(method,route,{'x-agent-internal-token':secret,'x-agent-principal':'system'});
@@ -95,7 +95,7 @@ test('authorized API-to-Agent flows retain verified identity, including reads',a
     await client.scanInventoryViaAgentService({note:'valid'},'admin');
     await client.recommendReorderViaAgentService({},'admin');
     await client.getRecommendationsViaAgentService('admin');
-    await client.getAgentLogsViaAgentService({},'staff');
+    await client.getAgentLogsViaAgentService({},'admin');
     await client.createPurchaseRequestFromRecommendationViaAgentService('rec','admin');
     await client.createAgentLogViaAgentService({action:'TEST',creator:{connect:{id:'admin'}},createdBy:'admin'});
     assert.equal(calls.length,6);
@@ -106,7 +106,8 @@ test('API denies invalid principals before transport or fallback writes',async()
     calls.length=0;fallback.length=0;
     await assert.rejects(client.scanInventoryViaAgentService({},'customer'),/Forbidden/);
     await assert.rejects(client.scanInventoryViaAgentService({}),/Forbidden/);
-    await assert.rejects(client.getAgentLogsViaAgentService({},'disabled'),/Forbidden/);
+    for (const actor of ['disabled','staff','customer'])
+        await assert.rejects(client.getAgentLogsViaAgentService({},actor),/Forbidden/);
     assert.equal(calls.length,0);assert.equal(fallback.length,0);
 });
 test('unexpected service errors do not disclose tokens or identity',async()=>{

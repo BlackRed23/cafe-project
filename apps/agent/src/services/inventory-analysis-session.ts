@@ -78,10 +78,18 @@ const sessionActionForPurpose = (purpose: InventoryAnalysisPurpose): string =>
 type DbClient = Prisma.TransactionClient | typeof prisma;
 
 async function locked<T>(purpose: InventoryAnalysisPurpose, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    const start = Date.now();
+    let poolMs = 0, lockMs: number | undefined;
     return prisma.$transaction(async tx => {
+        poolMs = Date.now() - start;
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockName(purpose)}, 0))::text`;
+        lockMs = Date.now() - start - poolMs;
         return fn(tx);
-    }, { maxWait: 5000, timeout: 10000 });
+    }, { maxWait: 5000, timeout: 10000 }).finally(() => {
+        if (Date.now() - start >= 1000 || process.env.AGENT_LOG_TRANSACTIONS === 'YES')
+            console.info('[AgentTransaction]', { worker: 'inventory-analysis-session', pid: process.pid,
+            poolMs, lockMs, transactionMs: Date.now() - start - poolMs });
+    });
 }
 
 async function saveOptimistic(
@@ -376,7 +384,11 @@ export type InventoryAnalysisExecutionHandle = {
 
 async function claimNextForPurpose(purpose: InventoryAnalysisPurpose): Promise<AnalysisSession | null> {
     const cfg = getScanConfig();
-    return locked(purpose, async tx => {
+    // Recheck under lock before claiming. Idle polls need no transaction.
+    const hint = await prisma.systemSetting.findUnique({ where: { key: activeKey(purpose) } });
+    const candidate = hint?.value ? await loadMetaById(prisma, hint.value) : await loadLatestMeta(prisma, purpose);
+    if (!candidate || !isRunningPhase(candidate.phase) || (candidate.leaseUntil ?? 0) > Date.now()) return null;
+    const claimed = await locked(purpose, async tx => {
         const activeRow = await tx.systemSetting.findUnique({ where: { key: activeKey(purpose) } });
         const candidateId = activeRow?.value;
         const meta = candidateId ? await loadMetaById(tx, candidateId) : await loadLatestMeta(tx, purpose);
@@ -386,9 +398,12 @@ async function claimNextForPurpose(purpose: InventoryAnalysisPurpose): Promise<A
         meta.owner = randomUUID();
         meta.leaseUntil = Date.now() + cfg.leaseMs;
         await saveMeta(tx, meta);
-        const items = await loadItems(tx, meta.id);
-        return { ...meta, items };
+        return meta;
     });
+    if (!claimed) return null;
+    const items = await loadItems(prisma, claimed.id);
+    console.info('[InventoryAnalysis] claimed', { pid: process.pid, sessionId: claimed.id, resumedItems: Object.keys(items).length });
+    return { ...claimed, items };
 }
 
 async function finalizeSession(
@@ -545,7 +560,7 @@ export function startInventoryAnalysisWorker(
                 }
             }
         } catch (err) {
-            console.error('[InventoryAnalysis] worker error', err instanceof Error ? err.message : 'FAILED');
+            console.error('[InventoryAnalysis] worker error', err instanceof Error ? err.name : 'FAILED');
         } finally {
             busy = false;
         }

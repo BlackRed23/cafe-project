@@ -1,4 +1,5 @@
 import '../../config/env';
+import { demoTrace } from '../../integrations/llm/demo-trace';
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -571,7 +572,7 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                                     diagnostic = event;
                                     console.info('[AgentLLM]', JSON.stringify({
                                         graphId, requestId: request.requestId,
-                                        providerRequestId: event.requestId, status: event.validationStatus,
+                                        providerRequestId: event.requestId, model: event.model, status: event.validationStatus,
                                         httpStatus: event.httpStatus, errorCode: event.errorCode, selectedTool: event.selectedTool,
                                         toolCallsCount: event.toolCallsCount, durationMs: event.durationMs,
                                         argumentsValidation: event.argumentsValidation,
@@ -678,7 +679,10 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
             validate: (plan, budget) => validateGraphPlan(plan, this.allowlist, budget),
             dispatchRead: async (actor, name, input, version) => {
                 // All names and WRITE classifications are checked by the single registry.
-                return this.dispatchTool(actor, name, input, version);
+                const outcome = await this.dispatchTool(actor, name, input, version);
+                demoTrace('[TOOL_RESULT]', { graphId, requestId: request.requestId, tool: name,
+                    arguments: input, outcome });
+                return outcome;
             },
             ...(this.readOnlyGraphExecution &&
                 process.env.AGENT_ACT_READ_EXECUTION === 'YES' && this.readBusiness.toolRegistry
@@ -1035,7 +1039,7 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                 }
             } : {}),
             checkpoint: async (event, execution) => {
-                await this.store.atomic(s => {
+                const sequence = await this.store.atomic(s => {
                     const run = s.graphRuns?.[graphId];
                     if (!run || run.inputHash !== inputHash || run.leaseOwner !== invocationId) throw new Error('INVALID_GRAPH_CHECKPOINT');
                     if (execution) {
@@ -1057,10 +1061,11 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                         run.purchaseRequestId = event.purchaseRequestId;
                     }
                     run.updatedAt = this.clock().toISOString();
+                    return run.trace.length;
                 });
                 if (this.readOnlyGraphExecution && (request.inventoryObservationOnly || request.d4Intelligence || request.productIds?.length)) {
                     console.info('[AgentGraph]', JSON.stringify({
-                        graphId, requestId: request.requestId,
+                        graphId, requestId: request.requestId, sequence,
                         node: event.node, next: event.edge, status: event.status, code: event.code,
                         tool: event.tool, attempt: event.d4Step?.attempt ?? event.attempt,
                         durationMs: event.d4Step?.evidence.durationMs,
@@ -1069,12 +1074,18 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                         reasons: event.d4Recommendation?.reasons,
                         recordedAt: event.at
                     }));
+                    demoTrace('[LANGGRAPH_NODE]', { graphId, requestId: request.requestId, sequence,
+                        node: event.node, next: event.edge, status: event.status, code: event.code,
+                        tool: event.tool, nativeSelection: event.nativeSelection,
+                        purchasePlan: event.purchasePlan });
                 }
             }
         });
         try {
             const snapshot = await graph.invoke({
                 graphId, request, status: 'RUNNING',
+                d4ReplanCount: prior?.state.trace.some(event =>
+                    event.node === 'd4_replanning' && event.status === 'REVISED_FOR_TOOL_FAILURE') ? 1 : 0,
                 ...(prior?.state.purchaseProposal ?
                     { proposalReference: structuredClone(prior.state.purchaseProposal) } : {})
             }, { recursionLimit: 35 });
@@ -1096,6 +1107,12 @@ export class AgentWorkflow implements AgentApprovalRepository, MemoryLearning {
                     delete run.leaseUntil;
                 });
             }
+            demoTrace('[LANGGRAPH_RESULT]', { graphId, requestId: request.requestId, status: result.status,
+                classifications: result.classifications, purchasePlan: result.purchasePlan,
+                productEvidence: result.productEvidence, perception: result.perception,
+                purchaseRequestId: result.purchaseRequestId, recommendation: result.d4Recommendation,
+                trace: result.trace.map((event, index) => ({ sequence: index + 1, node: event.node,
+                    status: event.status, code: event.code })) });
             if (request.purchaseFlow) {
                 const durable = await this.store.atomic(s => s.graphRuns?.[graphId]);
                 if (!durable || durable.status !== result.status ||

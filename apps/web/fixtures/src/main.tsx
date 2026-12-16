@@ -1,4 +1,5 @@
 import React from 'react';
+import { ToastProvider } from '../../src/contexts/ToastContext';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { MockLogin, MockWorkspace, MockLayout } from './mock/MockWorkspace';
@@ -33,4 +34,4 @@ function MockRoutes() {
   </Routes></BrowserRouter>;
 }
 
-createRoot(document.getElementById('root')!).render(<AuthProvider><MockRoutes /></AuthProvider>);
+createRoot(document.getElementById('root')!).render(<AuthProvider><ToastProvider><MockRoutes /></ToastProvider></AuthProvider>);

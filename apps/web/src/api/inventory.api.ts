@@ -93,7 +93,7 @@ const normalizeInventory = (inventory: InventoryWire): Inventory => {
       sku: inventory?.productSku ?? inventory?.sku,
       unit,
       requiresRecipe: inventory?.product?.requiresRecipe,
-      isActive: inventory?.product?.isActive,
+      isActive: inventory?.product?.isActive ?? inventory?.productIsActive,
       imageUrl: inventory?.productImageUrl,
     },
   };
@@ -155,6 +155,8 @@ export const inventoryApi = {
   getLowStockInventories: async (): Promise<Inventory[]> => {
     const inventories = await inventoryApi.getInventories();
     return inventories.filter((i) => {
+      // Discontinued stock stays visible in the warehouse list, not in replenishment alerts.
+      if (i.replenishmentEligible === false) return false;
       const threshold = i.minThreshold ?? i.min_threshold;
       return threshold !== null && threshold !== undefined && (i.availableStock ?? i.quantity) < threshold;
     });

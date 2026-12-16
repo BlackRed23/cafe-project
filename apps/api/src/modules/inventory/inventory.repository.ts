@@ -86,13 +86,17 @@ export const inventoryRepository = {
         return;
     },
 
+    // Physical packaged stock view: active products, plus discontinued products that
+    // still hold stock or reservations. Never prepared (recipe) products.
     async findMany(): Promise<InventoryRecord[]> {
         return prisma.inventory.findMany({
             where: {
-                product: {
-                    isActive: true,
-                    requiresRecipe: false
-                }
+                product: { requiresRecipe: false },
+                OR: [
+                    { product: { isActive: true } },
+                    { quantity: { gt: 0 } },
+                    { reservedStock: { gt: 0 } }
+                ]
             },
             include: inventoryInclude,
             orderBy: {
@@ -101,13 +105,14 @@ export const inventoryRepository = {
         });
     },
 
-    async findById(id: string): Promise<InventoryRecord | null> {
+    // Default scope stays limited to active products: import, adjustment,
+    // reconciliation, threshold and suggestion callers depend on it.
+    // 'physical' is read-only detail access for packaged stock of discontinued products.
+    async findById(id: string, scope: 'active' | 'physical' = 'active'): Promise<InventoryRecord | null> {
         return prisma.inventory.findFirst({
             where: {
                 id,
-                product: {
-                    isActive: true
-                }
+                product: scope === 'physical' ? { requiresRecipe: false } : { isActive: true }
             },
             include: inventoryInclude
         });

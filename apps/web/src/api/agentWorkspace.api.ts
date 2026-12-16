@@ -34,7 +34,8 @@ export const agentWorkspaceApi = {
     if (!data || !Array.isArray(data.runs) || !Number.isInteger(data.omitted) || data.omitted < 0 ||
       data.runs.some(run => !/^[a-f0-9]{64}$/.test(run.graphId) || !run.auditId || !Array.isArray(run.events) ||
         !Array.isArray(run.ingredients) || !Array.isArray(run.perception) || !Array.isArray(run.findings) ||
-        !Number.isInteger(run.registeredReads) || typeof run.checkpointDurable !== 'boolean')) {
+        !Number.isInteger(run.registeredReads) || typeof run.checkpointDurable !== 'boolean' ||
+        (run.toolSummaries !== undefined && !Array.isArray(run.toolSummaries)))) {
       throw new Error('Dữ liệu phiên phân tích chưa có cấu trúc hợp lệ.');
     }
     return data;

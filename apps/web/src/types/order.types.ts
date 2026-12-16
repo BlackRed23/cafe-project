@@ -107,6 +107,7 @@ export interface Order {
   adjustedPayable?: number;
   additionalAmountDue?: number;
   refundDue?: number;
+  canRemake?: boolean;
   operations?: OrderOperation[];
   itemHistory?: OrderItemHistory[];
   id: string;
@@ -170,6 +171,7 @@ export interface OrderOperationInput {
   expectedVersion: number;
   kind: "CANCEL" | "REMAKE" | "CORRECTION";
   reason: string;
+  quantity?: number;
   originalItemId?: string;
   replacement?: { productId: string; quantity: number };
 }

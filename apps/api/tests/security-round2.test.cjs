@@ -77,6 +77,7 @@ const load = mock.method(Module, '_load', function (name, parent, isMain) {
     switch (name) {
         case '@cafe-project/database':
             return {
+                loadVerifiedReconciliationProposals: async () => new Map(),
                 prisma, UserRole: roles, PurchaseRequestStatus: { SENT: 'SENT', RECEIVED: 'RECEIVED' },
                 ToppingType: { ADD: 'ADD', REMOVE: 'REMOVE', SUBSTITUTE: 'SUBSTITUTE' },
                 StockCountStatus: { DRAFT: 'DRAFT', PENDING_APPROVAL: 'PENDING_APPROVAL',
@@ -178,16 +179,16 @@ function assertStaffProjection(projected) {
     assert.doesNotMatch(JSON.stringify(projected), /receipts|foreign-|private-|own-receipt|caller-key/);
 }
 
-test('purchase list and detail project STAFF responses and preserve ADMIN receipts', async () => {
+test('purchase list and detail reject STAFF and preserve ADMIN receipts', async () => {
     for (const [path, select] of [
         ['/purchase-requests', data => data.purchaseRequests[0]],
         ['/purchase-requests/purchase', data => data.purchaseRequest]
     ]) {
         const staff = await request(path, 'staff-id');
         const admin = await request(path, 'admin-id');
-        assert.equal(staff.status, 200);
+        assert.equal(staff.status, 403);
+        assert.equal(staff.body.data, null);
         assert.equal(admin.status, 200);
-        assertStaffProjection(select(staff.body.data));
         assert.deepEqual(select(admin.body.data).receipts, [receipt]);
         assert.equal(select(admin.body.data).supplier.email, 'private-email');
     }

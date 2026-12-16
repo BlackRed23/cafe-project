@@ -1,3 +1,46 @@
+export type PurchaseReconciliationDecision =
+  | "CANCEL"
+  | "DECREASE"
+  | "KEEP"
+  | "INCREASE"
+  | "REVIEW";
+
+export type PurchaseReconciliationDataCompleteness =
+  | "COMPLETE"
+  | "PRELIMINARY_NO_SALES_HISTORY"
+  | "PRELIMINARY_NO_SUPPLIER"
+  | "PRELIMINARY_NO_HISTORY_AND_NO_SUPPLIER"
+  | "INCOMPLETE";
+
+export interface PurchaseReconciliationProposal {
+  proposalId: string;
+  itemType: "INGREDIENT" | "PRODUCT";
+  itemId: string;
+  purchaseRequestId: string;
+  purchaseRequestNumber?: string | null;
+  purchaseRequestStatus: "PENDING" | "APPROVED" | "SENT";
+  availableStock: string;
+  minThreshold: string;
+  recalculatedDemandBase: string | null;
+  currentPrQuantityBase: string | null;
+  recommendedQuantityBase: string | null;
+  baseUnit: string | null;
+  inboundQuantityBase: string | null;
+  inboundEvidence: "NONE" | "CONFIRMATION_PRESENT" | "UNCONFIRMED";
+  decision: PurchaseReconciliationDecision;
+  canCancelEntirePr: boolean;
+  multiItemPr: boolean;
+  reason: string;
+  dataCompleteness: PurchaseReconciliationDataCompleteness;
+  evaluatedAt: string;
+  graphId: string | null;
+  batchId: string | null;
+  scanSessionId: string | null;
+  stateVersion: string;
+  isStale: boolean;
+  staleReason?: string;
+}
+
 export type PurchaseRequestStatus =
   | "PENDING"
   | "APPROVED"
@@ -51,6 +94,7 @@ export interface PurchaseRequest {
   ai_reason?: string;
   agentExplanation?: string;
   displayReasoning?: string;
+  reconciliationProposal?: PurchaseReconciliationProposal | null;
   notes?: string | null;
   aiGenerated?: boolean;
   totalAmount?: number;

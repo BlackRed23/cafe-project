@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../../common/http-error';
-import { scanCommittedBusinessEvent } from '../agent/agent.client';
+import { evaluateSimulationRestoreBatchEvent, evaluateSimulationRestoreEvent, scanCommittedBusinessEvent } from '../agent/agent.client';
 import { simulateSaleRepository, type SimulationDay } from './simulate-sale.repository';
-import type { SimulateSaleInput, RandomPreviewInput } from './simulate-sale.validator';
+import type { SimulateSaleInput, RandomPreviewInput, RestoreBatchInput } from './simulate-sale.validator';
 
 const dateLabel = (value: Date) => new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit'
@@ -64,9 +64,62 @@ export const simulateSaleService = {
     },
     async restore(transactionId: string, userId: string) {
         if (!transactionId?.trim()) throw new HttpError(400, 'Thiếu mã giao dịch mô phỏng.');
-        const result = await simulateSaleRepository.restoreSale(transactionId.trim(), userId);
-        void scanCommittedBusinessEvent('SIMULATION_CHANGED', transactionId.trim(), userId).catch(error => console.error('[AI_AGENT] Simulation restore event failed', error));
-        return result;
+        const normalizedId = transactionId.trim();
+        const result = await simulateSaleRepository.restoreSale(normalizedId, userId);
+        // Never rollback committed restore if Agent evaluation fails.
+        const agentEvaluation = await evaluateSimulationRestoreEvent(normalizedId, userId, {
+            productId: result.productId,
+            productName: result.productName,
+            productSku: result.productSku,
+            productIsActive: result.productIsActive,
+            stockKind: result.stockKind
+        }).catch(error => {
+            console.error('[AI_AGENT] Simulation restore evaluation failed', error);
+            return {
+                status: 'VERIFICATION_FAILED' as const,
+                sourceId: normalizedId,
+                message: 'Khôi phục tồn kho thành công nhưng AI Agent chưa thực hiện được phân tích.'
+            };
+        });
+        return { ...result, agentEvaluation };
+    },
+    async restoreBatch(input: RestoreBatchInput, userId: string) {
+        const startedAtMs = Date.now();
+        const batchId = `simrb_${randomUUID().replace(/-/g, '')}`;
+        console.info('[SIMULATION_RESTORE_BATCH_START]', JSON.stringify({
+            batchId,
+            actorId: userId,
+            mode: input.scenarioId ? 'SCENARIO' : 'TRANSACTION_IDS',
+            requestedInputCount: input.transactionIds?.length ?? null,
+            scenarioId: input.scenarioId ?? null
+        }));
+        const batchResult = await simulateSaleRepository.restoreSalesBatch(input, userId, batchId);
+        console.info('[SIMULATION_RESTORE_BATCH_COMMITTED]', JSON.stringify({
+            batchId,
+            requestedCount: batchResult.requestedCount,
+            succeededCount: batchResult.succeededCount,
+            failedCount: batchResult.failedCount,
+            totalRestoredQuantity: batchResult.totalRestoredQuantity,
+            ledgerCount: batchResult.ledgerCount,
+            affectedProductIds: batchResult.affectedProductIds,
+            affectedIngredientIds: batchResult.affectedIngredientIds,
+            durationMs: Date.now() - startedAtMs
+        }));
+        // Never rollback committed restores if Agent evaluation fails.
+        const agentEvaluation = await evaluateSimulationRestoreBatchEvent(batchId, userId, batchResult, startedAtMs).catch(error => {
+            console.error('[AI_AGENT] Simulation batch restore evaluation failed', error);
+            return {
+                status: 'VERIFICATION_FAILED' as const,
+                sourceId: batchId,
+                batchId,
+                message: 'Khôi phục tồn kho thành công nhưng AI Agent chưa thực hiện được phân tích.'
+            };
+        });
+        return {
+            ...batchResult,
+            agentEvaluation,
+            durationMs: Date.now() - startedAtMs
+        };
     },
     async pendingRestore(userId: string) {
         return { pendingRestores: await simulateSaleRepository.findPendingRestore(userId) };

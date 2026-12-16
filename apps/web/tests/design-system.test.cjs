@@ -81,7 +81,7 @@ test('Production ingredients: existing redirect, filters, role gates, dialog and
       if (url.pathname.startsWith('/api/')) {
         if (route.request().method() !== 'GET') { mutations.push(url.pathname); return route.abort(); }
         if (failRead && url.pathname === '/api/ingredients') return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: 'Test read unavailable' }) });
-        const data = url.pathname === '/api/auth/me' ? { id: 'test-user', name: 'Test operator', role } : url.pathname === '/api/ingredients' ? (url.searchParams.get('search') === 'absent' ? [] : [{ id: 'test-stock', name: 'Test coffee ingredient', sku: 'TEST-ONLY', baseUnit: 'g', isActive: true, quantity: 2, reserved: 0, availableQuantity: 2, minThreshold: 5, costPerBaseUnit: 100, stockValue: 200, status: 'LOW_STOCK', batches: [] }]) : [];
+        const data = url.pathname === '/api/auth/me' ? { id: 'test-user', name: 'Test operator', email: 'operator@example.invalid', role } : url.pathname === '/api/ingredients' ? (url.searchParams.get('search') === 'absent' ? [] : [{ id: 'test-stock', name: 'Test coffee ingredient', sku: 'TEST-ONLY', baseUnit: 'g', isActive: true, quantity: 2, reserved: 0, availableQuantity: 2, minThreshold: 5, costPerBaseUnit: 100, stockValue: 200, status: 'LOW_STOCK', batches: [] }]) : [];
         return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: true, data }) });
       }
       if (url.origin !== origin) return route.abort();

@@ -45,8 +45,8 @@ const item = z.object({ productId: z.string().min(1), quantity: z.number().int()
 export const orderOperationSchema = z.object({
     requestId: z.string().trim().min(1).max(128), expectedVersion: z.number().int().nonnegative(),
     kind: z.enum(['CANCEL', 'REMAKE', 'CORRECTION']), reason: z.string().trim().min(1).max(1000),
-    originalItemId: z.string().min(1).optional(), replacement: item.optional()
-});
+    originalItemId: z.string().min(1).optional(), quantity: z.number().int().positive().optional(), replacement: item.optional()
+}).refine(v => v.kind !== 'REMAKE' || (v.quantity && v.originalItemId && !v.replacement), 'Chọn món và số lượng pha lại.');
 export const approveOperationSchema = z.object({ expectedVersion: z.number().int().nonnegative() });
 export const editItemsSchema = z.object({ requestId: z.string().trim().min(1).max(128),
     expectedVersion: z.number().int().nonnegative(), reason: z.string().trim().min(1).max(1000),

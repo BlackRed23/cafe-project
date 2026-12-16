@@ -13,7 +13,7 @@ function page(kind, values, { fail = false, role = 'CUSTOMER', returnUrl } = {})
   const calls = { payloads: [], routes: [], states: [], google: [], toasts: [] };
   let index = 0;
   const Input = () => null, Button = () => null, Link = () => null;
-  const send = async payload => { calls.payloads.push(payload); if (fail) throw fail instanceof Error ? fail : Error('Server error'); };
+  const send = async payload => { calls.payloads.push(payload); if (fail) throw fail instanceof Error ? fail : Error('Server error'); return { role }; };
   const mocks = {
     react: { useState: initial => { const i = index++; return [values[i] === undefined ? initial : values[i], v => calls.states.push([i, v])]; } },
     'react/jsx-runtime': jsx,
@@ -31,15 +31,15 @@ function page(kind, values, { fail = false, role = 'CUSTOMER', returnUrl } = {})
   }).outputText;
   vm.runInNewContext(code, { module, exports: module.exports, require: id => {
     assert.ok(Object.hasOwn(mocks, id), id); return mocks[id];
-  }, localStorage: { getItem: () => JSON.stringify({ role }) } });
+  }, URL, window: { location: { origin: 'http://localhost', replace: url => calls.routes.push(new URL(url, 'http://localhost').pathname) } } });
   const all = nodes(module.exports[`${kind}Page`]());
   return { calls, all, Input, Button, Link, submit: () => all.find(n => n.type === 'form').props.onSubmit({ preventDefault() {} }) };
 }
 test('Login preserves payload, return URL, customer/admin redirects and failure feedback', async () => {
-  for (const options of [{}, { role: 'ADMIN' }, { returnUrl: '/cart' }, { fail: true }]) {
+  for (const options of [{}, { role: 'ADMIN' }, { role: 'STAFF' }, { returnUrl: '/cart' }, { fail: true }]) {
     const p = page('Login', ['a@b.com', ' Password1! '], options); await p.submit();
     assert.equal(JSON.stringify(p.calls.payloads), JSON.stringify([{ email: 'a@b.com', password: ' Password1! ' }]));
-    assert.deepEqual(p.calls.routes, options.fail ? [] : [options.returnUrl || (options.role === 'ADMIN' ? '/admin/dashboard' : '/')]);
+    assert.deepEqual(p.calls.routes, options.fail ? [] : [options.returnUrl || (['ADMIN','STAFF'].includes(options.role) ? '/admin/dashboard' : '/')]);
     if (options.fail) assert.ok(p.calls.toasts.some(t => t.type === 'error' && t.args[0] === 'Đăng nhập thất bại' && t.args[1] === 'Server error'));
     assert.deepEqual(p.calls.states.at(-1), [3, false]);
   }

@@ -1,3 +1,4 @@
+import { providerFetch, providerJson, demoTrace } from './demo-trace';
 import '../../config/env';
 import { validateDynamicPlan, type DynamicToolName, type DynamicToolPlan } from '../../workflows/planning/dynamic-plan';
 import { TOOL_CONTRACTS } from '../../tools/contracts/tool-contracts';
@@ -69,7 +70,7 @@ export async function generateOpenAIPlan(
     for (let attempt = 0; attempt < 2; attempt++) {
         let content: unknown;
         try {
-            const response = await fetch(endpoint.toString(), {
+            const response = await providerFetch(config.LLM_PROVIDER ?? 'openai', 'structured', endpoint.toString(), {
                 method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ model, messages, temperature: 0,
                     ...(format === 'none' ? {} : { response_format: format === 'json_object'
@@ -78,9 +79,9 @@ export async function generateOpenAIPlan(
                             schema: { type: 'object', anyOf: [schema, { type: 'object', additionalProperties: false,
                                 required: ['error'], properties: { error: { type: 'string', enum: ['INSUFFICIENT_CONTEXT'] } } }] } } } })
                 }), signal
-            });
+            }, undefined, attempt + 1);
             if (!response.ok) throw new Error('LLM_REQUEST_FAILED');
-            const data = await response.json();
+            const data = await providerJson(response);
             content = data?.choices?.[0]?.message?.content;
 
         } catch {
@@ -110,6 +111,7 @@ export async function generateOpenAIPlan(
                 throw error;
             }
             if (parsed.steps.some((step: { tool: string }) => !catalog.some(tool => tool.name === step.tool))) throw new Error('TOOL_NOT_AVAILABLE');
+            demoTrace('[LLM_VALIDATED_PLAN]', { mode: 'structured', attempt: attempt + 1, steps: parsed.steps });
             return parsed;
         } catch (error) {
             if (error instanceof Error && ['INSUFFICIENT_CONTEXT', 'TOOL_NOT_AVAILABLE'].includes(error.message)) throw error;

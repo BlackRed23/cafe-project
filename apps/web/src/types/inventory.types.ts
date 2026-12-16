@@ -1,3 +1,5 @@
+import type { PurchaseReconciliationProposal } from "./purchaseRequest.types";
+
 export type InventoryStatus = "OK" | "WARNING" | "NEED_RESTOCK";
 
 export type InventoryScanSeverity =
@@ -56,7 +58,20 @@ export interface Inventory {
   openPurchaseRequestId?: string;
   openPurchaseRequestCode?: string;
   openPurchaseRequestStatus?: string;
+  openPurchaseRequestReconciliationState?:
+    | "NONE"
+    | "ANALYZING"
+    | "CANCEL"
+    | "DECREASE"
+    | "INCREASE"
+    | "KEEP"
+    | "REVIEW"
+    | "STALE";
+  openPurchaseRequestProposal?: PurchaseReconciliationProposal | null;
   sellableQuantity?: number;
+  productIsActive?: boolean;
+  businessStatus?: 'ACTIVE' | 'DISCONTINUED';
+  replenishmentEligible?: boolean;
 }
 
 type ReconcileFields = { requestId: string; itemId: string; batchId: string;

@@ -1,5 +1,6 @@
 import { HttpError } from '../../common/http-error';
-import { prisma, Prisma, demandWindow, readDemandLedger, readVerifiedDemandLedger, consumedLedgerQuantity, DemandHistoryError, packagedStockBalance } from '@cafe-project/database';
+import { prisma, Prisma, demandWindow, readDemandLedger, readVerifiedDemandLedger, consumedLedgerQuantity, DemandHistoryError, packagedStockBalance,
+    loadVerifiedReconciliationProposals, loadActiveInventoryAlertStatuses, type VerifiedPurchaseReconciliationProposal } from '@cafe-project/database';
 import { inventoryRepository, type InventoryRecord, type InventoryTransactionRecord } from './inventory.repository';
 import type { AdjustInventoryInput, ImportInventoryInput, UpdateThresholdInput } from './inventory.validator';
 import { scanCommittedBusinessEvent, createAgentLogViaAgentService } from '../agent/agent.client';
@@ -36,7 +37,14 @@ export type InventoryDto = {
     openPurchaseRequestId?: string;
     openPurchaseRequestCode?: string;
     openPurchaseRequestStatus?: string;
+    openPurchaseRequestReconciliationState?: 'NONE' | 'ANALYZING' | 'CANCEL' | 'DECREASE' | 'INCREASE' | 'KEEP' | 'REVIEW' | 'STALE';
+    openPurchaseRequestProposal?: VerifiedPurchaseReconciliationProposal | null;
     sellableQuantity: number;
+    // Business status is separate from stock status: discontinued products keep
+    // physical stock visible but never qualify for automatic replenishment.
+    productIsActive: boolean;
+    businessStatus: 'ACTIVE' | 'DISCONTINUED';
+    replenishmentEligible: boolean;
     batches?: InventoryRecord['batches'];
 };
 
@@ -86,11 +94,15 @@ const getStatus = (availableStock: number, minThreshold: number): InventoryStatu
     return 'IN_STOCK';
 };
 
+const isReplenishmentEligible = (inventory: InventoryRecord): boolean =>
+    inventory.product.requiresRecipe === false && inventory.product.isActive && !inventory.product.deletedAt;
+
 const toInventoryDto = (inventory: InventoryRecord): InventoryDto => {
     const batches = inventory.batches ?? [];
     const balance = packagedStockBalance({ ...inventory, batches });
     const sellableQuantity = balance.eligible;
     const availableStock = balance.valid ? balance.available : 0;
+    const replenishmentEligible = isReplenishmentEligible(inventory);
 
     return {
         id: inventory.id,
@@ -111,6 +123,9 @@ const toInventoryDto = (inventory: InventoryRecord): InventoryDto => {
         status: getStatus(availableStock, inventory.minThreshold),
         createdAt: inventory.createdAt,
         updatedAt: inventory.updatedAt,
+        productIsActive: inventory.product.isActive && !inventory.product.deletedAt,
+        businessStatus: replenishmentEligible ? 'ACTIVE' : 'DISCONTINUED',
+        replenishmentEligible,
         batches
     };
 };
@@ -270,14 +285,24 @@ export const getInventories = async (salesAsOf = new Date()): Promise<InventoryD
         }
     });
 
-    const openPRMap = new Map();
+    const openPRMap = new Map<string, (typeof openPRs)[number]['request']>();
     for (const prItem of openPRs) {
-        if (!openPRMap.has(prItem.inventoryId)) {
+        if (prItem.inventoryId && !openPRMap.has(prItem.inventoryId)) {
             openPRMap.set(prItem.inventoryId, prItem.request);
         }
     }
 
-    const productIds = inventories.filter(inv => inv.product.requiresRecipe === false).map(inv => inv.productId);
+    const openPrIds = [...new Set([...openPRMap.values()].map(pr => pr.id))];
+    const openPrProductIds = inventories
+        .filter(inv => openPRMap.has(inv.id))
+        .map(inv => inv.productId);
+    const [proposalMap, alertStatusMap] = await Promise.all([
+        loadVerifiedReconciliationProposals(prisma, openPrIds, salesAsOf),
+        loadActiveInventoryAlertStatuses(prisma, 'PRODUCT', openPrProductIds)
+    ]);
+
+    // Physical list may include discontinued stock; demand/threshold inputs only use sellable products.
+    const productIds = inventories.filter(isReplenishmentEligible).map(inv => inv.productId);
     const salesWindowDays = 30;
     const bufferDays = 2;
     const delayBufferDays = 2;
@@ -310,15 +335,33 @@ export const getInventories = async (salesAsOf = new Date()): Promise<InventoryD
     return inventories.map(inv => {
         const dto = toInventoryDto(inv);
         const openPR = openPRMap.get(inv.id);
+        const proposal = openPR ? (proposalMap.get(openPR.id) ?? null) : null;
+        const alertStatus = openPR ? alertStatusMap.get(inv.productId) : undefined;
+        let openPurchaseRequestReconciliationState: InventoryDto['openPurchaseRequestReconciliationState'];
+        if (openPR) {
+            if (alertStatus === 'PENDING' || alertStatus === 'RUNNING') {
+                openPurchaseRequestReconciliationState = 'ANALYZING';
+            } else if (proposal && !proposal.isStale) {
+                openPurchaseRequestReconciliationState = proposal.decision;
+            } else if (proposal && proposal.isStale) {
+                openPurchaseRequestReconciliationState = 'STALE';
+            } else {
+                openPurchaseRequestReconciliationState = 'NONE';
+            }
+        }
         const requestFields = {
             hasOpenPurchaseRequest: !!openPR,
             openPurchaseRequestId: openPR?.id,
             openPurchaseRequestCode: openPR?.requestNumber,
-            openPurchaseRequestStatus: openPR?.status
+            openPurchaseRequestStatus: openPR?.status,
+            ...(openPR ? {
+                openPurchaseRequestReconciliationState,
+                openPurchaseRequestProposal: proposal && !proposal.isStale ? proposal : null
+            } : {})
         };
         // Keep physical inventory visible. An incomplete demand history must
         // not produce an apparently verified suggested threshold.
-        if (inv.product.requiresRecipe !== false || salesHistory.truncated ||
+        if (!isReplenishmentEligible(inv) || salesHistory.truncated ||
             salesHistory.unverifiedItemIds.has(inv.productId)) return { ...dto, ...requestFields };
 
         const totalSalesInWindow = Number(salesMap.get(inv.productId) ?? 0);
@@ -344,7 +387,10 @@ export const getInventories = async (salesAsOf = new Date()): Promise<InventoryD
 };
 
 export const getInventoryById = async (id: string): Promise<InventoryDto> => {
-    return toInventoryDto(await ensureInventoryExists(id));
+    // Read-only detail: discontinued packaged stock remains viewable for reconciliation.
+    const inventory = await inventoryRepository.findById(id, 'physical');
+    if (!inventory) throw new HttpError(404, 'Không tìm thấy tồn kho.');
+    return toInventoryDto(inventory);
 };
 
 export const getInventoryTransactions = async (): Promise<InventoryTransactionDto[]> => {

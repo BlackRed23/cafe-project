@@ -47,13 +47,42 @@ export async function readCommittedInventoryEventScope(db: PrismaClient, event: 
     };
     if (event.triggerType === 'SIMULATION_CHANGED') {
         if (actor.role !== 'ADMIN') return denied();
+        const restoreBatchTag = `[restore-batch:${event.sourceId}]`;
         const rows = await db.inventoryTransaction.findMany({ where: { performedBy: event.actorId, OR: [
             { type: 'SIMULATE_SALE', quantity: { lt: 0 }, referenceType: { in: ['SimulateSaleProduct', 'SimulateSaleRecipe'] }, referenceId: { startsWith: event.sourceId + ':' } },
-            { type: 'ADJUSTMENT', quantity: { gt: 0 }, referenceType: 'SimulationRestore', referenceId: event.sourceId }
+            { type: 'ADJUSTMENT', quantity: { gt: 0 }, referenceType: 'SimulationRestore', referenceId: event.sourceId },
+            { type: 'ADJUSTMENT', quantity: { gt: 0 }, referenceType: 'SimulationRestore', reason: { contains: restoreBatchTag } }
         ] }, select: { ingredientId: true, productId: true } });
-        return fromLedger(rows.map(row => ({ ingredientId: row.ingredientId, productId: row.ingredientId ? null : row.productId })));
+        const normalized = rows.map(row => ({ ingredientId: row.ingredientId, productId: row.ingredientId ? null : row.productId }));
+        // A committed restore remains valid when a packaged product is no longer sold.
+        // Keep strict validation for simulated sales and exclude inactive products from Agent authority.
+        const restoreRows = await db.inventoryTransaction.findMany({ where: {
+            performedBy: event.actorId, type: 'ADJUSTMENT', quantity: { gt: 0 },
+            referenceType: 'SimulationRestore', OR: [{ referenceId: event.sourceId }, { reason: { contains: restoreBatchTag } }]
+        }, select: { ingredientId: true, productId: true } });
+        if (!restoreRows.length) return fromLedger(normalized);
+        const restoreScope = restoreRows.map(row => ({ ingredientId: row.ingredientId, productId: row.ingredientId ? null : row.productId }));
+        if (restoreScope.some(row => Boolean(row.ingredientId) === Boolean(row.productId))) return denied();
+        const restoredProductIds = [...new Set(restoreScope.flatMap(row => row.productId ? [row.productId] : []))];
+        const restoredIngredientIds = [...new Set(restoreScope.flatMap(row => row.ingredientId ? [row.ingredientId] : []))];
+        const ingredients = restoredIngredientIds.length ? await db.ingredient.findMany({ where: { id: { in: restoredIngredientIds } }, select: { id: true, isActive: true, deletedAt: true } }) : [];
+        if (ingredients.length !== restoredIngredientIds.length) return denied();
+        const products = await db.product.findMany({ where: { id: { in: restoredProductIds },
+            requiresRecipe: false, inventory: { isNot: null } }, select: { id: true, isActive: true, deletedAt: true } });
+        if (products.length !== restoredProductIds.length) return denied();
+        return { ingredientIds: ingredients.filter(ing => ing.isActive && !ing.deletedAt).map(ing => ing.id).sort(),
+            productIds: products.filter(product => product.isActive && !product.deletedAt).map(product => product.id).sort() };
     }
     if (event.triggerType === 'ORDER_STOCK_CONSUMED') {
+        if (event.sourceId.startsWith('remake:')) {
+            const op = await db.orderOperation.findFirst({ where: { id: event.sourceId.slice(7),
+                kind: 'REMAKE', status: 'APPLIED', actorId: event.actorId } });
+            if (!op?.replacementItemId) return denied();
+            const rows = await db.inventoryTransaction.findMany({ where: { referenceType: 'Order', referenceId: op.orderId,
+                orderItemId: op.replacementItemId, performedBy: event.actorId, type: 'CONSUME', ingredientId: { not: null } },
+                select: { ingredientId: true, productId: true } });
+            return rows.length ? fromLedger(rows) : denied();
+        }
         const order = await db.order.findUnique({ where: { id: event.sourceId },
             include: { items: { where: { consumptionStatus: 'COMMITTED', replacedAt: null }, select: { id: true } },
                 operations: { where: { kind: 'STATUS', status: 'APPLIED' }, select: { actorId: true, payload: true } } } });

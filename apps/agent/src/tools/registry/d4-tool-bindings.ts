@@ -10,7 +10,7 @@
 import { prisma, Prisma, demandWindow, readVerifiedDemandLedger, DemandHistoryError } from '@cafe-project/database';
 import { createToolBusinessReadAdapter, type ToolBusinessBackendClient } from
     '../selection/tool-business-read';
-import { TOOL_CONTRACTS } from '../contracts/tool-contracts';
+import { TOOL_CONTRACTS, ToolError } from '../contracts/tool-contracts';
 import type { ToolServices } from './tool-registry';
 import { SAFETY_BUFFER_DAYS } from '../../utils/inventory.utils';
 
@@ -234,7 +234,7 @@ export function createD4LiveToolBindings(
                     where: { id: input.ingredientId, isActive: true, deletedAt: null },
                     include: { batches: true }
                 });
-                if (!ingredient) return deny(404);
+                if (!ingredient) throw new ToolError('INGREDIENT_NOT_FOUND');
                 const consumption = await readVerifiedDemandLedger(tx, 'INGREDIENT', input.ingredientId, from, now)
                     .catch(error => {
                         if (error instanceof DemandHistoryError) return invalid();
@@ -249,7 +249,7 @@ export function createD4LiveToolBindings(
                         { leadTimeDays: 'asc' }, { supplierId: 'asc' }],
                     take: 2
                 });
-                if (!suppliers.length) return deny(404);
+                if (!suppliers.length) throw new ToolError('SUPPLIER_NOT_FOUND');
                 const period = await tx.systemSetting.findUnique({
                     where: { key: 'inventory.reorderPlanningPeriod' }
                 });

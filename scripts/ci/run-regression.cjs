@@ -51,9 +51,8 @@ const started=Date.now();
 const reportDir=path.resolve(process.env.CAFE_TEST_REPORT_DIR || path.join(source,'../../cafe-project-artifacts/testing/reports/tier-runs'));
 fs.mkdirSync(reportDir,{recursive:true});
 const evidence=path.join(reportDir,`${tier}-${process.pid}.jsonl`);
-// Restart suites launch multiple TS-heavy processes inside their existing deadlines.
-// Run them exclusively, rather than weakening assertions or increasing test timeouts.
-const exclusive=s=>/\/(mock-recovery|mock-process)\.test\.cjs$/.test(s.file);
+// Isolate process restarts and Chromium teardown from competing builds.
+const exclusive=s=>s.postgres || /\/(mock-recovery|mock-process|design-system)\.test\.cjs$/.test(s.file);
 const batches=[selected.filter(s=>!exclusive(s)),...selected.filter(exclusive).map(s=>[s])].filter(s=>s.length);
 const summary={type:'test:summary',success:true,counts:{tests:0,failed:0,passed:0,cancelled:0,skipped:0,todo:0,topLevel:0,suites:0},duration_ms:0};
 fs.writeFileSync(evidence,'');
@@ -64,7 +63,8 @@ for(const [i,batch] of batches.entries()) {
     '--test-reporter='+pathToFileURL(path.join(testAssets,'ci/case-reporter.cjs')).href,'--test-reporter-destination='+part,
     '--test-concurrency=4','--test-timeout=180000',...batch.map(s=>path.join(root,s.file))],{
     cwd:source,stdio:'inherit',windowsHide:true,
-    env:{...process.env,CAFE_PROJECT_ROOT:source,NODE_ENV:'test',DATABASE_URL:'postgresql://ci_no_write:ci_no_write@127.0.0.1:1/ci_unreachable',AGENT_GRAPH_READONLY:'YES'},
+    env:{...process.env,CAFE_PROJECT_ROOT:source,NODE_ENV:'test',DATABASE_URL:batch[0].postgres && process.env.CAFE_REGRESSION_PG_URL
+      ? process.env.CAFE_REGRESSION_PG_URL : 'postgresql://ci_no_write:ci_no_write@127.0.0.1:1/ci_unreachable',AGENT_GRAPH_READONLY:'YES'},
   });
   const data=fs.existsSync(part)?fs.readFileSync(part,'utf8'):'';
   fs.appendFileSync(evidence,data);

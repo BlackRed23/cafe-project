@@ -115,7 +115,7 @@ export function parseRetryAfterMs(headerValue: string | null): number | null {
 export function notifyProviderCooldown(retryAfterHeader: string | null, status: number | null) {
     if (status === 429 || status === 503) {
         const delayMs = parseRetryAfterMs(retryAfterHeader) ?? getLlmGateConfig().baseBackoffMs;
-        pausedUntil = Math.max(pausedUntil, Date.now() + Math.min(delayMs, 60000));
+        pausedUntil = Math.max(pausedUntil, Date.now() + delayMs);
     }
 }
 
@@ -179,10 +179,11 @@ export async function runWithProviderGate<T>(
 ): Promise<ProviderCallResult<T>> {
     const cfg = getLlmGateConfig();
     const maxAttempts = 1 + cfg.maxRetries;
-    const sessionKey = options.sessionId || '__global__';
+    const sessionKey = options.sessionId || options.requestId;
 
     for (let attempt = 1; ; attempt++) {
         const queueWaitMs = await acquireSlot(cfg.maxConcurrency, cfg.queueTimeoutMs);
+        let released = false;
         const attemptStart = Date.now();
         let httpStatus: number | null = null;
         try {
@@ -199,7 +200,8 @@ export async function runWithProviderGate<T>(
             httpStatus = status;
             const latencyMs = Date.now() - attemptStart;
             console.info('[ProviderGate]', JSON.stringify({
-                requestId: options.requestId,
+                requestId: options.requestId, sessionId: options.sessionId, pid: process.pid,
+                cooldownMs: Math.max(0, pausedUntil - Date.now()),
                 httpStatus,
                 attempt,
                 delayMs: 0,
@@ -213,12 +215,13 @@ export async function runWithProviderGate<T>(
             const classified = options.shouldRetryError
                 ? (() => {
                     const c = options.shouldRetryError(error);
+                    httpStatus = c.httpStatus ?? null;
                     return { retryable: c.retry, maxAttemptsForError: c.maxAttemptsForError, reasonCode: c.reasonCode };
                 })()
                 : classifyLlmFailure(error, httpStatus);
             const effectiveMax = Math.min(maxAttempts, classified.maxAttemptsForError ?? maxAttempts);
             const usedBudget = sessionRetries.get(sessionKey) ?? 0;
-            const canRetry = classified.retryable && attempt < effectiveMax && usedBudget < cfg.sessionRetryBudget;
+            const canRetry = pausedUntil - Date.now() <= cfg.queueTimeoutMs && classified.retryable && attempt < effectiveMax && usedBudget < cfg.sessionRetryBudget;
             const delayMs = canRetry
                 ? Math.max(
                     pausedUntil > Date.now() ? pausedUntil - Date.now() : 0,
@@ -226,12 +229,15 @@ export async function runWithProviderGate<T>(
                 )
                 : 0;
             console.warn('[ProviderGate]', JSON.stringify({
-                requestId: options.requestId,
+                requestId: options.requestId, sessionId: options.sessionId, pid: process.pid,
+                cooldownMs: Math.max(0, pausedUntil - Date.now()),
                 httpStatus,
                 attempt,
                 delayMs,
                 queueWaitMs,
                 latencyMs,
+                failure: httpStatus === 429 ? 'RATE_LIMIT' : httpStatus === 401 || httpStatus === 403 ? 'AUTH' :
+                    error instanceof SyntaxError ? 'INVALID_RESPONSE' : classified.reasonCode,
                 reasonCode: !canRetry && classified.retryable && usedBudget >= cfg.sessionRetryBudget
                     ? 'RETRY_BUDGET_EXCEEDED'
                     : classified.reasonCode
@@ -240,9 +246,12 @@ export async function runWithProviderGate<T>(
                 throw error;
             }
             sessionRetries.set(sessionKey, usedBudget + 1);
+            releaseSlot();
+            released = true;
             await new Promise(resolve => setTimeout(resolve, delayMs));
         } finally {
-            releaseSlot();
+            if (!released) releaseSlot();
+            if (!options.sessionId && !released) sessionRetries.delete(sessionKey);
         }
     }
 }

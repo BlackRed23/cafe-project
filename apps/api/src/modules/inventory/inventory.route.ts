@@ -14,7 +14,7 @@ const canViewInventory = [authenticate, requireRole(['ADMIN', 'STAFF'])];
 const adminOnly = [authenticate, requireRole(['ADMIN'])];
 
 inventoryRoutes.get('/', ...canViewInventory, asyncHandler(listInventories));
-inventoryRoutes.get('/:id/suggest-threshold', ...canViewInventory, asyncHandler(suggestThreshold));
+inventoryRoutes.get('/:id/suggest-threshold', ...adminOnly, asyncHandler(suggestThreshold));
 inventoryRoutes.get('/:id', ...canViewInventory, asyncHandler(findInventory));
 inventoryRoutes.post('/import', ...adminOnly, validateBody(importInventorySchema), asyncHandler(importStock));
 inventoryRoutes.post('/adjust', ...adminOnly, validateBody(adjustInventorySchema), asyncHandler(adjustStock));

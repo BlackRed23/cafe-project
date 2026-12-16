@@ -16,6 +16,7 @@ export function getScanConfig(env: Record<string, string | undefined> = process.
         return Number.isFinite(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
     };
     return {
+        recoveryIntervalMs: num('AGENT_RECOVERY_INTERVAL_MS', 300000, 10000, 86400000),
         pollIntervalMs: num('AGENT_SCAN_POLL_MS', 2000, 500, 60000),
         heartbeatIntervalMs: num('AGENT_SCAN_HEARTBEAT_MS', 15000, 1000, 60000),
         leaseMs: num('AGENT_SCAN_LEASE_MS', 90000, 10000, 600000),
@@ -23,7 +24,6 @@ export function getScanConfig(env: Record<string, string | undefined> = process.
         concurrency: num('AGENT_SCAN_CONCURRENCY', 3, 1, 10),
         evidenceFreshMs: num('AGENT_SCAN_EVIDENCE_FRESH_MS', 240000, 10000, 300000),
         itemMaxAttempts: num('AGENT_SCAN_ITEM_MAX_ATTEMPTS', 2, 1, 5),
-        milpSnapshotRetryMax: num('AGENT_MILP_SNAPSHOT_RETRY_MAX', 2, 0, 5),
         cacheTtlMs: num('AGENT_SCAN_CACHE_TTL_MS', 30 * 60 * 1000, 0, 24 * 60 * 60 * 1000),
         analysisPolicyVersion: (env.ANALYSIS_POLICY_VERSION || 'v1').trim() || 'v1',
         reconcileMaxRetries: num('AGENT_SCAN_RECONCILE_MAX_RETRIES', 5, 1, 20),

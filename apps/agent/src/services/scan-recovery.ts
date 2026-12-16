@@ -1,114 +1,135 @@
-import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import { prisma } from '@cafe-project/database';
 import { getScanConfig } from '../config/scan-config';
-import { backendReadBaseUrl } from '../integrations/backend/demand-risk';
-import { requireInternalSecret } from '../internal-auth';
 import {
     locked,
     load,
-    saveMeta,
+    saveMeta, saveScanItems,
     finalize,
-    saveItemOptimistic,
     type Session
 } from './purchase-scan-session';
-import { isTechnicalScanFailure } from './scan-error-classifier';
+import { runtimeEvent } from '../integrations/llm/demo-trace';
 
-const reconcileResponseSchema = z.object({
-    success: z.literal(true),
-    data: z.object({
-        found: z.boolean(),
-        requests: z.array(z.object({
-            idempotencyKey: z.string(),
-            requestHash: z.string(),
-            purchaseRequestId: z.string(),
-            requestNumber: z.string(),
-            requestStatus: z.enum(['PENDING', 'APPROVED', 'SENT', 'RECEIVED', 'COMPLETED', 'REJECTED', 'MERGED']),
-            supplierId: z.string().nullable(),
-            supplierName: z.string()
-        }))
-    })
-});
+const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-export async function fetchBackendReconcile(params: string | { scanSessionId?: string; idempotencyKey?: string }) {
-    const query = typeof params === 'string' ? { scanSessionId: params } : params;
-    const url = new URL('/api/agent/internal/procurement-milp/reconcile', backendReadBaseUrl());
-    if (query.scanSessionId) url.searchParams.set('scanSessionId', query.scanSessionId);
-    if (query.idempotencyKey) url.searchParams.set('idempotencyKey', query.idempotencyKey);
-    const response = await fetch(url, {
-        method: 'GET',
-        redirect: 'error',
-        signal: AbortSignal.timeout(10000),
-        headers: { 'x-agent-internal-token': requireInternalSecret() }
-    });
-    if (!response.ok) throw new Error(`RECONCILE_HTTP_${response.status}`);
-    return reconcileResponseSchema.parse(await response.json()).data;
-}
-
-async function resetExpiredRunningItems(session: Session) {
-    const cfg = getScanConfig();
-    for (const saved of Object.values(session.completed)) {
-        const item = saved.item;
-        if (!item.verified && item.attempts < cfg.itemMaxAttempts && isTechnicalScanFailure(item)) {
-            // Leave eligible for retry in the next worker pass
-            continue;
-        }
-    }
+async function recoveryNotice(tx: Parameters<typeof saveMeta>[0], session: Session,
+    outcome: 'COMPLETED' | 'PARTIAL' | 'FAILED', existingPrIds: string[]) {
+    const saved = Object.values(session.completed);
+    const attempt = session.reconcileAttempts ?? 0;
+    const pending = saved.filter(s => !s.item.excluded && (!s.item.purchase || s.item.purchase.state === 'UNCONFIRMED'));
+    const items = saved.map(s => ({ itemId: s.item.id, kind: s.item.kind, graphId: s.read?.graphId,
+        state: s.item.purchase?.state, prId: s.item.purchase?.request?.purchaseRequestId }));
+    const title = outcome === 'COMPLETED' ? 'Đã đối soát yêu cầu nhập sau gián đoạn' :
+        outcome === 'PARTIAL' ? 'Đối soát được một phần yêu cầu nhập' : 'Không thể xác minh yêu cầu nhập';
+    const description = `Đã tìm thấy ${existingPrIds.length} PR. Còn ${pending.length} mục chưa xác minh. ` +
+        (outcome === 'COMPLETED' ? 'Không tạo lại PR.' : 'ADMIN cần kiểm tra trước khi quét lại.') +
+        ' ' + existingPrIds.slice(0, 3).map(id => id.slice(0, 12)).join(', ');
+    const id = 'recovery-' + sha([session.id, outcome]).slice(0, 24);
+    await tx.agentLog.upsert({ where: { id }, update: {}, create: {
+        id, action: 'AGENT_SCAN_RECOVERY', reference_type: 'PURCHASE_SCAN', reference_id: session.id,
+        result: outcome, output: JSON.stringify({ scanSessionId: session.id, attempt, items, existingPrIds,
+            createdPrIds: [], remaining: pending.map(s => s.item.id), notification: { title, description } })
+    } });
 }
 
 export async function reconcileSessionWithBackend(sessionId: string): Promise<boolean> {
     const cfg = getScanConfig();
-    let reconcileData: Awaited<ReturnType<typeof fetchBackendReconcile>>;
-    try {
-        reconcileData = await fetchBackendReconcile(sessionId);
-    } catch (error) {
-        console.warn('[ScanRecovery] Backend reconcile unreachable for', sessionId, error instanceof Error ? error.message : 'FAILED');
-        await locked(async tx => {
-            const current = await load(tx, sessionId);
-            if (!current || !['AGGREGATING', 'UNCONFIRMED'].includes(current.phase)) return;
-            current.phase = 'UNCONFIRMED';
-            current.reconcileAttempts = (current.reconcileAttempts ?? 0) + 1;
-            current.warning = 'Không kết nối được Backend để đối soát kết quả lập PR. Hệ thống sẽ tự đối soát lại.';
-            await saveMeta(tx, current);
-        });
-        return false;
-    }
-
     return locked(async tx => {
         const current = await load(tx, sessionId);
         if (!current || !['AGGREGATING', 'UNCONFIRMED'].includes(current.phase)) return false;
 
-        if (reconcileData.found && reconcileData.requests.length > 0) {
-            const createdPurchaseRequests = reconcileData.requests.map(r => ({
-                id: r.purchaseRequestId,
-                requestNumber: r.requestNumber,
-                supplierName: r.supplierName,
-                status: r.requestStatus
-            }));
-            const items = Object.values(current.completed).map(saved => {
+        if ((current.leaseUntil ?? 0) > Date.now() ||
+            (current.phase === 'UNCONFIRMED' && (current.reconcileAttempts ?? 0) >= cfg.reconcileMaxRetries)) return false;
+        current.reconcileAttempts = (current.reconcileAttempts ?? 0) + 1;
+        const savedEntries = Object.values(current.completed);
+        const draftKeys: string[] = [];
+        for (const saved of savedEntries) {
+            if (!saved.read || saved.item.excluded) continue;
+            draftKeys.push('agent-draft:' + sha([saved.read.graphId, saved.read.plan.itemType, saved.read.plan.itemId]));
+            if (saved.read.auditId) draftKeys.push('audit:' + sha(saved.read.auditId));
+            if (saved.read.plan.itemType === 'PRODUCT') {
+                draftKeys.push('agent-prelim:' + sha([saved.read.graphId, 'PRODUCT', saved.read.plan.itemId]));
+            }
+        }
+
+        const batchPrefix = 'agent-batch:' + sha([current.actorId, current.id]) + ':';
+        const matchedRows = draftKeys.length
+            ? await tx.purchaseRequest.findMany({
+                where: { OR: [
+                    { demandSourceKey: { in: draftKeys }, aiGenerated: true, requestedBy: null },
+                    { demandSourceKey: { startsWith: batchPrefix }, requestedBy: current.actorId },
+                    ...draftKeys.filter(key => key.startsWith('audit:')).map(key =>
+                        ({ demandSourceKey: { startsWith: key + ':' }, requestedBy: current.actorId }))
+                ] },
+                include: { supplier: true, items: true }
+            })
+            : [];
+
+        if (matchedRows.length > 0) {
+            const byKey = new Map(matchedRows.filter(r => r.demandSourceKey).map(r => [r.demandSourceKey!, r]));
+            const createdIds = new Set<string>();
+            const items = savedEntries.map(saved => {
                 const item = { ...saved.item };
-                if (saved.read?.plan.decision === 'READY' && (!item.purchase || item.purchase.state === 'UNCONFIRMED')) {
-                    const first = reconcileData.requests[0]!;
-                    item.purchase = {
-                        state: 'CREATED',
-                        request: {
-                            status: 'CREATED',
-                            purchaseRequestId: first.purchaseRequestId,
-                            requestNumber: first.requestNumber,
-                            requestStatus: first.requestStatus,
-                            supplierId: first.supplierId ?? '',
-                            supplierName: first.supplierName,
-                            quantity: saved.read.plan.plan?.quantity ?? 1,
-                            unitPrice: saved.read.plan.plan?.unitPrice ?? '0.00',
-                            message: 'Đã đối soát PR chờ ADMIN duyệt sau khi khôi phục.'
-                        }
-                    };
-                }
+                if (item.purchase?.state === 'CREATED' && item.purchase.request)
+                    createdIds.add(item.purchase.request.purchaseRequestId);
+                if (!saved.read || item.excluded || (item.purchase && item.purchase.state !== 'UNCONFIRMED')) return item;
+                const stdKey = 'agent-draft:' + sha([saved.read.graphId, saved.read.plan.itemType, saved.read.plan.itemId]);
+                const prelimKey = saved.read.plan.itemType === 'PRODUCT'
+                    ? 'agent-prelim:' + sha([saved.read.graphId, 'PRODUCT', saved.read.plan.itemId])
+                    : null;
+                const matches = (line: { ingredientId: string | null; productId: string | null }) =>
+                    (item.kind === 'INGREDIENT' ? line.ingredientId : line.productId) === item.id;
+                const auditPrefix = saved.read.auditId ? 'audit:' + sha(saved.read.auditId) + ':' : undefined;
+                const row = matchedRows.find(pr => (pr.demandSourceKey?.startsWith(batchPrefix) ||
+                    auditPrefix && pr.demandSourceKey?.startsWith(auditPrefix)) && pr.items.some(matches))
+                    ?? byKey.get(stdKey) ?? (prelimKey ? byKey.get(prelimKey) : undefined);
+                const line = row?.items.find(matches) ?? (row?.items.length === 1 && !row.demandSourceKey?.startsWith(batchPrefix)
+                    ? row.items[0] : undefined);
+                if (!row || !line) return item;
+                const isPrelim = Boolean(row.supplierHoldReason) || row.requestNumber.startsWith('AI-PRELIM-');
+                createdIds.add(row.id);
+                item.purchase = {
+                    state: 'CREATED',
+                    prType: isPrelim ? 'PR_CREATED_PRELIMINARY' : 'PR_CREATED_STANDARD',
+                    supplierHoldReason: row.supplierHoldReason,
+                    request: {
+                        status: 'CREATED',
+                        purchaseRequestId: row.id,
+                        requestNumber: row.requestNumber,
+                        requestStatus: row.status,
+                        supplierId: row.supplierId ?? 'UNASSIGNED_SUPPLIER',
+                        supplierName: row.supplier?.name ?? 'Chưa gán nhà cung cấp (cần ADMIN xác minh)',
+                        quantity: line.quantity,
+                        unitPrice: line.unitPrice ? line.unitPrice.toFixed(2) : '0.00',
+                        message: 'Đã đối soát PR đã tạo trong hệ thống.'
+                    }
+                };
                 return item;
             });
-            for (const item of items) {
-                const saved = current.completed[`${item.kind}:${item.id}`];
-                await saveItemOptimistic(current.id, item, saved?.read);
+
+            if (items.some(item => !item.excluded && (!item.purchase || item.purchase.state === 'UNCONFIRMED'))) {
+                // Only retry a known interrupted aggregation. A failed dispatch with
+                // uncertain outcome stays in reconciliation and cannot authorize a retry.
+                if (current.phase === 'AGGREGATING' && createdIds.size &&
+                    current.reconcileAttempts < cfg.reconcileMaxRetries &&
+                    items.every(item => item.purchase?.state !== 'UNCONFIRMED')) {
+                    await saveScanItems(tx, current, items.filter(item => item.purchase?.state === 'CREATED'));
+                    current.phase = 'QUEUED';
+                    current.owner = undefined;
+                    current.leaseUntil = undefined;
+                    await saveMeta(tx, current);
+                    return true;
+                }
+                current.phase = 'UNCONFIRMED';
+                if (current.reconcileAttempts >= cfg.reconcileMaxRetries) {
+                    savedEntries.forEach((saved, index) => { saved.item = items[index]!; });
+                    await recoveryNotice(tx, current, createdIds.size ? 'PARTIAL' : 'FAILED', [...createdIds]);
+                }
+                current.warning = 'Chưa đủ bằng chứng đối soát toàn bộ yêu cầu nhập hàng.';
+                await saveMeta(tx, current);
+                return false;
             }
+
             const verifiedCount = items.filter(i => i.verified).length;
             await finalize(tx, current, 'COMPLETED', {
                 scanSessionId: current.id,
@@ -119,28 +140,28 @@ export async function reconcileSessionWithBackend(sessionId: string): Promise<bo
                     skippedSafe: current.skippedSafe,
                     verified: verifiedCount,
                     failed: items.length - verifiedCount,
-                    purchaseRequestsCreated: createdPurchaseRequests.length,
+                    purchaseRequestsCreated: createdIds.size,
                     purchaseBlocked: 0,
                     items
                 }
             });
-            console.info(`[ScanRecovery] Reconciled session ${current.id} -> COMPLETED (${createdPurchaseRequests.length} PRs)`);
+            await recoveryNotice(tx, current, 'COMPLETED', [...createdIds]);
             return true;
         }
 
-        if (current.phase === 'AGGREGATING') {
+        if (current.phase === 'AGGREGATING' && current.reconcileAttempts <= cfg.reconcileMaxRetries) {
             current.phase = 'QUEUED';
             current.owner = undefined;
             current.leaseUntil = undefined;
             await saveMeta(tx, current);
-            console.info(`[ScanRecovery] Session ${current.id} had no PR in Backend; re-queued from AGGREGATING`);
+            runtimeEvent('RECOVERY', 'SCAN_REQUEUED', { sessionId, previous: 'AGGREGATING', existingPrIds: [] });
             return true;
         }
 
-        if ((current.reconcileAttempts ?? 0) >= cfg.reconcileMaxRetries) {
-            return false;
+        if (current.phase === 'AGGREGATING') {
+            await finalize(tx, current, 'UNCONFIRMED', undefined, 'Không thể xác minh yêu cầu nhập sau nhiều lần gián đoạn.');
         }
-        current.reconcileAttempts = (current.reconcileAttempts ?? 0) + 1;
+        if (current.reconcileAttempts >= cfg.reconcileMaxRetries) await recoveryNotice(tx, current, 'FAILED', []);
         await saveMeta(tx, current);
         return false;
     });
@@ -153,7 +174,6 @@ export async function recoverScanOnStartup(): Promise<void> {
     if (!session) return;
 
     if (session.phase === 'RUNNING' && (session.leaseUntil ?? 0) <= Date.now()) {
-        await resetExpiredRunningItems(session);
         await locked(async tx => {
             const current = await load(tx, session.id);
             if (!current || current.phase !== 'RUNNING' || (current.leaseUntil ?? 0) > Date.now()) return;
@@ -161,7 +181,7 @@ export async function recoverScanOnStartup(): Promise<void> {
             current.owner = undefined;
             current.leaseUntil = undefined;
             await saveMeta(tx, current);
-            console.info(`[ScanRecovery] Reset expired RUNNING session ${current.id} to QUEUED`);
+            runtimeEvent('RECOVERY', 'SCAN_REQUEUED', { sessionId: current.id, previous: 'RUNNING', reason: 'LEASE_EXPIRED' });
         });
         return;
     }

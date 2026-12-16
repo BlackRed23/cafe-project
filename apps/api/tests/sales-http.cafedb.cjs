@@ -165,7 +165,7 @@ async function main() {
     const prepared = async (label, quantity = 20) => {
       const i = await create(label, quantity), p = await product(label, [[i, 2]]), o = await order(body(p));
       ok(await transition(o, 'CONFIRMED')); await stock(i, quantity, 2);
-      ok(await transition(o, 'PREPARING')); await stock(i, quantity - 2, 0);
+      ok(await transition(o, 'PREPARING', label === 'remake' ? staff : token)); await stock(i, quantity - 2, 0);
       return { i, p, o };
     };
     await scenario('BH-09', 'ADMIN approves STAFF post-consumption cancellation; separate authorized cash refund; no restoration', async () => {
@@ -183,19 +183,27 @@ async function main() {
       assert.equal((await persisted(o.id)).paymentStatus, 'REFUNDED');
       return { before, after: await state(i), operation: applied, order: await persisted(o.id), financial: 'Existing ADMIN cash refund record; no automatic refund or stock restoration.' };
     });
-    await scenario('BH-10', 'Approved preparation-error remake consumes frozen ingredients once; linked attempt, zero charge, shortage rollback', async () => {
+    await scenario('BH-10', 'Direct STAFF preparation-error remake consumes frozen ingredients once; linked attempt, zero charge, shortage rollback', async () => {
       const { i, p, o } = await prepared('remake', 5), original = await persisted(o.id), before = await state(i);
       ok(await api('POST', `/products/${p.id}/recipes`, { ingredients: [{ ingredientId: i.id, quantity: 9, unit: 'g' }] }), 201);
-      const op = await requestOp(o, 'REMAKE', { originalItemId: original.items[0].id });
-      assert.equal((await approve(o, op, staff)).status, 403); assert.deepEqual(await state(i), before);
-      const result = ok(await approve(o, op)).operation, after = await stock(i, 1, 0); ok(await approve(o, op)); assert.deepEqual(await state(i), after);
+      const path = `/orders/${o.id}/operations`;
+      const command = { requestId: randomUUID(), expectedVersion: original.version, kind: 'REMAKE', originalItemId: original.items[0].id, quantity: 1, reason: out.run };
+      assert.equal((await api('POST', path, { ...command, reason: ' ' }, staff)).status, 400);
+      assert.equal((await api('POST', path, { ...command, quantity: 2 }, staff)).status, 400);
+      assert.deepEqual(await state(i), before);
+      const [first, replay] = await Promise.all([api('POST', path, command, staff), api('POST', path, command, staff)]);
+      const result = ok(first, 201).operation;
+      assert.equal(result.status, 'APPLIED'); assert.equal(result.actorId, employee.id);
+      assert.equal(result.approvedBy, null); assert.equal(result.id, ok(replay, 201).operation.id);
+      assert.equal((await approve(o, result, staff)).status, 403);
+      const after = await stock(i, 1, 0);
       const current = await persisted(o.id), attempt = current.items.find(x => x.id === result.replacementItemId);
       assert.equal(attempt.originalItemId, original.items[0].id); assert.equal(attempt.recipeId, original.items[0].recipeId); assert.equal(attempt.attemptType, 'REMAKE'); assert.equal(Number(current.totalAmount), Number(original.totalAmount));
       assert.equal(after.ledger.filter(x => x.type === 'CONSUME').length, 2);
-      const short = await requestOp(o, 'REMAKE', { originalItemId: original.items[0].id }); const frozen = await persisted(o.id);
-      assert.equal((await approve(o, short)).status, 400); assert.deepEqual(await state(i), after); assert.deepEqual(await persisted(o.id), frozen);
-      assert.equal((await db.orderOperation.findUniqueOrThrow({ where: { id: short.id } })).status, 'REQUESTED');
-      return { original, before, after, approved: result, insufficientOperation: short, order: current };
+      const short = await api('POST', path, { ...command, requestId: randomUUID(), expectedVersion: current.version }, staff);
+      assert.equal(short.status, 400); assert.deepEqual(await state(i), after); assert.deepEqual(await persisted(o.id), current);
+      assert.ok(ok(await api('GET', `/orders/${o.id}`)).order.operations.some(x => x.id === result.id));
+      return { original, before, after, applied: result, insufficientStatus: short.status, order: current };
     });
     await scenario('BH-11', 'STAFF edits before PREPARING with atomic release/reallocation, new snapshots, audit and shortage rollback', async () => {
       const a = await create('edit-old'), b = await create('edit-new'), c = await create('edit-short', 1);

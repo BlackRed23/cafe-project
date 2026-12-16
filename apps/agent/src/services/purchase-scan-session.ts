@@ -1,14 +1,14 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { prisma, Prisma } from '@cafe-project/database';
 import type { ScanPhase, ScanScope, ScanItemKind } from '@cafe-project/types';
 import { AgentHttpError } from '../errors/http-error';
 import { getScanConfig } from '../config/scan-config';
-import type { ProcurementOutcome, ProcurementReadSource } from '../workflows/orchestration/optimized-purchase-batch';
+import type { PurchaseScanOutcome, PurchaseReadSource } from '../workflows/orchestration/pending-purchase-graph';
 
 export type ScanTarget = { id: string; name: string; kind: ScanItemKind };
 export type PurchaseScanItem = ScanTarget & {
     verified: boolean; graphId?: string; reason?: string; reasonCode?: string;
-    attempts: number; previousGraphId?: string; purchase?: ProcurementOutcome;
+    attempts: number; previousGraphId?: string; purchase?: PurchaseScanOutcome;
     failureType?: 'TECHNICAL' | 'BUSINESS';
     reused?: boolean;
     excluded?: boolean;
@@ -19,7 +19,7 @@ export type PurchaseScanItem = ScanTarget & {
     };
 };
 export type PurchaseScanRequest = { scope: ScanScope; ingredientIds?: string[]; productIds?: string[] };
-export type SavedItem = { version?: number; item: PurchaseScanItem; read?: ProcurementReadSource; savedAt: number };
+export type SavedItem = { version?: number; item: PurchaseScanItem; read?: PurchaseReadSource; savedAt: number };
 export type ScanResult = {
     scanSessionId?: string; sessionStatus?: string; activeScanSessionId?: string;
     scanSummary?: {
@@ -59,10 +59,18 @@ type DbClient = Prisma.TransactionClient | typeof prisma;
 
 async function locked<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     // Only serialize queue/meta state transitions. Never hold a transaction across a graph or a provider call.
+    const start = Date.now();
+    let poolMs = 0, lockMs: number | undefined;
     return prisma.$transaction(async tx => {
+        poolMs = Date.now() - start;
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${LOCK}, 0))::text`;
+        lockMs = Date.now() - start - poolMs;
         return fn(tx);
-    }, { maxWait: 5000, timeout: 10000 });
+    }, { maxWait: 5000, timeout: 10000 }).finally(() => {
+        if (Date.now() - start >= 1000 || process.env.AGENT_LOG_TRANSACTIONS === 'YES')
+            console.info('[AgentTransaction]', { worker: 'purchase-scan-session', pid: process.pid,
+            poolMs, lockMs, transactionMs: Date.now() - start - poolMs });
+    });
 }
 
 async function saveOptimistic(
@@ -152,7 +160,7 @@ async function saveMeta(db: DbClient, meta: SessionMeta): Promise<number> {
 export async function saveItemOptimistic(
     sessionId: string,
     item: PurchaseScanItem,
-    read?: ProcurementReadSource
+    read?: PurchaseReadSource
 ): Promise<SavedItem> {
     const key = itemKey(sessionId, item.kind, item.id);
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -346,6 +354,21 @@ export async function enqueuePurchaseScan(actorId: string, request: PurchaseScan
     });
 }
 
+export async function saveScanItems(tx: Prisma.TransactionClient, session: Session, items: PurchaseScanItem[]) {
+    for (const item of items) {
+        const stored = session.completed[scanTargetKey(item)];
+        if (stored) {
+            stored.item = item;
+            stored.version = await saveOptimistic(tx, itemKey(session.id, item.kind, item.id), stored.version ?? 0, (version) => ({
+                version,
+                item,
+                ...(stored.read ? { read: stored.read } : {}),
+                savedAt: stored.savedAt
+            }));
+        }
+    }
+}
+
 async function finalize(
     tx: Prisma.TransactionClient,
     session: Session,
@@ -357,18 +380,7 @@ async function finalize(
     session.finishedAt = Date.now();
     session.owner = undefined;
     session.leaseUntil = undefined;
-    for (const item of result?.scanSummary?.items ?? []) {
-        const stored = session.completed[scanTargetKey(item)];
-        if (stored) {
-            stored.item = item;
-            await saveOptimistic(tx, itemKey(session.id, item.kind, item.id), stored.version ?? 0, (version) => ({
-                version,
-                item,
-                ...(stored.read ? { read: stored.read } : {}),
-                savedAt: stored.savedAt
-            }));
-        }
-    }
+    await saveScanItems(tx, session, result?.scanSummary?.items ?? []);
     session.result = result;
     if (result?.scanSummary?.items.some(item => item.purchase?.state === 'UNCONFIRMED')) {
         session.phase = 'UNCONFIRMED';
@@ -407,27 +419,18 @@ async function finalize(
 }
 
 async function claim() {
+    const candidate = await loadMeta(prisma);
+    if (!candidate || !running(candidate) || (candidate.leaseUntil ?? 0) > Date.now()) return null;
+    if (candidate.phase === 'AGGREGATING') {
+        const { reconcileSessionWithBackend } = await import('./scan-recovery');
+        await reconcileSessionWithBackend(candidate.id);
+        return null;
+    }
     const cfg = getScanConfig();
     return locked(async tx => {
         const session = await load(tx);
         if (!session || !running(session) || (session.leaseUntil ?? 0) > Date.now()) return null;
-        // A write might have succeeded before a crash. Do not replay an interrupted aggregation.
-        if (session.phase === 'AGGREGATING') {
-            const actionGraphId = createHash('sha256').update(JSON.stringify([session.actorId, session.id])).digest('hex');
-            const selected = await tx.agentLog.findFirst({
-                where: { action: 'AGENT_MILP_ACTION_SELECTED', reference_id: actionGraphId, createdBy: session.actorId, result: 'SUCCESS' }
-            });
-            if (!selected) {
-                session.phase = 'RUNNING';
-                session.owner = randomUUID();
-                session.leaseUntil = Date.now() + cfg.leaseMs;
-                await saveMeta(tx, session);
-                return session;
-            }
-            await finalize(tx, session, 'UNCONFIRMED', undefined,
-                'Phiên bị gián đoạn trong lúc tổng hợp/lập PR. Kiểm tra yêu cầu nhập và nhật ký trước khi quét lại.');
-            return null;
-        }
+        if (session.phase === 'AGGREGATING') return null; // Reconcile outside this lock on next poll.
         session.phase = 'RUNNING';
         session.owner = randomUUID();
         session.leaseUntil = Date.now() + cfg.leaseMs;
@@ -440,7 +443,7 @@ export type ScanExecution = {
     id: string; owner: string; logId: string; targets?: ScanTarget[]; skippedSafe: number;
     completed: Record<string, SavedItem>;
     initialize(targets: ScanTarget[], skippedSafe: number): Promise<void>;
-    persist(item: PurchaseScanItem, read?: ProcurementReadSource): Promise<void>;
+    persist(item: PurchaseScanItem, read?: PurchaseReadSource): Promise<void>;
     beginAggregation(): Promise<void>;
     assertOwner(): Promise<void>;
 };
@@ -558,7 +561,7 @@ export function startPurchaseScanWorker(run: (actorId: string, request: Purchase
                 clearInterval(heartbeat);
             }
         } catch (error) {
-            console.error('[InventoryScan] worker', error instanceof Error ? error.message : 'FAILED');
+            console.error('[InventoryScan] worker', error instanceof Error ? error.name : 'FAILED');
         } finally {
             busy = false;
         }

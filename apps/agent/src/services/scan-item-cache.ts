@@ -3,7 +3,7 @@ import type { ScanItemKind } from '@cafe-project/types';
 import { getScanConfig } from '../config/scan-config';
 import { computeItemFingerprint } from './item-fingerprint';
 import type { PurchaseScanItem } from './purchase-scan-session';
-import type { ProcurementReadSource } from '../workflows/orchestration/optimized-purchase-batch';
+import type { PurchaseReadSource } from '../workflows/orchestration/pending-purchase-graph';
 
 type CachedItemAnalysis = {
     fingerprint: string;
@@ -11,7 +11,7 @@ type CachedItemAnalysis = {
     savedAt: number;
     status: 'SUCCEEDED';
     item: PurchaseScanItem;
-    read?: ProcurementReadSource;
+    read?: PurchaseReadSource;
 };
 
 const cacheKey = (kind: ScanItemKind, itemId: string) => `agent.scan.cache.${kind}.${itemId}`;
@@ -147,7 +147,7 @@ export async function buildCurrentItemFingerprint(kind: ScanItemKind, itemId: st
 export async function tryReuseCachedAnalysis(
     kind: ScanItemKind,
     itemId: string
-): Promise<{ item: PurchaseScanItem; read?: ProcurementReadSource } | null> {
+): Promise<{ item: PurchaseScanItem; read?: PurchaseReadSource } | null> {
     const cfg = getScanConfig();
     if (cfg.cacheTtlMs <= 0) return null;
     const row = await prisma.systemSetting.findUnique({ where: { key: cacheKey(kind, itemId) } });
@@ -177,7 +177,7 @@ export async function saveCachedItemAnalysis(
     kind: ScanItemKind,
     itemId: string,
     item: PurchaseScanItem,
-    read?: ProcurementReadSource
+    read?: PurchaseReadSource
 ): Promise<void> {
     if (!item.verified) return;
     const cfg = getScanConfig();

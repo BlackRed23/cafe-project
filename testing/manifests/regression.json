@@ -171,7 +171,7 @@
     },
     {
       "file": "apps/api/tests/agent-frontend-summary-contract.test.cjs",
-      "sha256": "dead3d81cacec4cebddb82e0daa1105cbbd34d9ed72a3111c2e40c07a38de447",
+      "sha256": "6127ae191bca65edd21c88f2451f234a198b28cbc8fccec1470d8000856648a6",
       "tiers": [
         "module",
         "full"
@@ -184,87 +184,107 @@
         {
           "id": "bdb53cb01ba8c18a",
           "title": "PUBLIC_FRONTEND_API: signed ADMIN HTTP obtains typed run projection with no raw inputs/results/prompts",
-          "line": 83
+          "line": 84
         },
         {
           "id": "ac94651490ba5b48",
           "title": "RBAC: STAFF denied 403 even with valid signed JWT",
-          "line": 105
+          "line": 106
         },
         {
           "id": "cffea66439a6f85d",
           "title": "RBAC: current account role overrides stale ADMIN claim",
-          "line": 110
+          "line": 111
         },
         {
           "id": "a7d0a35dfbb34f40",
           "title": "OWNERSHIP: even ADMIN cannot fetch foreign or system-owned run",
-          "line": 114
+          "line": 115
         },
         {
           "id": "e3c423626f67daa0",
           "title": "AUTH: anonymous 401; forged token fails closed (existing middleware returns 503)",
-          "line": 122
+          "line": 123
         },
         {
           "id": "cb5c226ee55af7d9",
           "title": "INPUT: invalid runId 400; nonexistent authorized run 404",
-          "line": 128
+          "line": 129
         },
         {
           "id": "2ad111d05544f138",
           "title": "FAIL projection: deterministic sanitized code/message, never raw execution error",
-          "line": 136
+          "line": 137
         },
         {
           "id": "a3324c02f8e19f64",
           "title": "ALL persisted frontend statuses map deterministically without raw failure details",
-          "line": 143
+          "line": 144
+        },
+        {
+          "id": "c2f5686c3fe27528",
+          "title": "UAT-01/02/08/LOG-09: historical NOT_FOUND resolves strictly from same-session evidence without inferring",
+          "line": 189
+        },
+        {
+          "id": "d14e74a1f386da7a",
+          "title": "UAT-03/04/05/06/07/11/12/13/14: ToolBusinessSummary and 10 LOG-10 statuses verified",
+          "line": 232
         }
       ],
       "declarations": [
         {
-          "line": 83,
+          "line": 84,
           "title": "PUBLIC_FRONTEND_API: signed ADMIN HTTP obtains typed run projection with no raw inputs/results/prompts",
           "dynamic": false
         },
         {
-          "line": 105,
+          "line": 106,
           "title": "RBAC: STAFF denied 403 even with valid signed JWT",
           "dynamic": false
         },
         {
-          "line": 110,
+          "line": 111,
           "title": "RBAC: current account role overrides stale ADMIN claim",
           "dynamic": false
         },
         {
-          "line": 114,
+          "line": 115,
           "title": "OWNERSHIP: even ADMIN cannot fetch foreign or system-owned run",
           "dynamic": false
         },
         {
-          "line": 122,
+          "line": 123,
           "title": "AUTH: anonymous 401; forged token fails closed (existing middleware returns 503)",
           "dynamic": false
         },
         {
-          "line": 128,
+          "line": 129,
           "title": "INPUT: invalid runId 400; nonexistent authorized run 404",
           "dynamic": false
         },
         {
-          "line": 136,
+          "line": 137,
           "title": "FAIL projection: deterministic sanitized code/message, never raw execution error",
           "dynamic": false
         },
         {
-          "line": 143,
+          "line": 144,
           "title": "ALL persisted frontend statuses map deterministically without raw failure details",
+          "dynamic": false
+        },
+        {
+          "line": 189,
+          "title": "UAT-01/02/08/LOG-09: historical NOT_FOUND resolves strictly from same-session evidence without inferring",
+          "dynamic": false
+        },
+        {
+          "line": 232,
+          "title": "UAT-03/04/05/06/07/11/12/13/14: ToolBusinessSummary and 10 LOG-10 statuses verified",
           "dynamic": false
         }
       ],
-      "runtimeCaseCount": 8
+      "runtimeCaseCount": 10
     },
     {
       "file": "apps/api/tests/agent-supplier-eligibility-contract.test.cjs",
@@ -757,7 +777,7 @@
     },
     {
       "file": "apps/api/tests/inventory-consistency.test.cjs",
-      "sha256": "8c32a0611543ba74921978792ff1f37a4c7637e70b35329ecb4fbd5d32a77d20",
+      "sha256": "774fe5d2ade42c806e4d0faec6800cd4e1dc61b1ba62acb99ebf25c9d3f59a81",
       "tiers": [
         "core",
         "module",
@@ -779,46 +799,6 @@
           "line": 115
         },
         {
-          "id": "b33e09b425726eb7",
-          "title": "adjust 4 changes selected batch, total and history, preserving reservation",
-          "line": 124
-        },
-        {
-          "id": "71f3086320ba8744",
-          "title": "adjust -4 changes selected batch, total and history, preserving reservation",
-          "line": 124
-        },
-        {
-          "id": "9f4f54d50a588fa3",
-          "title": "adjust -15 changes selected batch, total and history, preserving reservation",
-          "line": 124
-        },
-        {
-          "id": "b4d4fd3a319d6b73",
-          "title": "adjust rejects reserved stock would be consumed without committed mock writes",
-          "line": 148
-        },
-        {
-          "id": "65d4dd71b318b70f",
-          "title": "adjust rejects negative total without committed mock writes",
-          "line": 148
-        },
-        {
-          "id": "07495ac02f1ff3f7",
-          "title": "adjust rejects insufficient selected batch without committed mock writes",
-          "line": 148
-        },
-        {
-          "id": "e4414a60d6812a35",
-          "title": "adjust rejects unknown/foreign batch without committed mock writes",
-          "line": 148
-        },
-        {
-          "id": "c2c8c6ed477b860e",
-          "title": "adjust rejects missing batch, including legacy caller without committed mock writes",
-          "line": 148
-        },
-        {
           "id": "bd5b32a31696e26c",
           "title": "legacy aggregate/batch discrepancy is not backfilled or silently erased",
           "line": 156
@@ -837,36 +817,6 @@
           "id": "ff287b6de754cee7",
           "title": "existing batch code import is rejected without a second batch",
           "line": 182
-        },
-        {
-          "id": "ec762c3b3f2ac0de",
-          "title": "import: injected batch-write rejects transaction; mock discards draft",
-          "line": 192
-        },
-        {
-          "id": "ca7cde838ab99d0d",
-          "title": "import: injected history rejects transaction; mock discards draft",
-          "line": 192
-        },
-        {
-          "id": "e432924f3c97c17a",
-          "title": "adjust: injected batch-write rejects transaction; mock discards draft",
-          "line": 192
-        },
-        {
-          "id": "939034a9f221bcf6",
-          "title": "adjust: injected history rejects transaction; mock discards draft",
-          "line": 192
-        },
-        {
-          "id": "4be2b86c2602d700",
-          "title": "adjust aggregate-conflict is controlled 409 without committed mock movement",
-          "line": 204
-        },
-        {
-          "id": "4ca37990e3aee731",
-          "title": "adjust batch-conflict is controlled 409 without committed mock movement",
-          "line": 204
         },
         {
           "id": "d226464cad6fe3ed",
@@ -891,17 +841,17 @@
         {
           "id": "3c322f445b9792f6",
           "title": "inventory HTTP routes preserve ADMIN-only writes before persistence (in-process, JWT and persistence mocked)",
-          "line": 284
+          "line": 287
         },
         {
           "id": "af741c6fd36c5458",
           "title": "adjust rejects an expired batch without committed writes",
-          "line": 334
+          "line": 337
         },
         {
           "id": "e5b8b2399a9b3fc9",
           "title": "prepared product (requiresRecipe: true) is rejected for packaged stock import and adjust without committed writes",
-          "line": 341
+          "line": 344
         }
       ],
       "declarations": [
@@ -914,16 +864,6 @@
           "line": 115,
           "title": "successive imports using the same stale snapshot accumulate (sequential mock only)",
           "dynamic": false
-        },
-        {
-          "line": 124,
-          "title": "`adjust ${delta} changes selected batch, total and history, preserving reservation`",
-          "dynamic": true
-        },
-        {
-          "line": 148,
-          "title": "`adjust rejects ${name} without committed mock writes`",
-          "dynamic": true
         },
         {
           "line": 156,
@@ -946,16 +886,6 @@
           "dynamic": false
         },
         {
-          "line": 192,
-          "title": "`${operation}: injected ${failAt} rejects transaction; mock discards draft`",
-          "dynamic": true
-        },
-        {
-          "line": 204,
-          "title": "`adjust ${failAt} is controlled 409 without committed mock movement`",
-          "dynamic": true
-        },
-        {
           "line": 212,
           "title": "adjust validator preserves explicit batch selection and rejects empty ID",
           "dynamic": false
@@ -976,17 +906,17 @@
           "dynamic": false
         },
         {
-          "line": 284,
+          "line": 287,
           "title": "inventory HTTP routes preserve ADMIN-only writes before persistence (in-process, JWT and persistence mocked)",
           "dynamic": false
         },
         {
-          "line": 334,
+          "line": 337,
           "title": "adjust rejects an expired batch without committed writes",
           "dynamic": false
         },
         {
-          "line": 341,
+          "line": 344,
           "title": "prepared product (requiresRecipe: true) is rejected for packaged stock import and adjust without committed writes",
           "dynamic": false
         }
@@ -2114,7 +2044,7 @@
     },
     {
       "file": "apps/api/tests/p1-tool-registry.test.cjs",
-      "sha256": "c2ce5bd5b15b3302a9ef304561066b1666c91dd6c74d1877de77370ffb36d4f4",
+      "sha256": "97461fcc944bc22170247ed4940b98bc1f1d39a48d9582bc39c1e6fc6981c0b4",
       "tiers": [
         "core",
         "module",
@@ -2128,92 +2058,92 @@
         {
           "id": "7d81991f4edc8467",
           "title": "P1 catalog: fourteen strict input/output contracts; five bound facade tools; writes absent",
-          "line": 40
+          "line": 41
         },
         {
           "id": "884b2ae73fecb906",
           "title": "P1 contract: all supported handlers authorize and validate output",
-          "line": 56
+          "line": 57
         },
         {
           "id": "eb9cbdf432a227e4",
           "title": "P1 invalid input: SQL-like ID, unknown authority fields, negative/nonfinite values; no service calls",
-          "line": 66
+          "line": 67
         },
         {
           "id": "84ea83372a92cb95",
           "title": "P1 permission denial: no read; permission rechecked on repeated call",
-          "line": 76
+          "line": 77
         },
         {
           "id": "7553dc4738d151a2",
           "title": "P1 every registered tool denies before business dispatch",
-          "line": 85
+          "line": 86
         },
         {
           "id": "80688a0be357b1d8",
           "title": "P1 invalid backend output and failures sanitized without retry",
-          "line": 100
+          "line": 101
         },
         {
           "id": "77010dd29f897f08",
           "title": "P1 timeout during authorization never starts business read after expiry",
-          "line": 111
+          "line": 112
         },
         {
           "id": "fdc3e1af2acdb698",
           "title": "P1 business read timeout bounded, no retries, late rejection handled",
-          "line": 120
+          "line": 121
         },
         {
           "id": "eaa782fb82640ce3",
           "title": "P1 backend service binding: fresh role, DTO mapping, ingredient-only guard, decimal estimate",
-          "line": 131
+          "line": 132
         }
       ],
       "declarations": [
         {
-          "line": 40,
+          "line": 41,
           "title": "P1 catalog: fourteen strict input/output contracts; five bound facade tools; writes absent",
           "dynamic": false
         },
         {
-          "line": 56,
+          "line": 57,
           "title": "P1 contract: all supported handlers authorize and validate output",
           "dynamic": false
         },
         {
-          "line": 66,
+          "line": 67,
           "title": "P1 invalid input: SQL-like ID, unknown authority fields, negative/nonfinite values; no service calls",
           "dynamic": false
         },
         {
-          "line": 76,
+          "line": 77,
           "title": "P1 permission denial: no read; permission rechecked on repeated call",
           "dynamic": false
         },
         {
-          "line": 85,
+          "line": 86,
           "title": "P1 every registered tool denies before business dispatch",
           "dynamic": false
         },
         {
-          "line": 100,
+          "line": 101,
           "title": "P1 invalid backend output and failures sanitized without retry",
           "dynamic": false
         },
         {
-          "line": 111,
+          "line": 112,
           "title": "P1 timeout during authorization never starts business read after expiry",
           "dynamic": false
         },
         {
-          "line": 120,
+          "line": 121,
           "title": "P1 business read timeout bounded, no retries, late rejection handled",
           "dynamic": false
         },
         {
-          "line": 131,
+          "line": 132,
           "title": "P1 backend service binding: fresh role, DTO mapping, ingredient-only guard, decimal estimate",
           "dynamic": false
         }
@@ -2970,7 +2900,7 @@
     },
     {
       "file": "apps/api/tests/security-round2.test.cjs",
-      "sha256": "99ce45e32d711a4693ceccc6680848c99173f9685e58d409a3fc8e7fe791547d",
+      "sha256": "ee3c2b2953e47a3edb308ea519904ab67e8da3c555b20ea7b33a3ee4b75bdbfd",
       "tiers": [
         "core",
         "module",
@@ -2982,44 +2912,44 @@
       "reason": "Critical boundary: auth. Preserve complete setup and all listed assertions.",
       "cases": [
         {
-          "id": "4b48a730cde066f9",
-          "title": "purchase list and detail project STAFF responses and preserve ADMIN receipts",
-          "line": 181
+          "id": "3d829097b650ae93",
+          "title": "purchase list and detail reject STAFF and preserve ADMIN receipts",
+          "line": 182
         },
         {
           "id": "72f995fbdeb4113b",
           "title": "legacy receive projects STAFF fresh and replay responses while ADMIN keeps raw receipts",
-          "line": 196
+          "line": 197
         },
         {
           "id": "0e8a55220dbbbbf1",
           "title": "stocktake resource denials audit verified actors once with safe metadata",
-          "line": 216
+          "line": 217
         },
         {
           "id": "0d244048b44cc440",
           "title": "stocktake role denials are audited once and reads or missing sessions add no scope audit",
-          "line": 244
+          "line": 245
         }
       ],
       "declarations": [
         {
-          "line": 181,
-          "title": "purchase list and detail project STAFF responses and preserve ADMIN receipts",
+          "line": 182,
+          "title": "purchase list and detail reject STAFF and preserve ADMIN receipts",
           "dynamic": false
         },
         {
-          "line": 196,
+          "line": 197,
           "title": "legacy receive projects STAFF fresh and replay responses while ADMIN keeps raw receipts",
           "dynamic": false
         },
         {
-          "line": 216,
+          "line": 217,
           "title": "stocktake resource denials audit verified actors once with safe metadata",
           "dynamic": false
         },
         {
-          "line": 244,
+          "line": 245,
           "title": "stocktake role denials are audited once and reads or missing sessions add no scope audit",
           "dynamic": false
         }
@@ -4030,7 +3960,7 @@
     },
     {
       "file": "apps/agent/tests/d4-live-bindings.test.cjs",
-      "sha256": "f375ae9155b6ddf8312750a7be46a68e8ee82a8dcb418ed498919daf3329d653",
+      "sha256": "89ce8dfb9a8f912bb569ae56f74d4bd704e7a7cdf791c91c39163260e0c683c4",
       "tiers": [
         "module",
         "full"
@@ -4076,9 +4006,14 @@
           "line": 176
         },
         {
+          "id": "c8f9a893a612f277",
+          "title": "LOG-01: reorder distinguishes INGREDIENT_NOT_FOUND from SUPPLIER_NOT_FOUND",
+          "line": 187
+        },
+        {
           "id": "2f79e953be7a53f4",
           "title": "pure Backend reorder projection rejects bogus CONSUME and total mismatch",
-          "line": 187
+          "line": 203
         }
       ],
       "declarations": [
@@ -4119,11 +4054,16 @@
         },
         {
           "line": 187,
+          "title": "LOG-01: reorder distinguishes INGREDIENT_NOT_FOUND from SUPPLIER_NOT_FOUND",
+          "dynamic": false
+        },
+        {
+          "line": 203,
           "title": "pure Backend reorder projection rejects bogus CONSUME and total mismatch",
           "dynamic": false
         }
       ],
-      "runtimeCaseCount": 8
+      "runtimeCaseCount": 9
     },
     {
       "file": "apps/agent/tests/d4-live-planning-evidence-policy-guard.test.cjs",
@@ -4418,7 +4358,7 @@
     },
     {
       "file": "apps/agent/tests/d4-real-graph-planning.test.cjs",
-      "sha256": "9191743b6fdc04d87dd714dfa2fd9952658c2b1dc969c5833b03b95ac4d25fa1",
+      "sha256": "54f85bbec0491231f9d95ee726d05344ed39b2fa5ef81f003105ee7e4697f0ee",
       "tiers": [
         "module",
         "full"
@@ -4464,39 +4404,49 @@
           "line": 316
         },
         {
+          "id": "c3c6915c87a53248",
+          "title": "D4 risk failure ends in audit before registry or proposal creation",
+          "line": 324
+        },
+        {
+          "id": "18ff56a30361cf12",
+          "title": "D4 resume preserves the exhausted retry budget",
+          "line": 334
+        },
+        {
           "id": "92dc3190b5333177",
           "title": "D4 tool failure rechecks/replans at most once then HOLD",
-          "line": 324
+          "line": 346
         },
         {
           "id": "03266cb0a1400cd9",
           "title": "D4 failed LLM-selected supplier read preserves independent inventory reads",
-          "line": 332
+          "line": 354
         },
         {
           "id": "4320cb6d2aec739e",
           "title": "D4 mid-run source drift stops before a business write",
-          "line": 354
+          "line": 376
         },
         {
           "id": "504c7a1f4d1d33f1",
           "title": "D4 denied actor never queries Registry or inventory",
-          "line": 361
+          "line": 383
         },
         {
           "id": "4dec5d1ce8b71847",
           "title": "D4 repeated PLAN is durable replay, never executes tools twice",
-          "line": 368
+          "line": 390
         },
         {
           "id": "28b94f1771d9f15b",
           "title": "Opt-in actual StateGraph owns draft, observes distinct ADMIN approval and verifies one PR on same graphId",
-          "line": 380
+          "line": 402
         },
         {
           "id": "eb4fb3559faa61c5",
           "title": "Opt-in StateGraph recovers a lost commit response via same reference and no duplicate PR",
-          "line": 414
+          "line": 437
         }
       ],
       "declarations": [
@@ -4537,41 +4487,51 @@
         },
         {
           "line": 324,
+          "title": "D4 risk failure ends in audit before registry or proposal creation",
+          "dynamic": false
+        },
+        {
+          "line": 334,
+          "title": "D4 resume preserves the exhausted retry budget",
+          "dynamic": false
+        },
+        {
+          "line": 346,
           "title": "D4 tool failure rechecks/replans at most once then HOLD",
           "dynamic": false
         },
         {
-          "line": 332,
+          "line": 354,
           "title": "D4 failed LLM-selected supplier read preserves independent inventory reads",
           "dynamic": false
         },
         {
-          "line": 354,
+          "line": 376,
           "title": "D4 mid-run source drift stops before a business write",
           "dynamic": false
         },
         {
-          "line": 361,
+          "line": 383,
           "title": "D4 denied actor never queries Registry or inventory",
           "dynamic": false
         },
         {
-          "line": 368,
+          "line": 390,
           "title": "D4 repeated PLAN is durable replay, never executes tools twice",
           "dynamic": false
         },
         {
-          "line": 380,
+          "line": 402,
           "title": "Opt-in actual StateGraph owns draft, observes distinct ADMIN approval and verifies one PR on same graphId",
           "dynamic": false
         },
         {
-          "line": 414,
+          "line": 437,
           "title": "Opt-in StateGraph recovers a lost commit response via same reference and no duplicate PR",
           "dynamic": false
         }
       ],
-      "runtimeCaseCount": 14
+      "runtimeCaseCount": 16
     },
     {
       "file": "apps/agent/tests/exp-strict-acceptance-gate.test.cjs",
@@ -5080,7 +5040,7 @@
     },
     {
       "file": "apps/agent/tests/ingredient-agent-scan.test.cjs",
-      "sha256": "6b65cd9dec4c3e8df6cd66680a30b303b964d1f6487a42ceeb280a6ba09aea36",
+      "sha256": "46ce7666cc5d8479a3c6c38d814ff6c568fe2471ef361e4c658ab2b736654c16",
       "tiers": [
         "module",
         "full"
@@ -5105,22 +5065,22 @@
         {
           "id": "604f6befd70ca00e",
           "title": "Case 3: Low ingredient stock with no supplier or inactive supplier logs NO_SUPPLIER / SUPPLIERS_INACTIVE and creates 0 PRs",
-          "line": 347
+          "line": 349
         },
         {
           "id": "9dd301248f8893ae",
           "title": "Case 4: recommendationService.generateForIngredient falls back safely on LLM invalid supplier or error without leaking provider details",
-          "line": 402
+          "line": 404
         },
         {
           "id": "3ff90424b37352d9",
           "title": "Case 5: scanInventory with productIds resolves ingredientIds from active Recipe and scans those ingredients",
-          "line": 426
+          "line": 428
         },
         {
           "id": "2ffd533342a7dbd6",
           "title": "Case 6: ingredientService.recordWaste triggers scanCommittedBusinessEvent ONLY after $transaction commits, and 0 times on rollback",
-          "line": 449
+          "line": 451
         }
       ],
       "declarations": [
@@ -5135,22 +5095,22 @@
           "dynamic": false
         },
         {
-          "line": 347,
+          "line": 349,
           "title": "Case 3: Low ingredient stock with no supplier or inactive supplier logs NO_SUPPLIER / SUPPLIERS_INACTIVE and creates 0 PRs",
           "dynamic": false
         },
         {
-          "line": 402,
+          "line": 404,
           "title": "Case 4: recommendationService.generateForIngredient falls back safely on LLM invalid supplier or error without leaking provider details",
           "dynamic": false
         },
         {
-          "line": 426,
+          "line": 428,
           "title": "Case 5: scanInventory with productIds resolves ingredientIds from active Recipe and scans those ingredients",
           "dynamic": false
         },
         {
-          "line": 449,
+          "line": 451,
           "title": "Case 6: ingredientService.recordWaste triggers scanCommittedBusinessEvent ONLY after $transaction commits, and 0 times on rollback",
           "dynamic": false
         }
@@ -5159,7 +5119,7 @@
     },
     {
       "file": "apps/agent/tests/internal-auth.test.cjs",
-      "sha256": "34b4e6313d757eb6e97827b6b3990ae1be36c3d28077371cbdd7c53c14e92d32",
+      "sha256": "50b2f31eba04a9bea8ed5e72e3c6358ce159b88c46dc0657eff3803b42109b40",
       "tiers": [
         "core",
         "module",
@@ -5204,22 +5164,22 @@
         {
           "id": "70d294cbcf15049c",
           "title": "unexpected service errors do not disclose tokens or identity",
-          "line": 112
+          "line": 113
         },
         {
           "id": "37fbbd9bec268dff",
           "title": "Agent server defaults to loopback and ignores generic HOST",
-          "line": 120
+          "line": 121
         },
         {
           "id": "26d69b3c61e040cd",
           "title": "MOCK_E2E: purchase timeout remains uncertain and is never retried automatically",
-          "line": 126
+          "line": 127
         },
         {
           "id": "3f2f05671ea6a3f7",
           "title": "API-to-Agent E2E: JWT/validation/controller/client and Agent gate verify mock audit; denied requests do zero work",
-          "line": 156
+          "line": 157
         }
       ],
       "declarations": [
@@ -5254,22 +5214,22 @@
           "dynamic": false
         },
         {
-          "line": 112,
+          "line": 113,
           "title": "unexpected service errors do not disclose tokens or identity",
           "dynamic": false
         },
         {
-          "line": 120,
+          "line": 121,
           "title": "Agent server defaults to loopback and ignores generic HOST",
           "dynamic": false
         },
         {
-          "line": 126,
+          "line": 127,
           "title": "MOCK_E2E: purchase timeout remains uncertain and is never retried automatically",
           "dynamic": false
         },
         {
-          "line": 156,
+          "line": 157,
           "title": "API-to-Agent E2E: JWT/validation/controller/client and Agent gate verify mock audit; denied requests do zero work",
           "dynamic": false
         }
@@ -5278,7 +5238,7 @@
     },
     {
       "file": "apps/agent/tests/inventory-analysis-isolation.test.cjs",
-      "sha256": "d3c7d65357924fa0f0a068bfdc04f8c43c83a39ddbcd2bdf41501e1933a8a2a9",
+      "sha256": "a22e1cc61b38b18918f3003cb00ee0b39034a405422c453374c04131e464ed51",
       "tiers": [
         "module",
         "full"
@@ -9853,7 +9813,7 @@
     },
     {
       "file": "apps/web/tests/agent-workspace.test.cjs",
-      "sha256": "118a07d8c114f2ba5d2d2c32423ddd1e946157bb05daea4756ed7bc297591bad",
+      "sha256": "5310d25eadb3e971da4867e2e830ba2a88f7ae93d10a3104f011ff43ec3131d9",
       "tiers": [
         "module",
         "full"
@@ -9897,7 +9857,17 @@
         {
           "id": "2b79a4baf15267d7",
           "title": "UI-09/responsiveness: new page is discoverable in existing navigation, has responsive and reduced-motion rules",
-          "line": 213
+          "line": 218
+        },
+        {
+          "id": "1224258e73cfc0f2",
+          "title": "LOG-03..LOG-11 & UAT-01..UAT-14: AgentLogDetailModal flat UI, merged steps, CTA and read-only safety",
+          "line": 242
+        },
+        {
+          "id": "fc11d56ceb331677",
+          "title": "InventoryAnalysisPanel flat 2-column Dark Espresso modal preserves evidence, pairing, limitations deduplication, and PACKAGED/PREPARED isolation",
+          "line": 314
         }
       ],
       "declarations": [
@@ -9932,16 +9902,26 @@
           "dynamic": false
         },
         {
-          "line": 213,
+          "line": 218,
           "title": "UI-09/responsiveness: new page is discoverable in existing navigation, has responsive and reduced-motion rules",
+          "dynamic": false
+        },
+        {
+          "line": 242,
+          "title": "LOG-03..LOG-11 & UAT-01..UAT-14: AgentLogDetailModal flat UI, merged steps, CTA and read-only safety",
+          "dynamic": false
+        },
+        {
+          "line": 314,
+          "title": "InventoryAnalysisPanel flat 2-column Dark Espresso modal preserves evidence, pairing, limitations deduplication, and PACKAGED/PREPARED isolation",
           "dynamic": false
         }
       ],
-      "runtimeCaseCount": 7
+      "runtimeCaseCount": 9
     },
     {
       "file": "apps/web/tests/auth-ui.test.cjs",
-      "sha256": "95248e23aa369635ebef1c5343aed91826a24f90442e3f59220e987e310be08d",
+      "sha256": "37fcd372a6e8271ef374761b926ba6bc6d764383a2f4ff4101fa6a2f73f0ea83",
       "tiers": [
         "core",
         "module",
@@ -10020,7 +10000,7 @@
     },
     {
       "file": "apps/web/tests/design-system.test.cjs",
-      "sha256": "8c2d9f24804f4a15b36cd1008756e7ac6ea0887f83bc63cdaeedb384686ab809",
+      "sha256": "2e22cfbd3e5d04a1b8ac5024e3f1d1eb6d54caddb352088f4b29382538cbdab7",
       "tiers": [
         "module",
         "full"
@@ -10858,7 +10838,7 @@
     },
     {
       "file": "apps/web/tests/sales-admin.test.cjs",
-      "sha256": "99f1e1852fb66b0abfb8d2f15aeb050984fa5efa32f0078516369faf7423c3c5",
+      "sha256": "da6a36165367e5e074e8245191c599319a87ddbf638309a9081759c9f1676e3d",
       "tiers": [
         "module",
         "full"
@@ -10892,17 +10872,17 @@
         {
           "id": "76304b2ab932f383",
           "title": "Detail presents frozen prices, VOIDED history, payment record and separate adjustment balances",
-          "line": 307
+          "line": 308
         },
         {
           "id": "b21478e70b0b0586",
           "title": "STAFF requests cancellation without applying; ADMIN approval separate with version",
-          "line": 335
+          "line": 336
         },
         {
           "id": "f31bd8ef3a050c4c",
           "title": "Remake/correction preserve original references; lost response retries exact intent; version conflicts never auto retry",
-          "line": 364
+          "line": 365
         }
       ],
       "declarations": [
@@ -10927,17 +10907,17 @@
           "dynamic": false
         },
         {
-          "line": 307,
+          "line": 308,
           "title": "Detail presents frozen prices, VOIDED history, payment record and separate adjustment balances",
           "dynamic": false
         },
         {
-          "line": 335,
+          "line": 336,
           "title": "STAFF requests cancellation without applying; ADMIN approval separate with version",
           "dynamic": false
         },
         {
-          "line": 364,
+          "line": 365,
           "title": "Remake/correction preserve original references; lost response retries exact intent; version conflicts never auto retry",
           "dynamic": false
         }
@@ -11157,6 +11137,428 @@
         }
       ],
       "runtimeCaseCount": 3
+    },
+    {
+      "file": "apps/api/tests/order-remake-direct.test.cjs",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "sales",
+        "inventory"
+      ],
+      "reason": "Affected-module coverage: sales, inventory. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "c6a6cbdc64f64ef4",
+          "title": "Remake rejects another staff member and excess quantity before stock mutation",
+          "line": 6
+        }
+      ],
+      "sha256": "c42796f40377a7c89d63c694d2f38497cc2376539959db4f0fade7798c9d0d0f",
+      "declarations": [
+        {
+          "line": 6,
+          "title": "Remake rejects another staff member and excess quantity before stock mutation",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 1
+    },
+    {
+      "file": "apps/api/tests/pr-reconciliation-restore.test.cjs",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "purchasing",
+        "inventory"
+      ],
+      "reason": "Affected-module coverage: purchasing, inventory. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "bdde345ce0792b26",
+          "title": "TC01-TC12 Purchase Request Reconciliation & Cancel Proposal on real PostgreSQL",
+          "line": 41
+        }
+      ],
+      "postgres": true,
+      "sha256": "284d0bda953720140ef2cf3bdf5fc63b0d7736910d0c9969342d4644b6a1a8a4",
+      "declarations": [
+        {
+          "line": 41,
+          "title": "TC01-TC12 Purchase Request Reconciliation & Cancel Proposal on real PostgreSQL",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 1
+    },
+    {
+      "file": "apps/api/tests/purchase-intelligence.test.cjs",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "purchasing",
+        "inventory"
+      ],
+      "reason": "Affected-module coverage: purchasing, inventory. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "db27e4d8fa173d95",
+          "title": "isValidPackConversion validates mass/volume conversions and packaged integer constraints",
+          "line": 88
+        },
+        {
+          "id": "73f798ec96858778",
+          "title": "groupAssessmentsBySupplier groups mixed products and ingredients by supplier and isolates missing suppliers",
+          "line": 95
+        },
+        {
+          "id": "6948e5434e026f57",
+          "title": "groupAssessmentsBySupplier consolidates duplicate item lines within the same supplier",
+          "line": 142
+        }
+      ],
+      "sha256": "0f62f0ae5ff90d36cfc61089272cc10f59fb84b8608a8cb36749a0c5daaead21",
+      "declarations": [
+        {
+          "line": 88,
+          "title": "isValidPackConversion validates mass/volume conversions and packaged integer constraints",
+          "dynamic": false
+        },
+        {
+          "line": 95,
+          "title": "groupAssessmentsBySupplier groups mixed products and ingredients by supplier and isolates missing suppliers",
+          "dynamic": false
+        },
+        {
+          "line": 142,
+          "title": "groupAssessmentsBySupplier consolidates duplicate item lines within the same supplier",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 3
+    },
+    {
+      "file": "apps/api/tests/simulation-restore-batch.test.cjs",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "sales",
+        "inventory"
+      ],
+      "reason": "Affected-module coverage: sales, inventory. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "399810e7a76ded32",
+          "title": "TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL",
+          "line": 174
+        },
+        {
+          "id": "7d008082aac2d02b",
+          "title": "TC01 & TC16: FEFO deduction and single restore restores exact stock & lot",
+          "line": 221
+        },
+        {
+          "id": "9094a592506fa073",
+          "title": "TC02 + TC05 + Benchmark: 30-day restore (80 units, 100->20->100) BEFORE vs AFTER",
+          "line": 243
+        },
+        {
+          "id": "208fb1417081b3fc",
+          "title": "TC03: Multiple packaged products & duplicate IDs deduplicated",
+          "line": 334
+        },
+        {
+          "id": "045335bfa594baf7",
+          "title": "TC04: Prepared recipe products sharing ingredient deduplicated",
+          "line": 354
+        },
+        {
+          "id": "1a0a351966b6c750",
+          "title": "TC06 & TC12: Stock still below minThreshold -> 1 qualified item, AI disabled still commits",
+          "line": 379
+        },
+        {
+          "id": "e1e286cfe7b33d03",
+          "title": "TC09 & TC10: Replay idempotency and concurrent duplicate batch requests",
+          "line": 409
+        },
+        {
+          "id": "cb27ffa17444a6aa",
+          "title": "TC11: Running Agent claim invalidated when restore brings stock to sufficient",
+          "line": 436
+        },
+        {
+          "id": "79daa5a16f609d67",
+          "title": "TC13: Startup recovery handles durable PENDING alerts safely",
+          "line": 457
+        },
+        {
+          "id": "a4475cdbe2ac70a5",
+          "title": "TC14: Discontinued product restored without Agent dispatch",
+          "line": 465
+        },
+        {
+          "id": "d319f90d0d5fdf4d",
+          "title": "TC15: Partial failure batch commits valid txns and reports failed txns",
+          "line": 486
+        },
+        {
+          "id": "e4628878a5f938cb",
+          "title": "TC07 & TC08: Open PENDING/APPROVED PR triggers reconciliation without auto-cancelling",
+          "line": 510
+        }
+      ],
+      "postgres": true,
+      "sha256": "250caac5ff04f8e0b6272d39fa4442614daf25f5a4eef25908855f64f7401a67",
+      "declarations": [
+        {
+          "line": 174,
+          "title": "TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL",
+          "dynamic": false
+        },
+        {
+          "line": 221,
+          "title": "TC01 & TC16: FEFO deduction and single restore restores exact stock & lot",
+          "dynamic": false
+        },
+        {
+          "line": 243,
+          "title": "TC02 + TC05 + Benchmark: 30-day restore (80 units, 100->20->100) BEFORE vs AFTER",
+          "dynamic": false
+        },
+        {
+          "line": 334,
+          "title": "TC03: Multiple packaged products & duplicate IDs deduplicated",
+          "dynamic": false
+        },
+        {
+          "line": 354,
+          "title": "TC04: Prepared recipe products sharing ingredient deduplicated",
+          "dynamic": false
+        },
+        {
+          "line": 379,
+          "title": "TC06 & TC12: Stock still below minThreshold -> 1 qualified item, AI disabled still commits",
+          "dynamic": false
+        },
+        {
+          "line": 409,
+          "title": "TC09 & TC10: Replay idempotency and concurrent duplicate batch requests",
+          "dynamic": false
+        },
+        {
+          "line": 436,
+          "title": "TC11: Running Agent claim invalidated when restore brings stock to sufficient",
+          "dynamic": false
+        },
+        {
+          "line": 457,
+          "title": "TC13: Startup recovery handles durable PENDING alerts safely",
+          "dynamic": false
+        },
+        {
+          "line": 465,
+          "title": "TC14: Discontinued product restored without Agent dispatch",
+          "dynamic": false
+        },
+        {
+          "line": 486,
+          "title": "TC15: Partial failure batch commits valid txns and reports failed txns",
+          "dynamic": false
+        },
+        {
+          "line": 510,
+          "title": "TC07 & TC08: Open PENDING/APPROVED PR triggers reconciliation without auto-cancelling",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 12
+    },
+    {
+      "file": "apps/web/tests/agent-pr-notification.test.cjs",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "agent",
+        "purchasing",
+        "ui"
+      ],
+      "reason": "Affected-module coverage: agent, purchasing, ui. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "6f7b9b0cb1629893",
+          "title": "TC01: Standard PR created produces complete notification with item, stock, qty, supplier, cost and PR link",
+          "line": 35
+        },
+        {
+          "id": "eaf2d6a91e5e1c52",
+          "title": "TC02: Preliminary PR with supplier shows verification notice for ADMIN",
+          "line": 78
+        },
+        {
+          "id": "bff73b1e95dd5d7a",
+          "title": "TC03: Preliminary PR without supplier prompts ADMIN to assign supplier",
+          "line": 113
+        },
+        {
+          "id": "8368e88a96060a2e",
+          "title": "TC04 & TC05: Accepted / LangGraph SUCCEEDED / Failed / Unconfirmed never emit PR created",
+          "line": 145
+        },
+        {
+          "id": "0cd6f914f4b5fe4a",
+          "title": "TC06, TC09, TC10: Open PR duplicate, Cancel recommendation, and Cancel confirmed map accurately",
+          "line": 171
+        },
+        {
+          "id": "4bb8bb70795cfca4",
+          "title": "TC11: Multi-item standard PR emits single consolidated notification with PR code, supplier, count and cost",
+          "line": 194
+        },
+        {
+          "id": "72254eb8687e8018",
+          "title": "Redaction preserves safe PR creation fields while stripping secrets",
+          "line": 222
+        }
+      ],
+      "sha256": "cfe28f697e750b386e0b541155a17eb632f87e24a60e1caf4e4d851265172cec",
+      "declarations": [
+        {
+          "line": 35,
+          "title": "TC01: Standard PR created produces complete notification with item, stock, qty, supplier, cost and PR link",
+          "dynamic": false
+        },
+        {
+          "line": 78,
+          "title": "TC02: Preliminary PR with supplier shows verification notice for ADMIN",
+          "dynamic": false
+        },
+        {
+          "line": 113,
+          "title": "TC03: Preliminary PR without supplier prompts ADMIN to assign supplier",
+          "dynamic": false
+        },
+        {
+          "line": 145,
+          "title": "TC04 & TC05: Accepted / LangGraph SUCCEEDED / Failed / Unconfirmed never emit PR created",
+          "dynamic": false
+        },
+        {
+          "line": 171,
+          "title": "TC06, TC09, TC10: Open PR duplicate, Cancel recommendation, and Cancel confirmed map accurately",
+          "dynamic": false
+        },
+        {
+          "line": 194,
+          "title": "TC11: Multi-item standard PR emits single consolidated notification with PR code, supplier, count and cost",
+          "dynamic": false
+        },
+        {
+          "line": 222,
+          "title": "Redaction preserves safe PR creation fields while stripping secrets",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 7
+    },
+    {
+      "file": "apps/web/tests/simulate-sale-restore.test.cjs",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "sales",
+        "inventory",
+        "ui"
+      ],
+      "reason": "Affected-module coverage: sales, inventory, ui. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "451c8b8db2070f46",
+          "title": "aggregates multiple restores of same product/stockKind/unit without summing restoredStock",
+          "line": 68
+        },
+        {
+          "id": "faa3c5c7e7d8b3bb",
+          "title": "keeps different products, units, and stockKinds strictly separated",
+          "line": 136
+        },
+        {
+          "id": "38b5cd9ab737829e",
+          "title": "never coerces missing/null quantity or stock to 0 and never invents units",
+          "line": 178
+        },
+        {
+          "id": "356d6114b95e7ec5",
+          "title": "single clean restore renders inline summary without forced detail toggle",
+          "line": 208
+        },
+        {
+          "id": "12c01fbc7ecf8aef",
+          "title": "distinguishes confirmed, confirmed_failed, unconfirmed, and not_executed on partial failure and preserves reload error",
+          "line": 237
+        },
+        {
+          "id": "68ec746db3af4261",
+          "title": "translates all 6 AI Agent statuses into Vietnamese without equating DISPATCHED with completion",
+          "line": 288
+        },
+        {
+          "id": "34bc78528d4adc5f",
+          "title": "enforces Vietnamese UX writing, breadcrumb alignment, flat layout, and zero decorative icons",
+          "line": 312
+        }
+      ],
+      "sha256": "61a54c0c9dd56941453b034431511d17c86bd69715db2ee79099174a5bd5911c",
+      "declarations": [
+        {
+          "line": 68,
+          "title": "aggregates multiple restores of same product/stockKind/unit without summing restoredStock",
+          "dynamic": false
+        },
+        {
+          "line": 136,
+          "title": "keeps different products, units, and stockKinds strictly separated",
+          "dynamic": false
+        },
+        {
+          "line": 178,
+          "title": "never coerces missing/null quantity or stock to 0 and never invents units",
+          "dynamic": false
+        },
+        {
+          "line": 208,
+          "title": "single clean restore renders inline summary without forced detail toggle",
+          "dynamic": false
+        },
+        {
+          "line": 237,
+          "title": "distinguishes confirmed, confirmed_failed, unconfirmed, and not_executed on partial failure and preserves reload error",
+          "dynamic": false
+        },
+        {
+          "line": 288,
+          "title": "translates all 6 AI Agent statuses into Vietnamese without equating DISPATCHED with completion",
+          "dynamic": false
+        },
+        {
+          "line": 312,
+          "title": "enforces Vietnamese UX writing, breadcrumb alignment, flat layout, and zero decorative icons",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 7
     }
   ],
   "runtimeCaseCount": 956

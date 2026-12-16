@@ -28,8 +28,6 @@ export const FORBIDDEN_PURCHASE_TOOLS = new Set<string>([
     'reconcilePurchaseDemand',
     'createDraftPurchaseRequest',
     'getInboundPurchaseOrder',
-    'runProcurementMilp',
-    'commitProcurementBatch',
     'createPurchaseRequest',
     'createPurchaseOrder'
 ]);

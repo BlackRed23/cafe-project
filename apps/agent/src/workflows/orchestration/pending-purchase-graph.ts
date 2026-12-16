@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Annotation, StateGraph, START, END } from '@langchain/langgraph';
 import { prisma, isInventoryAlertClaimCurrent } from '@cafe-project/database';
+import { z } from 'zod';
 import { requireAgentUser, requireInternalSecret } from '../../internal-auth';
 import { backendReadBaseUrl } from '../../integrations/backend/demand-risk';
-import { restrictedReadIdentity, restrictedReadToken, requireRestrictedReadScope,
+import { withRestrictedReadIdentity, type RestrictedReadIdentity, restrictedReadIdentity, restrictedReadToken, requireRestrictedReadScope,
     requireRestrictedProductReadScope } from '../../integrations/backend/restricted-read-identity';
 import { selectNativePendingDraft } from '../../integrations/llm/native-tool-planner';
 import { PENDING_DRAFT_ACTION_CONTRACT, pendingDraftActionInput, pendingDraftActionOutput,
@@ -60,7 +61,20 @@ export type PurchaseScanOutcome = {
     request?: PendingDraftActionResult;
     requests?: PurchaseDraftPlan['requests'];
     review?: PurchaseDraftPlan['review'];
+    prType?: 'PR_CREATED_STANDARD' | 'PR_CREATED_PRELIMINARY';
+    fallbackReason?: string;
+    supplierHoldReason?: string | null;
 };
+export type PreliminaryFallbackReason =
+    | 'NO_CONSUMPTION_HISTORY'
+    | 'MISSING_SUPPLY_EVIDENCE'
+    | 'NO_ELIGIBLE_SUPPLIER'
+    | 'SUPPLIER_TERMS_INCOMPLETE';
+export type PurchaseReadSource = {
+    graphId: string; scanSessionId: string; auditId: string;
+    plan: PurchaseDraftPlan; attestation?: string; identity?: RestrictedReadIdentity;
+};
+export const purchaseReadKey = (plan: PurchaseDraftPlan) => plan.itemType + ':' + plan.itemId;
 const stopped = (state: 'BLOCKED' | 'UNCONFIRMED', code: string): PurchaseScanOutcome =>
     ({ state, reasonCode: code, reason: pendingPurchaseReason(code) });
 const ActionState = Annotation.Root({
@@ -72,9 +86,7 @@ const ActionState = Annotation.Root({
 /** The durable read Graph is completed first. This separate, linked LangGraph
  * continuation grants exactly one PENDING draft invocation, never approval or
  * other WRITE tools. Backend owns the transaction and verifies both checkpoints. */
-export async function runPendingPurchaseGraph(actorId: string, source: {
-    graphId: string; scanSessionId: string; auditId: string; plan: PurchaseDraftPlan;
-}): Promise<PurchaseScanOutcome> {
+export async function runPendingPurchaseGraph(actorId: string, source: PurchaseReadSource, batch?: DraftBatch): Promise<PurchaseScanOutcome> {
     const { plan } = source;
     const system = actorId === 'SYSTEM_READ_ONLY';
     if (plan.decision === 'EXISTING') return { state: 'EXISTS', reasonCode: 'ACTIVE_REQUEST_EXISTS',
@@ -89,7 +101,7 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
         [input.itemType, input.itemId, input.auditId, input.planHash, input.actionGraphId]]);
     const store = await PostgresAgentRepository.forGraph(prisma,
         process.env.AGENT_GRAPH_PG_CHECKPOINT_KEY || 'agent.workflow.checkpoint.v1', actionGraphId);
-    const demandSourceKey = 'agent-draft:' + sha([source.graphId, plan.itemType, plan.itemId]);
+    if (!batch) throw new Error('DRAFT_BATCH_REQUIRED');
     const trace = async (event: Omit<AgentGraphEvent, 'at'>) => {
         const entry: AgentGraphEvent = { ...event, at: new Date().toISOString() };
         await store.atomic(state => {
@@ -105,7 +117,6 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
     };
     let stage = 'pending_draft_intake';
     let dispatched = false;
-    let backendCode: string | undefined;
     let initialized = false;
     const authorize = async () => {
         if (system) {
@@ -130,31 +141,21 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
         }
     }, 'BACKEND', {
         actorId, input,
-        execute: async (args, actor) => {
-            const url = new URL('/api/agent/internal/pending-purchase-requests', backendReadBaseUrl());
-            const response = await fetch(url, { method: 'POST', redirect: 'error',
-                signal: AbortSignal.timeout(22000),
-                headers: { 'x-agent-internal-token': requireInternalSecret(), 'Content-Type': 'application/json',
-                    ...(system ? { 'x-agent-read-attestation': restrictedReadToken()! } : {}) },
-                body: JSON.stringify({ actorId: actor, ...args }) });
-            const data = await response.json() as { success?: unknown; data?: unknown; code?: unknown };
-            if (!response.ok || data.success !== true) {
-                backendCode = typeof data.code === 'string' && Object.prototype.hasOwnProperty.call(reasons, data.code)
-                    ? data.code : response.status === 403 ? 'FORBIDDEN' : 'BACKEND_FAILURE';
-                throw Object.assign(new Error(backendCode), { statusCode: response.status });
-            }
-            return data.data;
-        }
+        execute: async args => batch.dispatch(source, args)
     });
     const verify = async (response?: PendingDraftActionResult) => {
-        const row = await prisma.purchaseRequest.findUnique({ where: { demandSourceKey },
+        const row = await prisma.purchaseRequest.findFirst({ where: {
+            demandSourceKey: { startsWith: batch.sourceKey + ':' },
+            items: { some: plan.itemType === 'INGREDIENT' ? { ingredientId: plan.itemId } : { productId: plan.itemId } }
+        },
             select: { id: true, requestNumber: true, status: true, requestedBy: true, aiGenerated: true,
                 supplierId: true, supplier: { select: { name: true } }, approvedBy: true, approvedAt: true,
                 items: { select: { ingredientId: true, productId: true, quantity: true, unitPrice: true } } } });
-        if (!row || !row.aiGenerated || row.requestedBy !== null || row.status !== 'PENDING' ||
-            row.approvedBy !== null || row.approvedAt !== null || row.supplierId !== terms.supplierId || !row.supplier || row.items.length !== 1)
+        if (!row || row.aiGenerated !== system || row.requestedBy !== (system ? null : actorId) || row.status !== 'PENDING' ||
+            row.approvedBy !== null || row.approvedAt !== null || row.supplierId !== terms.supplierId || !row.supplier)
             return undefined;
-        const item = row.items[0]!;
+        const item = row.items.find(line => (plan.itemType === 'INGREDIENT' ? line.ingredientId : line.productId) === plan.itemId);
+        if (!item) return undefined;
         if ((plan.itemType === 'INGREDIENT' ? item.ingredientId : item.productId) !== plan.itemId ||
             item.quantity !== terms.quantity || item.unitPrice?.toFixed(2) !== terms.unitPrice ||
             response && (response.purchaseRequestId !== row.id || response.requestNumber !== row.requestNumber ||
@@ -167,11 +168,26 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
             result: 'SUCCESS', createdBy: system ? null : actorId, reference_type: 'PurchaseRequest', reference_id: row.id,
             input: { contains: JSON.stringify(actionGraphId) } }, select: { input: true } });
         if (!audit) return undefined;
-        const lineage = JSON.parse(audit.input || '{}');
-        if (lineage.graphId !== source.graphId || lineage.actionGraphId !== actionGraphId ||
-            lineage.auditId !== source.auditId || lineage.itemId !== plan.itemId || lineage.executionPrincipal !== actorId)
-            return undefined;
-        if (system && lineage.alertAttempt !== restrictedReadIdentity()?.alertAttempt) return undefined;
+        const lineage = z.object({ lineage: z.array(z.object({
+            graphId: z.string(), actionGraphId: z.string(), auditId: z.string(), itemId: z.string()
+        })) }).parse(JSON.parse(audit.input || '{}')).lineage;
+        if (!lineage.some(entry => entry.graphId === source.graphId && entry.actionGraphId === actionGraphId &&
+            entry.auditId === source.auditId && entry.itemId === plan.itemId)) return undefined;
+        if (!response) {
+            // A missing transport response is not proof of a failed transaction.
+            // Record the independently verified PR once, even for several lines.
+            const id = 'recovery-' + sha([row.id, 'MISSING_RESPONSE']).slice(0, 24);
+            const itemIds = row.items.map(line => line.ingredientId ?? line.productId);
+            await prisma.agentLog.upsert({ where: { id }, update: {}, create: {
+                id, action: 'AGENT_SCAN_RECOVERY', result: 'COMPLETED', reference_type: 'PurchaseRequest',
+                reference_id: row.id, output: JSON.stringify({
+                    reason: 'MISSING_ACTION_RESPONSE', existingPrIds: [row.id], createdPrIds: [],
+                    completed: itemIds, remaining: [], lineage,
+                    notification: { title: 'Đã xác minh PR sau khi thiếu phản hồi',
+                        description: `Đã đối soát ${itemIds.length} dòng của ${row.requestNumber.slice(0, 20)}. Không gửi lại yêu cầu tạo PR.` }
+                })
+            } }).catch(() => console.warn('[NOTIFICATION] AGENT_SCAN_RECOVERY_WRITE_FAILED', id));
+        }
         return pendingDraftActionOutput.parse({ status: response?.status ?? 'CREATED',
             purchaseRequestId: row.id, requestNumber: row.requestNumber, requestStatus: row.status,
             supplierId: row.supplierId, supplierName: row.supplier.name, quantity: item.quantity,
@@ -179,10 +195,14 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
     };
     try {
         const now = new Date().toISOString();
-        await store.atomic(state => {
+        const parent = await PostgresAgentRepository.forGraph(prisma,
+            process.env.AGENT_GRAPH_PG_CHECKPOINT_KEY || 'agent.workflow.checkpoint.v1', source.graphId);
+        const verified = await parent.atomic(state => {
             const read = state.graphRuns?.[source.graphId];
-            if (!read || read.actorId !== actorId || read.status !== 'SUCCEEDED')
-                throw new Error('GRAPH_EVIDENCE_UNVERIFIED');
+            return read?.actorId === actorId && read.status === 'SUCCEEDED';
+        });
+        if (!verified) throw new Error('GRAPH_EVIDENCE_UNVERIFIED');
+        await store.atomic(state => {
             state.graphRuns ??= {};
             if (state.graphRuns[actionGraphId]) throw new Error('GRAPH_CHECKPOINT_INVALID');
             state.graphRuns[actionGraphId] = { requestId, actorId, inputHash, status: 'RUNNING',
@@ -206,10 +226,11 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
             .addNode('pending_draft_registry', async () => {
                 stage = 'pending_draft_registry';
                 await trace({ node: stage, edge: 'pending_draft_verification', status: 'ACTION_DISPATCH_STARTED', tool: tool.name });
+                await batch.selected();
                 dispatched = true;
                 const outcome = await registry.dispatch(actorId, tool.name, input, tool.version);
                 return outcome.ok ? { response: pendingDraftActionOutput.parse(outcome.output) } :
-                    { dispatchCode: backendCode || outcome.error };
+                    { dispatchCode: outcome.error };
             })
             .addNode('pending_draft_verification', async state => {
                 stage = 'pending_draft_verification';
@@ -217,7 +238,7 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
                 if (confirmed) {
                     await trace({ node: stage, edge: 'pending_draft_audit', status: 'PENDING_PR_VERIFIED',
                         tool: tool.name, purchaseRequestId: confirmed.purchaseRequestId });
-                    return { outcome: { state: confirmed.status, request: confirmed } satisfies PurchaseScanOutcome };
+                    return { outcome: { state: confirmed.status, prType: confirmed.status === 'CREATED' ? 'PR_CREATED_STANDARD' : undefined, request: confirmed } satisfies PurchaseScanOutcome };
                 }
                 const code = state.dispatchCode && state.dispatchCode !== 'BACKEND_FAILURE' &&
                     state.dispatchCode !== 'TIMEOUT' && state.dispatchCode !== 'INVALID_OUTPUT'
@@ -273,4 +294,203 @@ export async function runPendingPurchaseGraph(actorId: string, source: {
             output: JSON.stringify({ scanSessionId: source.scanSessionId, reason: outcome.reasonCode, stage, state: outcome.state }),
             reasoning: outcome.reason });
     }
+}
+
+const preliminaryResponseEnvelope = z.object({ success: z.literal(true), data: z.unknown() });
+const preliminaryResponseSchema = z.object({
+    status: z.enum(['CREATED', 'EXISTS']),
+    prMode: z.literal('PRELIMINARY'),
+    prType: z.literal('PR_CREATED_PRELIMINARY'),
+    purchaseRequestId: z.string().min(1),
+    requestNumber: z.string().min(1),
+    requestStatus: z.enum(['PENDING', 'APPROVED', 'SENT', 'RECEIVED', 'COMPLETED', 'REJECTED', 'MERGED']),
+    supplierId: z.string().nullable(),
+    supplierName: z.string().nullable(),
+    supplierHoldReason: z.string().nullable(),
+    quantity: z.number().int().positive(),
+    unitPrice: z.string().nullable(),
+    fallbackReason: z.string(),
+    message: z.string()
+});
+
+async function dispatchPreliminaryPurchaseRequest(
+    actorId: string,
+    read: PurchaseReadSource,
+    fallbackReason: PreliminaryFallbackReason,
+    fallbackDetail?: string
+): Promise<PurchaseScanOutcome> {
+    const system = actorId === 'SYSTEM_READ_ONLY';
+    const attestation = read.attestation ?? restrictedReadToken();
+    if (system && !attestation) return stopped('BLOCKED', 'FORBIDDEN');
+    try {
+        const response = await fetch(new URL('/api/agent/internal/pending-purchase-requests', backendReadBaseUrl()), {
+            method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(25000),
+            headers: {
+                'x-agent-internal-token': requireInternalSecret(),
+                'Content-Type': 'application/json',
+                ...(system ? { 'x-agent-read-attestation': attestation! } : {})
+            },
+            body: JSON.stringify({
+                actorId,
+                auditId: read.auditId,
+                itemType: read.plan.itemType,
+                itemId: read.plan.itemId,
+                fallbackReason,
+                ...(fallbackDetail ? { fallbackDetail } : {}),
+                scanSessionId: read.scanSessionId
+            })
+        });
+        const raw = await response.json().catch(() => null) as { code?: unknown; message?: unknown } | null;
+        if (!response.ok) {
+            const code = response.status === 401 ? 'AUTHENTICATION_FAILURE' : response.status === 403 ? 'FORBIDDEN'
+                : typeof raw?.code === 'string' && /^[A-Z][A-Z0-9_]{2,79}$/.test(raw.code) ? raw.code : 'BACKEND_FAILURE';
+            return stopped(response.status >= 500 ? 'UNCONFIRMED' : 'BLOCKED', safeReason(code));
+        }
+        const parsed = preliminaryResponseSchema.parse(preliminaryResponseEnvelope.parse(raw).data);
+        const request: PendingDraftActionResult = {
+            status: parsed.status,
+            purchaseRequestId: parsed.purchaseRequestId,
+            requestNumber: parsed.requestNumber,
+            requestStatus: parsed.requestStatus,
+            supplierId: parsed.supplierId ?? 'UNASSIGNED_SUPPLIER',
+            supplierName: parsed.supplierName ?? 'Chưa gán nhà cung cấp (cần ADMIN xác minh)',
+            quantity: parsed.quantity,
+            unitPrice: parsed.unitPrice ?? '0.00',
+            message: parsed.message
+        };
+        return {
+            state: parsed.status,
+            prType: 'PR_CREATED_PRELIMINARY',
+            fallbackReason: parsed.fallbackReason,
+            supplierHoldReason: parsed.supplierHoldReason,
+            reason: parsed.message,
+            request
+        };
+    } catch {
+        return stopped('UNCONFIRMED', 'DRAFT_VERIFICATION_UNCONFIRMED');
+    }
+}
+
+export function verificationReason(plan: PurchaseDraftPlan): PreliminaryFallbackReason | undefined {
+    if (plan.decision !== 'BLOCKED') return;
+    switch (plan.reason) {
+        case 'DRAFT_SUPPLIER_MISSING': return 'NO_ELIGIBLE_SUPPLIER';
+        case 'DRAFT_SUPPLIER_TERMS_INVALID': return 'SUPPLIER_TERMS_INCOMPLETE';
+        case 'DRAFT_DEMAND_HISTORY_UNVERIFIED': return 'NO_CONSUMPTION_HISTORY';
+    }
+}
+
+type DraftProof = z.infer<typeof pendingDraftActionInput> & { graphId: string; attestation?: string };
+const batchResponse = z.object({ created: z.array(z.object({
+    purchaseRequestId: z.string(), requestNumber: z.string(), status: z.string(), replayed: z.boolean(),
+    supplierId: z.string().nullable(), supplierName: z.string().nullable(),
+    items: z.array(z.object({ itemType: z.string(), itemId: z.string(), quantity: z.number(), unitPrice: z.string().nullable() }))
+})) });
+
+async function sendBatch(path: 'plan' | 'requests', body: object) {
+    const response = await fetch(new URL('/api/agent/internal/unified-purchase-' + path, backendReadBaseUrl()), {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(22000),
+        headers: { 'x-agent-internal-token': requireInternalSecret(), 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
+    const envelope = z.object({ success: z.boolean(), data: z.unknown() }).parse(await response.json());
+    if (!response.ok || !envelope.success) throw new Error('DRAFT_SOURCE_CHANGED');
+    return envelope.data;
+}
+
+// One transaction after every selected item reaches its authorized registry handler.
+// Never start a write if a sibling graph stopped before dispatch.
+function coordinateDrafts(actorId: string, reads: PurchaseReadSource[], scanSessionId: string,
+    beforeCommit?: () => Promise<void>) {
+    const items = reads.map(({ plan: { itemType, itemId } }) => ({ itemType, itemId }));
+    const sourceKey = 'agent-batch:' + sha([actorId, scanSessionId]);
+    const proofs: DraftProof[] = [];
+    let selectedCount = 0, cancelled = false;
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    let finish!: (value: z.infer<typeof batchResponse> | undefined) => void;
+    const committed = new Promise<z.infer<typeof batchResponse> | undefined>(resolve => { finish = resolve; });
+    const cancel = () => { cancelled = true; release(); finish(undefined); };
+    return {
+        sourceKey, cancel,
+        async selected() {
+            if (++selectedCount === reads.length) release();
+            await ready;
+            if (cancelled) throw new Error('DRAFT_ACTION_UNVERIFIED');
+        },
+        async dispatch(source: PurchaseReadSource, args: z.infer<typeof pendingDraftActionInput>) {
+            if (cancelled) throw new Error('DRAFT_ACTION_UNVERIFIED');
+            proofs.push({ ...args, graphId: source.graphId, attestation: restrictedReadToken() });
+            if (proofs.length === reads.length) {
+                try {
+                    await beforeCommit?.();
+                    if (cancelled) throw new Error('DRAFT_ACTION_UNVERIFIED');
+                    finish(batchResponse.parse(await sendBatch('requests', {
+                        actorId, items, proofs, scanSessionId, demandSourceKey: sourceKey
+                    })));
+                } catch (error) { cancel(); throw error; }
+            }
+            const result = await committed;
+            for (const pr of result?.created ?? []) {
+                const line = pr.items.find(i => i.itemType === args.itemType && i.itemId === args.itemId);
+                if (line) return { status: pr.replayed ? 'EXISTS' : 'CREATED', purchaseRequestId: pr.purchaseRequestId,
+                    requestNumber: pr.requestNumber, requestStatus: pr.status, supplierId: pr.supplierId,
+                    supplierName: pr.supplierName, quantity: line.quantity, unitPrice: line.unitPrice,
+                    message: 'Đã đối soát yêu cầu nhập hàng.' };
+            }
+            throw new Error('DRAFT_SOURCE_CHANGED');
+        }
+    };
+}
+type DraftBatch = ReturnType<typeof coordinateDrafts>;
+
+export async function runPendingPurchaseBatch(
+    actorId: string,
+    reads: PurchaseReadSource[],
+    options?: { batchId: string; beforeCommit: () => Promise<void> }
+): Promise<Map<string, PurchaseScanOutcome>> {
+    const result = new Map<string, PurchaseScanOutcome>();
+    const unique = [...new Map(reads.map(read => [purchaseReadKey(read.plan), read])).values()];
+    const ready = unique.filter(read => read.plan.decision === 'READY' && read.plan.plan);
+    if (ready.length) {
+        const batch = coordinateDrafts(actorId, ready, options?.batchId ?? sha(ready.map(r => r.graphId).sort()), options?.beforeCommit);
+        try {
+            const items = ready.map(({ plan: { itemType, itemId } }) => ({ itemType, itemId }));
+            const preview = z.object({ groups: z.array(z.object({ supplierId: z.string().nullable(),
+                items: z.array(z.object({ itemType: z.string(), itemId: z.string(), quantity: z.number(), unitPrice: z.string().nullable() }))
+            })) }).parse(await sendBatch('plan', { actorId, items }));
+            if (ready.some(({ plan }) => !preview.groups.some(g => g.supplierId === plan.plan?.supplierId &&
+                g.items.some(i => i.itemType === plan.itemType && i.itemId === plan.itemId &&
+                    i.quantity === plan.plan?.quantity && i.unitPrice === plan.plan?.unitPrice)))) throw new Error('DRAFT_SOURCE_CHANGED');
+            await Promise.all(ready.map(async read => {
+                const execute = () => runPendingPurchaseGraph(actorId, read, batch);
+                try {
+                    const outcome = await (read.identity ? withRestrictedReadIdentity(read.identity, execute) : execute());
+                    result.set(purchaseReadKey(read.plan), outcome);
+                    if (!outcome.request) batch.cancel();
+                } catch { batch.cancel(); result.set(purchaseReadKey(read.plan), stopped('UNCONFIRMED', 'DRAFT_VERIFICATION_UNCONFIRMED')); }
+            }));
+        } catch {
+            batch.cancel();
+            for (const read of ready) result.set(purchaseReadKey(read.plan), stopped('BLOCKED', 'DRAFT_SOURCE_CHANGED'));
+        }
+    }
+    for (const read of unique) {
+        const p = read.plan;
+        const key = purchaseReadKey(p);
+        // A repeated item must not dispatch twice or hide its first outcome.
+        if (result.has(key)) continue;
+        const reason = verificationReason(p);
+        if (reason) {
+            await options?.beforeCommit();
+            result.set(key, await dispatchPreliminaryPurchaseRequest(actorId, read, reason, pendingPurchaseReason(p.reason)));
+        } else if (p.reason === 'NO_SHORTAGE') {
+            result.set(key, { state: 'NOT_NEEDED', reasonCode: p.reason, reason: pendingPurchaseReason(p.reason) });
+        } else {
+            result.set(key, await runPendingPurchaseGraph(actorId, read));
+        }
+    }
+    return result;
 }

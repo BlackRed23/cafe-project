@@ -19,6 +19,9 @@ import {
     validInventoryAnalysisSessionId
 } from './services/inventory-analysis-session';
 import { runInventoryAnalysisSession } from './services/inventory-analysis.service';
+import { getScanConfig } from './config/scan-config';
+import { runtimeEvent } from './integrations/llm/demo-trace';
+import { recoverPendingInventoryAlerts } from './services/restricted-analysis';
 
 dotenv.config();
 
@@ -101,7 +104,7 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
         let userId: string | undefined;
         try {
             userId = systemLog ? undefined : await requireAgentUser(req.headers['x-agent-user-id'],
-                businessEvent || method === 'GET' && url.pathname === '/internal/agent/logs'
+                businessEvent
                     ? ['ADMIN', 'STAFF'] : ['ADMIN']);
         } catch (error) {
             await recordAgentInternalDenial('INTERNAL_PRINCIPAL_FORBIDDEN', method);
@@ -323,28 +326,58 @@ export const handleRequest = async (req: IncomingMessage, res: ServerResponse) =
 };
 
 /** Start the internal Agent HTTP server on the configured host and port. */
+let activeServer: http.Server | undefined;
 export const startServer = () => {
+    if (activeServer) return activeServer;
     const server = http.createServer((req, res) => {
         handleRequest(req, res).catch(() => {
             sendJson(res, 500, { message: 'Agent service error.' });
         });
     });
 
+    activeServer = server;
+    const shutdown = () => server.close();
+    const release = () => {
+        if (activeServer === server) activeServer = undefined;
+        process.off('SIGINT', shutdown);
+        process.off('SIGTERM', shutdown);
+    };
+    server.once('close', release);
     server.on('error', (error: NodeJS.ErrnoException) => {
+        if (!server.listening) release();
         if (error.code === 'EADDRINUSE') {
             console.error(`[agent-service] Port ${AGENT_PORT} is already in use on ${AGENT_HOST}.`);
             return;
         }
-        console.error('[agent-service] Server failed to start:', error);
+        console.error('[agent-service] Server failed to start:', error.code);
     });
 
     server.listen(AGENT_PORT, AGENT_HOST, () => {
-        console.log('[agent-service] listening on configured interface');
-        void recoverScanOnStartup().catch(err => console.warn('[ScanRecovery] startup', err instanceof Error ? err.message : 'FAILED'));
-        void recoverInventoryAnalysisOnStartup().catch(err => console.warn('[InventoryAnalysis] startup', err instanceof Error ? err.message : 'FAILED'));
+        process.once('SIGINT', shutdown);
+        process.once('SIGTERM', shutdown);
+        void recoverScanOnStartup().catch(err => console.warn('[ScanRecovery] startup', err instanceof Error ? err.name : 'FAILED'));
+        void recoverInventoryAnalysisOnStartup().catch(err => console.warn('[InventoryAnalysis] startup', err instanceof Error ? err.name : 'FAILED'));
+        // A restart during a lease must not strand its alert until the next daily scan.
+        let recovering = false;
+        const { recoveryIntervalMs, pollIntervalMs } = getScanConfig();
+        const recoverAlerts = async (phase: 'STARTUP' | 'PERIODIC') => {
+            if (recovering) return;
+            recovering = true;
+            try {
+                await recoverPendingInventoryAlerts(phase);
+            } catch {
+                runtimeEvent('RECOVERY', 'ALERT_CHECK_FAILED', { phase }, true);
+            } finally {
+                recovering = false;
+            }
+        };
+        void recoverAlerts('STARTUP');
+        const recoveryTimer = setInterval(() => void recoverAlerts('PERIODIC'), recoveryIntervalMs);
+        recoveryTimer.unref();
         const stop = startPurchaseScanWorker((actorId, request, execution) => agentService.scanInventory({ ...request, triggerType: 'MANUAL_ADMIN_SCAN', sourceType: 'AI_PURCHASE_PROPOSAL', createPendingPurchaseRequests: true }, actorId, execution));
         const stopAnalysis = startInventoryAnalysisWorker((request, handle) => runInventoryAnalysisSession(request, handle));
-        server.once('close', () => { stop(); stopAnalysis(); });
+        runtimeEvent('SYSTEM', 'HTTP_LISTENING', { recoveryIntervalMs, pollIntervalMs, workers: ['purchase', 'analysis', 'alerts'] });
+        server.once('close', () => { clearInterval(recoveryTimer); stop(); stopAnalysis(); });
     });
 
     return server;

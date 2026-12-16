@@ -45,7 +45,7 @@ export function StockReconciliation() {
   useEffect(() => {
     let active = true;
     Promise.all([ingredientsApi.getIngredients(), inventoryApi.getInventories()])
-      .then(([i, p]) => { if (active) { setIngredients(i.filter(row => row.isActive)); setProducts(p); } })
+      .then(([i, p]) => { if (active) { setIngredients(i.filter(row => row.isActive)); setProducts(p.filter(row => row.replenishmentEligible !== false && row.productIsActive !== false)); } })
       .catch(e => { if (active) { setIngredients([]); setProducts([]); setError(getErrorMessage(e)); } })
       .finally(() => { if (active) setLoading(false); });
     inventoryApi.getInventoryTransactions().then(rows => {

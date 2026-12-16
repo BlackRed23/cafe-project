@@ -184,6 +184,22 @@ test('reorder fails closed on missing policy, stale/expired lots or forged ledge
         .reorder({ingredientId:'milk-demo'}), /D4_BACKEND_READ_UNVERIFIED/);
 });
 
+test('LOG-01: reorder distinguishes INGREDIENT_NOT_FOUND from SUPPLIER_NOT_FOUND', async () => {
+    const missingSupplier = harness();
+    missingSupplier.db.db.supplierIngredient.findMany = async () => [];
+    const supRes = await missingSupplier.dispatch('calculateReorderQuantity', { ingredientId: 'milk-demo' });
+    assert.equal(supRes.ok, false);
+    assert.equal(supRes.error, 'SUPPLIER_NOT_FOUND');
+    assert.equal(missingSupplier.db.writes, 0);
+
+    const missingIngredient = harness();
+    missingIngredient.db.db.ingredient.findFirst = async () => null;
+    const ingRes = await missingIngredient.dispatch('calculateReorderQuantity', { ingredientId: 'milk-demo' });
+    assert.equal(ingRes.ok, false);
+    assert.equal(ingRes.error, 'INGREDIENT_NOT_FOUND');
+    assert.equal(missingIngredient.db.writes, 0);
+});
+
 test('pure Backend reorder projection rejects bogus CONSUME and total mismatch', () => {
     const d = fakeDb().data, instant = now(), from = new Date(instant.getTime() - 30*86400000);
     const base = { ingredient:d.ingredient, supplier:d.supplier,

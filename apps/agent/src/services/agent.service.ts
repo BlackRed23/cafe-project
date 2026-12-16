@@ -190,8 +190,12 @@ const messageFromLog = (action?: string | null, result?: string | null, reason?:
 
     if (normalizedAction === 'AGENT_PENDING_PR_HELD')
         return pendingPurchaseReason(normalizedReason);
-    if (normalizedAction === 'AGENT_PENDING_PR_CREATED' && normalizedResult === 'SUCCESS')
-        return 'Đã tạo yêu cầu nhập hàng chờ quản lý phê duyệt.';
+    if (normalizedAction === 'AGENT_PENDING_PR_CREATED' && normalizedResult === 'SUCCESS') {
+        const isPreliminary = output?.prType === 'PR_CREATED_PRELIMINARY' || output?.prMode === 'PRELIMINARY';
+        return isPreliminary
+            ? 'AI Agent đã tạo yêu cầu nhập hàng sơ bộ chờ ADMIN xác minh và duyệt.'
+            : 'AI Agent đã tạo yêu cầu nhập hàng chờ ADMIN duyệt.';
+    }
     if (normalizedReason === 'AGENT_SERVICE_TIMEOUT') return 'AI Agent chưa phản hồi trong thời gian cho phép. Hãy kiểm tra nhật ký trước khi quét lại.';
     if (normalizedReason === 'AGENT_SERVICE_UNAVAILABLE') return 'Hiện chưa kết nối được với AI Agent. Chưa xác nhận được kết quả xử lý.';
     if (normalizedAction.startsWith('AGENT_LANGGRAPH_')) {
@@ -319,8 +323,11 @@ const toLogDto = (log: AgentLogRecord) => {
         (graphAudit ? scopedId(output?.ingredientIds) || scopedId(input?.ingredientIds) : undefined);
     const productId = asString(output?.productId) || asString(input?.productId) ||
         (graphAudit ? scopedId(output?.productIds) || scopedId(input?.productIds) : undefined) || ingredientId;
-    const ingredientName = asString(output?.ingredientName) || asString(input?.ingredientName);
-    const productName = asString(output?.productName) || asString(input?.productName) || ingredientName;
+    const ingredientName = asString(output?.ingredientName) || asString(input?.ingredientName) ||
+        (asString(output?.itemType) === 'INGREDIENT' ? asString(output?.itemName) : undefined);
+    const productName = asString(output?.productName) || asString(input?.productName) ||
+        asString(output?.itemName) || ingredientName;
+    const purchaseRequestCode = asString(output?.requestNumber) || asString(output?.purchaseRequestCode);
     const itemType = asString(output?.itemType) || asString(input?.itemType) ||
         (ingredientId || output?.scope === 'INGREDIENT' || String(log.action || '').includes('INGREDIENT') ? 'INGREDIENT' : 'PRODUCT');
     const baseUnit = asString(output?.baseUnit) || asString(input?.baseUnit) || asString(output?.unit) || asString(input?.unit);
@@ -369,6 +376,7 @@ const toLogDto = (log: AgentLogRecord) => {
         productName,
         inventoryId: asString(input?.inventoryId) || asString(output?.inventoryId),
         purchaseRequestId,
+        purchaseRequestCode,
         referenceType: log.reference_type,
         referenceId: log.reference_id,
         sourceId,
@@ -646,10 +654,9 @@ export const agentService = {
             if (input.inventoryObservationOnly === true || createPending) {
                 const { runLiveReadOnlyGraph, runLiveProductReadOnlyGraph, logLiveGraphHold } =
                     await import('../workflows/orchestration/read-only-graph');
-                const { pendingPurchaseReason } =
+                const { pendingPurchaseReason, runPendingPurchaseBatch, purchaseReadKey } =
                     await import('../workflows/orchestration/pending-purchase-graph');
-                const { runOptimizedPendingBatch, procurementKey } = await import('../workflows/orchestration/optimized-purchase-batch');
-                type ProcurementReadSource = import('../workflows/orchestration/optimized-purchase-batch').ProcurementReadSource;
+                type PurchaseReadSource = import('../workflows/orchestration/pending-purchase-graph').PurchaseReadSource;
                 try {
                     if (!getScanConfig().orchestratorGraphEnabled)
                         throw new AgentHttpError(409, 'Chưa bật đầy đủ cấu hình phân tích tồn kho bằng AI.');
@@ -688,7 +695,7 @@ export const agentService = {
                     await execution?.initialize(targets, skippedSafe);
                     type ScanItem = PurchaseScanItem;
                     const items: ScanItem[] = new Array(targets.length);
-                    const pendingReads = new Map<string, ProcurementReadSource>();
+                    const pendingReads = new Map<string, PurchaseReadSource>();
                     const observe = async (target: typeof targets[number], childSession: string): Promise<ScanItem> => {
                         pendingReads.delete(scanTargetKey(target));
                         let readItem: ScanItem | undefined;
@@ -802,6 +809,11 @@ export const agentService = {
                     await runPass(targets.map((_, index) => index), async index => {
                         const target = targets[index]!;
                         const stored = execution?.completed[scanTargetKey(target)];
+                        if (stored?.item.purchase?.state === 'CREATED' && stored.item.purchase.request) {
+                            items[index] = stored.item;
+                            savedAt[index] = Date.now();
+                            return;
+                        }
                         if (stored && (stored.item.excluded || (fresh(stored.savedAt) && stored.item.verified))) {
                             items[index] = stored.item.purchase?.reasonCode === 'SCAN_INCOMPLETE'
                                 ? { ...stored.item, purchase: undefined }
@@ -829,13 +841,13 @@ export const agentService = {
                     // A long scan/restart may age only some of the saved evidence.
                     // Refresh those once, rather than repeating every item or using stale reads.
                     if (execution) await runPass(items.map((_, index) => index).filter(index =>
-                        items[index]!.verified && !fresh(savedAt[index]!)), async index => {
+                        items[index]!.verified && items[index]!.purchase?.state !== 'CREATED' && !fresh(savedAt[index]!)), async index => {
                         const previous = items[index]!;
                         const item = await observe(targets[index]!, childId(index, previous.attempts + 1));
                         await persist(index, { ...item, attempts: previous.attempts + 1, previousGraphId: previous.graphId });
                     });
                     for (const [index, item] of items.entries()) {
-                        if (!execution || !item.verified || fresh(savedAt[index]!)) continue;
+                        if (!execution || !item.verified || item.purchase?.state === 'CREATED' || fresh(savedAt[index]!)) continue;
                         pendingReads.delete(scanTargetKey(item));
                         await persist(index, { ...item, purchase: { state: 'BLOCKED', reasonCode: 'GRAPH_EVIDENCE_STALE',
                             reason: pendingPurchaseReason('GRAPH_EVIDENCE_STALE') } });
@@ -844,36 +856,38 @@ export const agentService = {
                     const incompleteScan = items.length !== targets.length || technicalFailures.length > 0;
                     if (createPending && incompleteScan) {
                         // Preserve verified business decisions (e.g. existing PR), but never dispatch READY writes on technical failures.
-                        const known = await runOptimizedPendingBatch(userId, [...pendingReads.values()].filter(read => read.plan.decision !== 'READY'));
                         for (const item of items) {
                             if (item.excluded) continue;
                             const read = pendingReads.get(item.kind + ':' + item.id);
                             if (!read) continue;
-                            item.purchase = known.get(procurementKey(read.plan)) ?? { state: 'BLOCKED', reasonCode: 'SCAN_INCOMPLETE',
+                            const p = read.plan;
+                            item.purchase = p.decision === 'EXISTING'
+                                ? { state: 'EXISTS', reasonCode: 'ACTIVE_REQUEST_EXISTS', requests: p.requests,
+                                    reason: p.review?.message ?? 'Đã có PR đang mở.', review: p.review }
+                                : { state: 'BLOCKED', reasonCode: 'SCAN_INCOMPLETE',
                                 reason: 'Phiên tạm dừng do có mặt hàng lỗi kỹ thuật; chưa lập yêu cầu nhập hàng.' };
                         }
                     } else if (createPending && pendingReads.size) {
                         await execution?.beginAggregation();
-                        const outcomes = await runOptimizedPendingBatch(userId, [...pendingReads.values()], execution ?
+                        const outcomes = await runPendingPurchaseBatch(userId, [...pendingReads.values()], execution ?
                             { batchId: execution.id, beforeCommit: execution.assertOwner } : undefined);
                         for (const item of items) {
                             if (item.excluded) continue;
                             const read = pendingReads.get(item.kind + ':' + item.id);
-                            if (read) item.purchase = outcomes.get(procurementKey(read.plan));
+                            if (read) item.purchase = outcomes.get(purchaseReadKey(read.plan));
                         }
                     }
                     const verifiedCount = items.filter(item => item.verified).length;
-                    const createdPurchaseRequests = [...new Map(items.flatMap(item => item.purchase?.state === 'CREATED'
-                        ? (item.purchase.optimizedRequests ?? (item.purchase.request ? [item.purchase.request] : [])).map(request =>
-                            [request.purchaseRequestId, { id: request.purchaseRequestId, requestNumber: request.requestNumber,
-                                supplierName: request.supplierName, status: request.requestStatus }] as const) : [])).values()];
+                    const createdPurchaseRequests = [...new Map(items.flatMap(item => item.purchase?.state === 'CREATED' && item.purchase.request
+                        ? [[item.purchase.request.purchaseRequestId, { id: item.purchase.request.purchaseRequestId, requestNumber: item.purchase.request.requestNumber,
+                            supplierName: item.purchase.request.supplierName, status: item.purchase.request.requestStatus }] as const] : [])).values()];
                     const purchaseBlocked = items.filter(item => item.purchase?.state === 'BLOCKED' || item.purchase?.state === 'UNCONFIRMED').length;
                     const scanSummary = { scope, total: targets.length, skippedSafe, verified: verifiedCount,
                         failed: targets.length - verifiedCount,
                         purchaseRequestsCreated: createdPurchaseRequests.length, purchaseBlocked, items };
                     await agentRepository.updateLog(sessionLog.id, {
                         result: verifiedCount !== targets.length ? 'FAILED' : purchaseBlocked > 0 ? 'SKIPPED' : 'SUCCESS',
-                        reasoning: createPending ? 'Đã kiểm tra tồn kho và tối ưu MILP theo nhóm nhà cung cấp, chỉ lập PR chờ duyệt.' : 'Phân tích tồn kho chỉ đọc theo phạm vi.',
+                        reasoning: createPending ? 'Đã kiểm tra tồn kho và lập yêu cầu nhập hàng chờ duyệt.' : 'Phân tích tồn kho chỉ đọc theo phạm vi.',
                         output: JSON.stringify({ scanSessionId, ...scanSummary, createdPurchaseRequestCount: createdPurchaseRequests.length })
                     });
                     return { results: [], createdPurchaseRequests, scanSessionId, scanSummary,
@@ -2067,24 +2081,82 @@ export const agentService = {
             log.ingredientId && !log.ingredientName ? [log.ingredientId] : []))];
         const productIds = [...new Set(pageLogs.flatMap(log =>
             log.productId && !log.productName && !log.ingredientId ? [log.productId] : []))];
-        const [ingredients, products] = await Promise.all([
+        const prIdsToHydrate = [...new Set(pageLogs.flatMap(log =>
+            log.action === 'AGENT_PENDING_PR_CREATED' && log.purchaseRequestId &&
+            (!log.purchaseRequestCode || !logFields(log.output)?.itemName)
+                ? [log.purchaseRequestId] : []))];
+        const [ingredients, products, purchaseRequests] = await Promise.all([
             ingredientIds.length ? prisma.ingredient.findMany({
                 where: { id: { in: ingredientIds } }, select: { id: true, name: true }
             }) : [],
             productIds.length ? prisma.product.findMany({
                 where: { id: { in: productIds } }, select: { id: true, name: true }
+            }) : [],
+            prIdsToHydrate.length ? prisma.purchaseRequest.findMany({
+                where: { id: { in: prIdsToHydrate } },
+                include: {
+                    supplier: { select: { id: true, name: true } },
+                    items: {
+                        include: {
+                            product: { select: { id: true, name: true, sku: true } },
+                            ingredient: { select: { id: true, name: true, sku: true, baseUnit: true } },
+                            inventory: { select: { id: true, unit: true, minThreshold: true } }
+                        }
+                    }
+                }
             }) : []
         ]);
         const ingredientNames = new Map(ingredients.map(row => [row.id, row.name]));
         const productNames = new Map(products.map(row => [row.id, row.name]));
+        const prById = new Map(purchaseRequests.map(row => [row.id, row]));
 
         return {
-            logs: pageLogs.map(log => sanitizePublicAgentLog({
-                ...log,
-                ingredientName: log.ingredientName || (log.ingredientId ? ingredientNames.get(log.ingredientId) : undefined),
-                productName: log.productName || (log.ingredientId ? ingredientNames.get(log.ingredientId) :
-                    log.productId ? productNames.get(log.productId) : undefined)
-            })),
+            logs: pageLogs.map(log => {
+                const pr = log.action === 'AGENT_PENDING_PR_CREATED' && log.purchaseRequestId
+                    ? prById.get(log.purchaseRequestId) : undefined;
+                let enrichedOutput = logFields(log.output);
+                let enrichedCode = log.purchaseRequestCode;
+                let enrichedProductName = log.productName;
+                let enrichedIngredientName = log.ingredientName;
+                if (pr) {
+                    const firstLine = pr.items[0];
+                    const isMulti = pr.items.length > 1;
+                    const lineName = isMulti
+                        ? `${pr.items.length} mặt hàng`
+                        : (firstLine?.product?.name || firstLine?.ingredient?.name || undefined);
+                    const lineSku = isMulti ? null : (firstLine?.product?.sku || firstLine?.ingredient?.sku || null);
+                    const lineUnit = isMulti ? null : (firstLine?.inventory?.unit || firstLine?.ingredient?.baseUnit || null);
+                    const isPrelim = Boolean(pr.supplierHoldReason) || pr.requestNumber.startsWith('AI-PRELIM-');
+                    enrichedCode = enrichedCode || pr.requestNumber;
+                    if (!isMulti && firstLine?.ingredient?.name && !enrichedIngredientName) enrichedIngredientName = firstLine.ingredient.name;
+                    if (lineName && !enrichedProductName) enrichedProductName = lineName;
+                    enrichedOutput = {
+                        ...(enrichedOutput ?? {}),
+                        purchaseRequestId: pr.id,
+                        requestNumber: (enrichedOutput?.requestNumber as string | undefined) || pr.requestNumber,
+                        status: (enrichedOutput?.status as string | undefined) || pr.status,
+                        prMode: (enrichedOutput?.prMode as string | undefined) || (isPrelim ? 'PRELIMINARY' : 'STANDARD'),
+                        prType: (enrichedOutput?.prType as string | undefined) || (isPrelim ? 'PR_CREATED_PRELIMINARY' : 'PR_CREATED_STANDARD'),
+                        itemCount: (enrichedOutput?.itemCount as number | undefined) ?? pr.items.length,
+                        itemName: (enrichedOutput?.itemName as string | undefined) || lineName,
+                        ...(lineSku && !enrichedOutput?.sku ? { sku: lineSku } : {}),
+                        ...(lineUnit && !enrichedOutput?.unit ? { unit: lineUnit } : {}),
+                        ...(firstLine && enrichedOutput?.quantity === undefined ? { quantity: isMulti ? pr.items.reduce((s, i) => s + i.quantity, 0) : firstLine.quantity } : {}),
+                        ...(pr.supplierId && !enrichedOutput?.supplierId ? { supplierId: pr.supplierId } : {}),
+                        ...(pr.supplier?.name && !enrichedOutput?.supplierName ? { supplierName: pr.supplier.name } : {}),
+                        ...(pr.supplierHoldReason && !enrichedOutput?.supplierHoldReason ? { supplierHoldReason: pr.supplierHoldReason } : {}),
+                        ...(enrichedOutput?.estimatedTotalCost === undefined ? { estimatedTotalCost: Number(pr.totalAmount) } : {})
+                    };
+                }
+                return sanitizePublicAgentLog({
+                    ...log,
+                    purchaseRequestCode: enrichedCode,
+                    output: enrichedOutput ?? log.output,
+                    ingredientName: enrichedIngredientName || (log.ingredientId ? ingredientNames.get(log.ingredientId) : undefined),
+                    productName: enrichedProductName || (log.ingredientId ? ingredientNames.get(log.ingredientId) :
+                        log.productId ? productNames.get(log.productId) : undefined)
+                });
+            }),
             pagination: {
                 page: safePage,
                 limit,

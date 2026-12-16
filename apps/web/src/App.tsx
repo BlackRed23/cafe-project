@@ -9,13 +9,13 @@ function App() {
 
   return (
     <GoogleOAuthProvider clientId={googleClientId}>
-      <ToastProvider>
-        <AuthProvider>
+      <AuthProvider>
+        <ToastProvider>
           <CartProvider>
             <AppRoutes />
           </CartProvider>
-        </AuthProvider>
-      </ToastProvider>
+        </ToastProvider>
+      </AuthProvider>
     </GoogleOAuthProvider>
   );
 }

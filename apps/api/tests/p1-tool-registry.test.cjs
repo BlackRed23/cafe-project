@@ -21,7 +21,8 @@ const contracts = load('../../agent/src/tools/contracts/tool-contracts.ts', {
     zod: { z }, '../selection/tool-business-read': businessRead,
 });
 const { TOOL_CONTRACTS, ToolError } = contracts;
-const adapterDeps = { '../contracts/tool-contracts': contracts, 'node:util': require('node:util') };
+const adapterDeps = { 'node:crypto': require('node:crypto'),
+    '../../integrations/llm/demo-trace': require('../../agent/dist/integrations/llm/demo-trace'), '../contracts/tool-contracts': contracts, 'node:util': require('node:util') };
 const { createReadToolAdapter } = load('../../agent/src/tools/registry/tool-registry.ts', adapterDeps);
 const available = { ingredientId: 'beans', baseUnit: 'g', quantity: 10, reserved: 2, available: 8, active: true, rowVersion: 1 };
 const batch = { ingredientId: 'beans', baseUnit: 'g', batches: [{ id: 'b', quantityRemaining: 10, expirationDate: null, receivedAt: '2026-01-01T00:00:00.000Z' }] };

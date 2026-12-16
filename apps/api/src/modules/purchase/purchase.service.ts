@@ -1,4 +1,7 @@
-import { PurchaseRequestStatus, Prisma } from '@cafe-project/database';
+import { PurchaseRequestStatus, Prisma, prisma,
+    loadVerifiedReconciliationProposals, computeLiveReconciliationStateVersion,
+    clearPurchaseReconciliationProposal, purchaseReconciliationKey,
+    type VerifiedPurchaseReconciliationProposal, type StoredPurchaseReconciliationProposal } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
 
 // sử lý yêu cầu nhập hàng 
@@ -19,9 +22,9 @@ import { AI_LN_DUPLICATE_NEED, AI_LN_STALE_SOURCE,
     automaticNeedIdentity } from './purchase-need.guard';
 import type { CreatePurchaseRequestInput, MarkPurchaseRequestPaidInput, PurchaseRequestFiltersInput, ReceivePurchaseRequestInput, RejectPurchaseRequestInput } from './purchase.validator';
 import { scanCommittedBusinessEvent } from '../agent/agent.client';
-import { prisma } from '@cafe-project/database';
 import { createHash, randomUUID } from 'node:crypto';
 import { ingredientService } from '../ingredient/ingredient.service';
+import { currentSupplyEvidence } from '../supplier/supplier-supply-evidence.service';
 const totalForItem = (quantity: number, unitPrice: number | null): number => quantity * (unitPrice ?? 0);
 
 /** Read-only transaction evidence. Current supplier terms never substitute for historical conversion. */
@@ -248,7 +251,10 @@ export const getHistoricalPurchaseEmail = (request: Pick<PurchaseRequestRecord,
     status: emailStatusForRequest(request)
 });
 
-const toDto = async (request: PurchaseRequestRecord) => ({
+const toDto = async (
+    request: PurchaseRequestRecord,
+    reconciliationProposal?: VerifiedPurchaseReconciliationProposal | null
+) => ({
     id: request.id,
     requestNumber: request.requestNumber,
     status: request.status,
@@ -264,6 +270,9 @@ const toDto = async (request: PurchaseRequestRecord) => ({
     aiGenerated: request.aiGenerated,
     agentExplanation: buildPurchaseRequestAgentExplanation(request),
     displayReasoning: buildPurchaseRequestAgentExplanation(request),
+    reconciliationProposal: ['PENDING', 'APPROVED', 'SENT'].includes(request.status)
+        ? (reconciliationProposal ?? null)
+        : null,
     totalAmount: Number(request.totalAmount),
     requester: request.requester,
     approver: request.approver,
@@ -324,11 +333,19 @@ const requestNumber = (): string => `PR-${randomUUID()}`;
 export const purchaseService = {
     async list(filters: PurchaseRequestFiltersInput) {
         const requests = await purchaseRepository.findMany(filters);
-        return Promise.all(requests.map(toDto));
+        const openIds = requests
+            .filter(req => ['PENDING', 'APPROVED', 'SENT'].includes(req.status))
+            .map(req => req.id);
+        const proposals = await loadVerifiedReconciliationProposals(prisma, openIds);
+        return Promise.all(requests.map(req => toDto(req, proposals.get(req.id) ?? null)));
     },
 
     async get(id: string) {
-        return await toDto(await ensureRequest(id));
+        const request = await ensureRequest(id);
+        const proposals = ['PENDING', 'APPROVED', 'SENT'].includes(request.status)
+            ? await loadVerifiedReconciliationProposals(prisma, [request.id])
+            : new Map<string, VerifiedPurchaseReconciliationProposal>();
+        return await toDto(request, proposals.get(request.id) ?? null);
     },
 
     async create(input: CreatePurchaseRequestInput, userId: string) {
@@ -411,29 +428,91 @@ export const purchaseService = {
             throw new HttpError(400, 'Không thể duyệt yêu cầu vì sản phẩm đang chờ xoá.');
         }
 
-        if (!request.supplier) throw new HttpError(409, 'Yêu cầu chưa có nhà cung cấp; cần chọn nhà cung cấp trước khi duyệt.');
-        if (request.supplier.status === 'INACTIVE') {
+        const logApproveBlocked = async (reason: string, message: string) => {
             await prisma.agentLog.create({
                 data: {
                     action: 'APPROVE_PURCHASE_REQUEST_BLOCKED',
                     result: 'SKIPPED',
-                    reasoning: 'Không thể duyệt yêu cầu vì nhà cung cấp đang bị tắt.',
+                    reasoning: message,
                     reference_type: 'PurchaseRequest',
                     reference_id: id,
                     input: serializeAgentLogField({ purchaseRequestId: id }),
-                    output: serializeAgentLogField({ 
-                        reason: 'PURCHASE_REQUEST_SUPPLIER_INACTIVE', 
-                        message: 'Không thể duyệt yêu cầu vì nhà cung cấp đang bị tắt.' 
-                    }),
+                    output: serializeAgentLogField({ reason, message }),
                     fallback_used: false
                 }
             });
+        };
+
+        if (!request.supplierId || !request.supplier) {
+            const message = 'Yêu cầu chưa có nhà cung cấp; cần chọn nhà cung cấp trước khi duyệt.';
+            await logApproveBlocked('PR_SUPPLIER_REQUIRED', message);
+            throw new HttpError(409, message, 'PR_SUPPLIER_REQUIRED');
+        }
+        if (request.supplier.deletedAt || request.supplier.status === 'INACTIVE') {
+            await logApproveBlocked('PURCHASE_REQUEST_SUPPLIER_INACTIVE', 'Không thể duyệt yêu cầu vì nhà cung cấp đang bị tắt.');
             throw new HttpError(400, 'Không thể duyệt yêu cầu vì nhà cung cấp đang bị tắt.');
+        }
+
+        const now = new Date();
+        for (const item of request.items) {
+            const itemType = item.ingredientId ? 'INGREDIENT' as const : 'PRODUCT' as const;
+            const itemId = item.ingredientId ?? item.productId ?? item.inventory?.productId;
+            if (!itemId) {
+                const message = 'Dòng hàng chưa xác định được nguyên liệu hoặc sản phẩm; không thể duyệt.';
+                await logApproveBlocked('PR_ITEM_REFERENCE_MISSING', message);
+                throw new HttpError(409, message, 'PR_ITEM_REFERENCE_MISSING');
+            }
+            const mapping = itemType === 'INGREDIENT'
+                ? await prisma.supplierIngredient.findUnique({
+                    where: { supplierId_ingredientId: { supplierId: request.supplierId, ingredientId: itemId } },
+                    select: { id: true, updatedAt: true, conversionQuantity: true }
+                })
+                : await prisma.supplierProduct.findUnique({
+                    where: { supplierId_productId: { supplierId: request.supplierId, productId: itemId } },
+                    select: { id: true, updatedAt: true, conversionQuantity: true }
+                });
+            if (!mapping) {
+                const message = `Nhà cung cấp chưa có liên kết cung cấp hợp lệ cho ${getItemDisplayName(item)}; cần cập nhật trước khi duyệt.`;
+                await logApproveBlocked('PR_SUPPLIER_MAPPING_MISSING', message);
+                throw new HttpError(409, message, 'PR_SUPPLIER_MAPPING_MISSING');
+            }
+            const evidence = await currentSupplyEvidence(prisma, {
+                mappingId: mapping.id,
+                itemType,
+                itemId,
+                supplierId: request.supplierId,
+                mappingUpdatedAt: mapping.updatedAt
+            }, now);
+            if (!evidence.confirmation) {
+                const message = `Chưa có xác nhận cung ứng còn hiệu lực từ nhà cung cấp cho ${getItemDisplayName(item)}; cần cập nhật trước khi duyệt tạo PO.`;
+                await logApproveBlocked('PR_SUPPLY_CONFIRMATION_REQUIRED', message);
+                throw new HttpError(409, message, 'PR_SUPPLY_CONFIRMATION_REQUIRED');
+            }
+            const remaining = Math.max(0, item.quantity - item.quantityReceived);
+            const conversion = Number(mapping.conversionQuantity ?? 0);
+            const requiredPacks = itemType === 'INGREDIENT'
+                ? remaining
+                : (Number.isFinite(conversion) && conversion > 0 ? Math.ceil(remaining / conversion) : remaining);
+            if (requiredPacks > 0 && evidence.confirmation.availablePacks < requiredPacks) {
+                const message = `Số lượng xác nhận cung ứng từ nhà cung cấp không đủ cho ${getItemDisplayName(item)} (cần ${requiredPacks} đơn vị mua, xác nhận ${evidence.confirmation.availablePacks}).`;
+                await logApproveBlocked('PR_SUPPLY_CAPACITY_INSUFFICIENT', message);
+                throw new HttpError(409, message, 'PR_SUPPLY_CAPACITY_INSUFFICIENT');
+            }
+            if (!evidence.policy?.minimumShelfLifeDays ||
+                evidence.confirmation.minimumShelfLifeDays === null ||
+                evidence.confirmation.minimumShelfLifeDays < evidence.policy.minimumShelfLifeDays) {
+                const message = `Xác nhận cung ứng cho ${getItemDisplayName(item)} chưa đạt chính sách hạn sử dụng tối thiểu; chưa thể duyệt tạo PO.`;
+                await logApproveBlocked('PR_SHELF_LIFE_POLICY_UNMET', message);
+                throw new HttpError(409, message, 'PR_SHELF_LIFE_POLICY_UNMET');
+            }
         }
 
         const updated = await prisma.purchaseRequest.updateMany({
             where: { id, status: PurchaseRequestStatus.PENDING }, data: {
-                status: PurchaseRequestStatus.APPROVED, approvedBy: userId, approvedAt: new Date()
+                status: PurchaseRequestStatus.APPROVED,
+                approvedBy: userId,
+                approvedAt: now,
+                supplierHoldReason: null
             }
         });
         if (updated.count !== 1) {
@@ -446,7 +525,112 @@ export const purchaseService = {
 
     async reject(id: string, input: RejectPurchaseRequestInput, actorId: string) {
         const request = await ensureRequest(id);
-        if (request.status !== PurchaseRequestStatus.PENDING) throw new HttpError(409, 'Chỉ có thể từ chối yêu cầu đang chờ duyệt.');
+        if (request.status !== PurchaseRequestStatus.PENDING) {
+            throw new HttpError(409, 'Chỉ có thể từ chối yêu cầu đang chờ duyệt.');
+        }
+
+        const now = new Date();
+        let confirmedProposal: StoredPurchaseReconciliationProposal | null = null;
+        let staleLogPayload: Record<string, unknown> | null = null;
+
+        try {
+            await prisma.$transaction(async tx => {
+                const livePr = await tx.purchaseRequest.findUnique({
+                    where: { id },
+                    select: {
+                        id: true,
+                        status: true,
+                        items: {
+                            select: {
+                                id: true,
+                                purchaseOrderItems: {
+                                    where: { purchaseOrder: { status: { notIn: ['REJECTED', 'CANCELLED', 'COMPLETED'] } } },
+                                    select: { id: true, purchaseOrderId: true }
+                                }
+                            }
+                        }
+                    }
+                });
+                if (!livePr || livePr.status !== PurchaseRequestStatus.PENDING) {
+                    throw new HttpError(409, 'Chỉ có thể từ chối yêu cầu đang chờ duyệt.');
+                }
+                const activePoIds = [...new Set(livePr.items.flatMap(item => item.purchaseOrderItems.map(po => po.purchaseOrderId)))];
+                if (activePoIds.length > 0) {
+                    throw new HttpError(409, 'Yêu cầu đã liên kết với đơn mua (PO) đang xử lý; không thể hủy qua thao tác từ chối PR.', 'ACTIVE_PO_EXISTS');
+                }
+
+                if (input.proposalId || input.expectedStateVersion) {
+                    const setting = await tx.systemSetting.findUnique({ where: { key: purchaseReconciliationKey(id) } });
+                    let stored: StoredPurchaseReconciliationProposal | null = null;
+                    if (setting) {
+                        try { stored = JSON.parse(setting.value) as StoredPurchaseReconciliationProposal; } catch { stored = null; }
+                    }
+                    if (!stored ||
+                        (input.proposalId && stored.proposalId !== input.proposalId) ||
+                        stored.decision !== 'CANCEL' ||
+                        !stored.canCancelEntirePr) {
+                        staleLogPayload = {
+                            purchaseRequestId: id,
+                            actorId,
+                            proposalId: input.proposalId ?? null,
+                            expectedStateVersion: input.expectedStateVersion ?? null,
+                            staleReason: !stored ? 'PROPOSAL_MISSING' : 'PROPOSAL_MISMATCH'
+                        };
+                        throw new HttpError(409, 'Đề xuất hủy không còn hiệu lực hoặc không khớp. Vui lòng tải lại để đối soát lại.', 'PR_RECONCILIATION_STALE');
+                    }
+                    const liveState = await computeLiveReconciliationStateVersion(tx, id, stored.itemType, stored.itemId, now);
+                    const expectedVersion = input.expectedStateVersion ?? stored.stateVersion;
+                    if (!liveState.stateVersion || liveState.stateVersion !== expectedVersion || liveState.hasActivePo || liveState.prStatus !== 'PENDING') {
+                        staleLogPayload = {
+                            purchaseRequestId: id,
+                            actorId,
+                            proposalId: stored.proposalId,
+                            graphId: stored.graphId,
+                            batchId: stored.batchId,
+                            expectedStateVersion: expectedVersion,
+                            actualStateVersion: liveState.stateVersion,
+                            hasActivePo: liveState.hasActivePo,
+                            prStatus: liveState.prStatus,
+                            staleReason: liveState.hasActivePo ? 'ACTIVE_PO_EXISTS' : 'STATE_CHANGED'
+                        };
+                        throw new HttpError(409, 'Đề xuất hủy đã lỗi thời do tồn kho, PR hoặc PO vừa thay đổi. Vui lòng đánh giá lại trước khi xác nhận.', 'PR_RECONCILIATION_STALE');
+                    }
+                    confirmedProposal = stored;
+                }
+
+                const result = await tx.purchaseRequest.updateMany({
+                    where: { id, status: PurchaseRequestStatus.PENDING },
+                    data: {
+                        status: PurchaseRequestStatus.REJECTED,
+                        rejectedById: actorId,
+                        rejectionReason: input.reason,
+                        rejectedAt: now
+                    }
+                });
+                if (result.count !== 1) {
+                    throw new HttpError(409, 'Yêu cầu đã được xử lý đồng thời.');
+                }
+                await clearPurchaseReconciliationProposal(tx, id);
+            }, { timeout: 10000 });
+        } catch (error) {
+            if (staleLogPayload) {
+                console.info('[PR_RECONCILIATION_STALE]', JSON.stringify(staleLogPayload));
+                await prisma.agentLog.create({
+                    data: {
+                        action: 'PR_RECONCILIATION_STALE',
+                        result: 'BLOCKED',
+                        reasoning: 'Chặn xác nhận hủy PR theo đề xuất đã lỗi thời do tồn kho, PR hoặc PO đã thay đổi.',
+                        reference_type: 'PurchaseRequest',
+                        reference_id: id,
+                        creator: { connect: { id: actorId } },
+                        input: serializeAgentLogField({ purchaseRequestId: id, proposalId: input.proposalId ?? null, expectedStateVersion: input.expectedStateVersion ?? null }),
+                        output: serializeAgentLogField(staleLogPayload),
+                        fallback_used: false
+                    }
+                }).catch(logErr => console.error('[AI_AGENT] Failed to log PR_RECONCILIATION_STALE', logErr));
+            }
+            throw error;
+        }
 
         const isPendingDelete = request.items.some(item => item.product?.pendingDeleteUntil || item.ingredient?.deletedAt);
         if (isPendingDelete) {
@@ -458,20 +642,62 @@ export const purchaseService = {
                     reference_type: 'PurchaseRequest',
                     reference_id: id,
                     input: serializeAgentLogField({ purchaseRequestId: id }),
-                    output: serializeAgentLogField({ 
-                        reason: 'PRODUCT_PENDING_DELETE', 
-                        message: 'Huỷ/Từ chối yêu cầu thành công.' 
+                    output: serializeAgentLogField({
+                        reason: 'PRODUCT_PENDING_DELETE',
+                        message: 'Huỷ/Từ chối yêu cầu thành công.'
                     }),
                     fallback_used: false
                 }
             });
         }
 
-        const result = await prisma.purchaseRequest.updateMany({ where: { id, status: PurchaseRequestStatus.PENDING },
-            data: { status: PurchaseRequestStatus.REJECTED, rejectedById: actorId,
-                rejectionReason: input.reason, rejectedAt: new Date() } });
-        if (result.count !== 1) throw new HttpError(409, 'Yêu cầu đã được xử lý đồng thời.');
-        return toDto(await ensureRequest(id));
+        if (confirmedProposal) {
+            const proposalRef: StoredPurchaseReconciliationProposal = confirmedProposal;
+            const confirmedPayload = {
+                purchaseRequestId: id,
+                requestNumber: request.requestNumber,
+                actorId,
+                confirmedAt: now.toISOString(),
+                reason: input.reason,
+                proposalId: proposalRef.proposalId,
+                graphId: proposalRef.graphId,
+                batchId: proposalRef.batchId,
+                stateVersion: proposalRef.stateVersion,
+                availableStock: proposalRef.availableStock,
+                minThreshold: proposalRef.minThreshold,
+                recalculatedDemandBase: proposalRef.recalculatedDemandBase,
+                currentPrQuantityBase: proposalRef.currentPrQuantityBase,
+                recommendedQuantityBase: proposalRef.recommendedQuantityBase,
+                decision: proposalRef.decision,
+                newStatus: 'REJECTED',
+                notification: {
+                    title: 'Đã hủy yêu cầu nhập hàng theo đề xuất',
+                    description: `ADMIN đã xác nhận hủy yêu cầu ${request.requestNumber} (${input.reason}).`,
+                    link: `/admin/purchase-requests/${id}`
+                }
+            };
+            console.info('[PR_CANCEL_CONFIRMED]', JSON.stringify(confirmedPayload));
+            await prisma.agentLog.create({
+                data: {
+                    action: 'PR_CANCEL_CONFIRMED',
+                    result: 'SUCCESS',
+                    reasoning: `ADMIN xác nhận hủy PR ${request.requestNumber} theo đề xuất đối soát (${proposalRef.proposalId}): ${input.reason}`,
+                    reference_type: 'PurchaseRequest',
+                    reference_id: id,
+                    creator: { connect: { id: actorId } },
+                    input: serializeAgentLogField({
+                        purchaseRequestId: id,
+                        proposalId: proposalRef.proposalId,
+                        expectedStateVersion: proposalRef.stateVersion,
+                        reason: input.reason
+                    }),
+                    output: serializeAgentLogField(confirmedPayload),
+                    fallback_used: false
+                }
+            }).catch(logErr => console.error('[AI_AGENT] Failed to log PR_CANCEL_CONFIRMED', logErr));
+        }
+
+        return toDto(await ensureRequest(id), null);
     },
 
     async markSent(id: string) {
