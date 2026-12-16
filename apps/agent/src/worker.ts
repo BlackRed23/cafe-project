@@ -48,7 +48,16 @@ const main = async () => {
     }
 
     // 4. Start scheduled cron jobs
-    await initInventoryScanJob();
+    const task = await initInventoryScanJob();
+    let stopping = false;
+    const shutdown = async () => {
+        if (stopping) return;
+        stopping = true;
+        await task?.stop();
+        await prisma.$disconnect();
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
 };
 
 main().catch((err) => {

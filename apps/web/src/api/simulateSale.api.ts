@@ -39,7 +39,73 @@ export type PendingRestore = {
   decreasedQuantity: number;
   createdAt?: string;
 };
-type RestoreResult = { transactionId: string; restoreTransactionId: string; restored: true };
+export type RestoreItemStockSummary = {
+  itemType: "PRODUCT" | "INGREDIENT";
+  itemId: string;
+  itemName: string;
+  unit: string;
+  stockBeforeRestore?: number;
+  currentAvailable: number;
+  minThreshold: number;
+  valid: boolean;
+  lowStock: boolean;
+  expiryRisk: boolean;
+  hasPendingPr: boolean;
+  hasApprovedOrSentPr: boolean;
+  hasActivePo: boolean;
+  decision: "SUFFICIENT" | "QUALIFIED" | "INCONSISTENT" | "DISCONTINUED";
+};
+export type RestoreAgentEvaluation = {
+  status: "SKIPPED_DISCONTINUED" | "STOCK_SUFFICIENT" | "NO_NEW_ANALYSIS" | "AGENT_DISABLED" | "DISPATCHED" | "VERIFICATION_FAILED";
+  sourceId: string;
+  batchId?: string;
+  hasOpenPurchaseRequest?: boolean;
+  hasApprovedOrPo?: boolean;
+  hasExpiryRisk?: boolean;
+  qualifiedCount?: number;
+  skippedCount?: number;
+  inconsistentCount?: number;
+  itemSummaries?: RestoreItemStockSummary[];
+  message: string;
+};
+export type RestoreResult = {
+  coveredTransactionIds?: string[];
+  transactionId: string;
+  restoreTransactionId: string;
+  productId: string;
+  inventoryId: string;
+  productName: string;
+  productSku?: string;
+  unit?: string;
+  productIsActive?: boolean;
+  stockKind?: "PRODUCT" | "INGREDIENT";
+  ingredientIds?: string[];
+  ledgerCount?: number;
+  decreasedQuantity: number;
+  stockBeforeRestore: number;
+  restoredStock: number;
+  restored: true;
+  agentEvaluation?: RestoreAgentEvaluation;
+};
+export type RestoreBatchFailure = {
+  transactionId: string;
+  statusCode: number;
+  error: string;
+};
+export type RestoreBatchResult = {
+  batchId: string;
+  requestedCount: number;
+  succeededCount: number;
+  failedCount: number;
+  totalRestoredQuantity: number;
+  ledgerCount: number;
+  restored: RestoreResult[];
+  failed: RestoreBatchFailure[];
+  affectedProductIds: string[];
+  affectedIngredientIds: string[];
+  agentEvaluation: RestoreAgentEvaluation;
+  durationMs: number;
+};
 
 const positiveInteger = (value: number) => Number.isSafeInteger(value) && value > 0;
 const sumItems = (days: SimulationDay[]) => days.reduce(
@@ -119,6 +185,14 @@ export const simulateSaleApi = {
     if (response.data?.success === false || result?.restored !== true ||
         result.transactionId !== transactionId || !result.restoreTransactionId) {
       throw new Error("Chưa xác minh được kết quả khôi phục. Cần tải lại và đối soát giao dịch.");
+    }
+    return result;
+  },
+  restoreSimulationBatch: async (payload: { transactionIds?: string[]; scenarioId?: string }): Promise<RestoreBatchResult> => {
+    const response = await apiClient.post("/simulate-sale/restore-batch", payload);
+    const result = unwrapApiData<RestoreBatchResult>(response.data);
+    if (response.data?.success === false || !result?.batchId || !Array.isArray(result.restored) || !Array.isArray(result.failed)) {
+      throw new Error("Chưa xác minh được kết quả khôi phục theo nhóm. Cần tải lại và đối soát giao dịch.");
     }
     return result;
   },

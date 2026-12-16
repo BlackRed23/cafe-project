@@ -21,9 +21,9 @@ import type { Inventory } from "../../types/inventory.types";
 import type { Order } from "../../types/order.types";
 import type { PurchaseRequest } from "../../types/purchaseRequest.types";
 
-import { asRecord, buildAgentNotification, timeOf, type Notification } from './agentNotification';
+import { asRecord, buildAgentNotification, isPrCreatedLog, timeOf, type Notification } from './agentNotification';
 
-const STORAGE_KEY = "admin_read_notifications";
+import { useAuth } from "../../contexts/AuthContext";
 
 function buildNotifications(
   lowStock: Inventory[],
@@ -32,14 +32,48 @@ function buildNotifications(
   orders: Order[]
 ): Notification[] {
   const items: Notification[] = [];
+  for (const order of orders) {
+    for (const op of order.operations ?? []) {
+      if (op.kind === "REMAKE" && op.status === "APPLIED") items.push({
+        id: `remake-${op.id}`, type: "new_order", title: "Đã pha lại món",
+        description: `Đơn #${order.id.slice(-8)} · ${op.reason}`,
+        link: `/admin/orders/${order.id}`, time: timeOf(op.createdAt),
+      });
+    }
+  }
 
   const seenAgentLogs = new Set<string>();
+  const prIdsFromAgent = new Set<string>();
   const filteredAgentLogs = [];
   for (const log of agentLogs) {
-    const key = log.action === 'BACKEND_LOW_STOCK_ALERT' || log.action === 'AGENT_INVENTORY_EVENT_ACCEPTED' || (log.action === 'AGENT_PENDING_PR_HELD' && asRecord(log.output)?.state === 'EXISTS') ? log.id : `${log.productId || log.ingredientId || 'none'}:${log.action || 'none'}:${log.reason || 'none'}:${log.purchaseRequestId || ''}`;
+    const isDirectRestoreAction = [
+      'SIMULATION_RESTORE_AGENT_SKIPPED',
+      'SIMULATION_RESTORE_STOCK_SUFFICIENT',
+      'SIMULATION_RESTORE_AGENT_DISABLED',
+      'SIMULATION_RESTORE_VERIFICATION_FAILED',
+    ].includes(log.action || '');
+    const isReconciliationAction = [
+      'PR_CANCEL_RECOMMENDED',
+      'PR_DECREASE_RECOMMENDED',
+      'PR_INCREASE_RECOMMENDED',
+      'PR_KEEP_RECOMMENDED',
+      'PR_CANCEL_CONFIRMED',
+      'PR_RECONCILIATION_STALE',
+    ].includes(log.action || '');
+    const out = asRecord(log.output);
+    const prId = String(out?.purchaseRequestId || log.purchaseRequestId || '');
+    const isPrCreated = isPrCreatedLog(log);
+    const key = isPrCreated && prId
+      ? `PR_CREATED:${prId}`
+      : isReconciliationAction
+        ? `${log.action}:${prId}:${String(out?.stateVersion || '')}:${String(out?.decision || '')}`
+        : isDirectRestoreAction || log.action === 'AGENT_ALERT_RECOVERY' || log.action === 'AGENT_SCAN_RECOVERY' || log.action === 'BACKEND_LOW_STOCK_ALERT' || log.action === 'AGENT_INVENTORY_EVENT_ACCEPTED' || (log.action === 'AGENT_PENDING_PR_HELD' && out?.state === 'EXISTS')
+          ? log.id
+          : `${log.productId || log.ingredientId || 'none'}:${log.action || 'none'}:${log.reason || 'none'}:${prId}`;
     if (!seenAgentLogs.has(key)) {
       seenAgentLogs.add(key);
       filteredAgentLogs.push(log);
+      if (isPrCreated && prId) prIdsFromAgent.add(prId);
     }
   }
 
@@ -70,13 +104,13 @@ function buildNotifications(
         id: `low-${inventory.id}`,
         type: "low_stock",
         title: "Tồn kho sắp hết",
-        description: `"${name}" chỉ còn ${inventory.quantity} đơn vị (ngưỡng tối thiểu: ${min})`,
+        description: `"${name}" còn ${inventory.availableStock ?? inventory.quantity} đơn vị khả dụng (ngưỡng tối thiểu: ${min})`,
         link: "/admin/inventory",
         time: "Vừa cập nhật",
       });
     });
 
-    pendingPRs.slice(0, 3).forEach((request) => {
+    pendingPRs.filter((request) => !prIdsFromAgent.has(request.id)).slice(0, 3).forEach((request) => {
       const name = request.product?.name || "Sản phẩm không rõ";
       items.push({
         id: `pr-${request.id}`,
@@ -159,6 +193,8 @@ const ICON_MAP = {
 };
 
 export const NotificationPanel: React.FC = () => {
+  const { user, isAdmin, isStaff } = useAuth();
+  const storageKey = `admin_read_notifications:${user?.role}:${user?.id}`;
   const [open, setOpen] = useState(false);
   const [apiNotifications, setApiNotifications] = useState<Notification[]>([]);
   const globalToast = useToast();
@@ -166,9 +202,10 @@ export const NotificationPanel: React.FC = () => {
   const lastLogId = useRef<string | null>(null);
   const lastAgentLogs = useRef<AgentLog[]>([]);
   const lastConnectionToastAt = useRef(0);
+  const toastedKeys = useRef<Set<string>>(new Set());
   const [readIds, setReadIds] = useState<Set<string>>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
+      const saved = localStorage.getItem(storageKey);
       return saved ? new Set(JSON.parse(saved)) : new Set();
     } catch {
       return new Set();
@@ -186,6 +223,8 @@ export const NotificationPanel: React.FC = () => {
   }, [open]);
 
   useEffect(() => {
+    if (!isAdmin && !isStaff) return;
+    let cancelled = false;
     let fetching = false;
     const fetchNotifications = async (isPolling = false) => {
       if (fetching) return;
@@ -194,12 +233,13 @@ export const NotificationPanel: React.FC = () => {
       try {
         const [inventoryResult, purchaseResult, logResult, orderResult] = await Promise.allSettled([
           inventoryApi.getLowStock(),
-          purchaseRequestsApi.getPurchaseRequests({ status: "PENDING" }),
-          agentLogsApi.getAgentLogs({ page: 1, limit: 20 }),
+          isAdmin ? purchaseRequestsApi.getPurchaseRequests({ status: "PENDING" }) : Promise.resolve([]),
+          isAdmin ? agentLogsApi.getAgentLogs({ page: 1, limit: 20 }) : Promise.resolve([]),
           ordersApi.getOrders(),
         ]);
 
-        if (logResult.status === "fulfilled") lastAgentLogs.current = logResult.value;
+        if (cancelled) return;
+        lastAgentLogs.current = isAdmin && logResult.status === "fulfilled" ? logResult.value : [];
         const agentLogs = lastAgentLogs.current;
         
         if (!isInitialMount.current && logResult.status === "fulfilled") {
@@ -208,6 +248,7 @@ export const NotificationPanel: React.FC = () => {
                 if (log.id === lastLogId.current) break;
                 newLogs.push(log);
             }
+            let hasNewPrCreated = false;
             newLogs.reverse().forEach(log => {
                 const reason = log.reason || "";
                 const result = log.result || "";
@@ -215,6 +256,47 @@ export const NotificationPanel: React.FC = () => {
                 const output = (log.output as { notification?: { title?: string; description?: string; productName?: string; batchCode?: string; daysLeft?: number } } | undefined) || {};
                 const notification = output.notification || {};
                 const pName = notification.productName || log.productName || "sản phẩm";
+                // Immediate restore outcomes are already toasted from the HTTP response on AdminSimulateSalePage.
+                if ([
+                  'SIMULATION_RESTORE_AGENT_SKIPPED',
+                  'SIMULATION_RESTORE_STOCK_SUFFICIENT',
+                  'SIMULATION_RESTORE_AGENT_DISABLED',
+                  'SIMULATION_RESTORE_VERIFICATION_FAILED',
+                ].includes(action)) {
+                    return;
+                }
+                if (isPrCreatedLog(log)) {
+                    const prId = String(asRecord(log.output)?.purchaseRequestId || log.purchaseRequestId || '');
+                    const toastKey = prId ? `PR_CREATED:${prId}` : `PR_CREATED:${log.id}`;
+                    if (toastedKeys.current.has(toastKey)) return;
+                    toastedKeys.current.add(toastKey);
+                    const notice = buildAgentNotification(log);
+                    if (notice) {
+                        hasNewPrCreated = true;
+                        if (notice.type === 'warning') globalToast.warning(notice.title, notice.description, notice.actionUrl);
+                        else globalToast.success(notice.title, notice.description, notice.actionUrl);
+                    }
+                    return;
+                }
+                if ([
+                  'PR_CANCEL_RECOMMENDED',
+                  'PR_DECREASE_RECOMMENDED',
+                  'PR_INCREASE_RECOMMENDED',
+                  'PR_KEEP_RECOMMENDED',
+                  'PR_CANCEL_CONFIRMED',
+                  'PR_RECONCILIATION_STALE'
+                ].includes(action)) {
+                    const notice = buildAgentNotification(log);
+                    if (notice) {
+                        if (action === 'PR_CANCEL_CONFIRMED') globalToast.success(notice.title, notice.description, notice.actionUrl);
+                        else if (action === 'PR_KEEP_RECOMMENDED') globalToast.info(notice.title, notice.description, notice.actionUrl);
+                        else globalToast.warning(notice.title, notice.description, notice.actionUrl);
+                    }
+                    return;
+                }
+                if (action === 'PR_RECONCILIATION_STARTED' || action === 'PR_RECONCILIATION_COMPLETED') {
+                    return;
+                }
                 if (action === 'AGENT_INVENTORY_EVENT_ACCEPTED' || (action === 'AGENT_PENDING_PR_HELD' && asRecord(log.output)?.state === 'EXISTS')) {
                     const notice = buildAgentNotification(log);
                     if (notice) {
@@ -263,6 +345,20 @@ export const NotificationPanel: React.FC = () => {
                     globalToast.warning("AI Agent Cảnh báo", `Thiếu nhà cung cấp cho sản phẩm ${pName}`);
                 }
             });
+            if (hasNewPrCreated) {
+                window.dispatchEvent(new CustomEvent("purchase-requests-updated"));
+                window.dispatchEvent(new CustomEvent("inventory-updated"));
+                window.dispatchEvent(new CustomEvent("agent-logs-updated"));
+            }
+        }
+
+        if (isInitialMount.current && logResult.status === "fulfilled") {
+            agentLogs.forEach(log => {
+                if (isPrCreatedLog(log)) {
+                    const prId = String(asRecord(log.output)?.purchaseRequestId || log.purchaseRequestId || '');
+                    if (prId) toastedKeys.current.add(`PR_CREATED:${prId}`);
+                }
+            });
         }
 
         if (agentLogs.length > 0) {
@@ -301,12 +397,15 @@ export const NotificationPanel: React.FC = () => {
     };
     window.addEventListener("refresh-notifications", handleRefresh);
     window.addEventListener("agent-logs-updated", handleRefresh);
+    window.addEventListener("admin:notifications-refresh", handleRefresh);
     return () => {
+      cancelled = true;
       clearInterval(interval);
       window.removeEventListener("refresh-notifications", handleRefresh);
       window.removeEventListener("agent-logs-updated", handleRefresh);
+      window.removeEventListener("admin:notifications-refresh", handleRefresh);
     };
-  }, [globalToast]);
+  }, [globalToast, isAdmin, isStaff]);
 
   const notifications = apiNotifications;
   const unreadCount = notifications.filter((notification) => !readIds.has(notification.id)).length;
@@ -314,13 +413,13 @@ export const NotificationPanel: React.FC = () => {
   const markAllRead = () => {
     const allIds = new Set(notifications.map((notification) => notification.id));
     setReadIds(allIds);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify([...allIds]));
+    localStorage.setItem(storageKey, JSON.stringify([...allIds]));
   };
 
   const markRead = (id: string) => {
     const next = new Set(readIds).add(id);
     setReadIds(next);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify([...next]));
+    localStorage.setItem(storageKey, JSON.stringify([...next]));
   };
 
   return (

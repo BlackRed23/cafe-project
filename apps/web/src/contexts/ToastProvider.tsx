@@ -4,6 +4,7 @@ import { CheckCircle, XCircle, AlertTriangle, Info, X } from "lucide-react";
 
 import type { Toast, ToastType } from "./ToastContextState";
 import { ToastContext } from "./ToastContextState";
+import { AuthContext } from "./AuthContextState";
 
 const ICONS = {
   success: <CheckCircle size={18} className="text-emerald-500 flex-shrink-0" />,
@@ -91,11 +92,13 @@ function ToastItem({
   );
 }
 
-const LOCAL_STORAGE_KEY = "admin_local_toasts";
-
 export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
+  const user = React.useContext(AuthContext)?.user;
+  const scope = user ? `${user.role}:${user.id}` : "guest";
+  const historyKey = `auth:history:${scope}`;
+  const floatingKey = `auth:floating:${scope}`;
   const [toastTarget, setToastTarget] = useState<HTMLElement>(() => document.body);
   React.useEffect(() => {
     // Native modal dialogs occupy the top layer; feedback must live inside them.
@@ -110,7 +113,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
   const [toasts, setToasts] = useState<Toast[]>(() => {
     try {
-      const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
+      const saved = sessionStorage.getItem(historyKey);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -119,9 +122,9 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const [floatingToasts, setFloatingToasts] = useState<Toast[]>(() => {
     try {
-      const saved = sessionStorage.getItem("floating_toasts");
+      const saved = sessionStorage.getItem(floatingKey);
       if (saved) {
-        sessionStorage.removeItem("floating_toasts");
+        sessionStorage.removeItem(floatingKey);
         return JSON.parse(saved);
       }
       return [];
@@ -131,8 +134,8 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({
   });
 
   React.useEffect(() => {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(toasts));
-  }, [toasts]);
+    sessionStorage.setItem(historyKey, JSON.stringify(toasts));
+  }, [historyKey, toasts]);
 
   const dismiss = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -141,10 +144,10 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({
   const dismissFloating = useCallback((id: string) => {
     setFloatingToasts((prev) => {
       const next = prev.filter((t) => t.id !== id);
-      sessionStorage.setItem("floating_toasts", JSON.stringify(next));
+      sessionStorage.setItem(floatingKey, JSON.stringify(next));
       return next;
     });
-  }, []);
+  }, [floatingKey]);
 
   const addToast = useCallback(
     (type: ToastType, title: string, message?: string, link?: string) => {
@@ -153,11 +156,11 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({
       setToasts((prev) => [...prev.slice(-49), t]); // Keep up to 50 in history
       setFloatingToasts((prev) => {
         const next = [...prev, t];
-        sessionStorage.setItem("floating_toasts", JSON.stringify(next));
+        sessionStorage.setItem(floatingKey, JSON.stringify(next));
         return next;
       }); // Show as floating
     },
-    []
+    [floatingKey]
   );
 
   const toast = useMemo(() => ({

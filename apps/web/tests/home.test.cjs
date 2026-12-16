@@ -103,41 +103,30 @@ test('Home passes original API-backed products to existing ProductCard and keeps
   assert.ok(nodes.some(node => node.type === Link && node.props.to === '/products'));
 });
 
-test('Home redirects unauthenticated cart actions with existing return URL and feedback', () => {
+test('Home navigates to product detail from cart action even when unauthenticated', () => {
   const { add, calls } = harness({ authenticated: false });
   add(product('one'));
   assert.equal(calls.adds.length, 0);
-  assert.equal(calls.warnings.length, 1);
-  assert.match(calls.warnings[0], /đăng nhập/);
-  assert.equal(calls.navigation[0][0], '/login');
-  assert.equal(calls.navigation[0][1].state.returnUrl, '/');
+  assert.equal(calls.warnings.length, 0);
+  assert.equal(calls.navigation[0][0], '/products/one');
 });
 
-test('Home blocks absent/zero stock and quantities already held in cart', () => {
+test('Home blocks absent/zero stock before navigating to product detail', () => {
   for (const value of [product('one', 0), product('one', 1, { inventory: undefined })]) {
     const { add, calls } = harness(); add(value);
     assert.equal(calls.adds.length, 0);
+    assert.equal(calls.navigation.length, 0);
     assert.match(calls.warnings[0], /hết hàng/);
   }
-  const value = product('one', 2);
-  const { add, calls } = harness({ items: [{ product: value, quantity: 2 }] });
-  add(value);
-  assert.equal(calls.adds.length, 0);
-  assert.match(calls.warnings[0], /bạn đã có 2/);
 });
 
-test('Home delegates one-unit addition and preserves cart rejection feedback', () => {
+test('Home navigates to product detail instead of directly adding to cart', () => {
   const value = product('one', 3);
-  for (const didAdd of [true, false]) {
-    const { add, calls } = harness({ didAdd, items: [{ product: value, quantity: 1 }] });
-    add(value);
-    assert.equal(calls.adds.length, 1);
-    assert.equal(calls.adds[0][0], value);
-    assert.equal(calls.adds[0][1], 1);
-    assert.equal(calls.navigation.length, 0);
-    assert.equal(calls.warnings.length, didAdd ? 0 : 1);
-    if (!didAdd) assert.match(calls.warnings[0], /Chỉ còn 2/);
-  }
+  const { add, calls } = harness({ items: [{ product: value, quantity: 1 }] });
+  add(value);
+  assert.equal(calls.adds.length, 0);
+  assert.equal(calls.warnings.length, 0);
+  assert.equal(calls.navigation[0][0], '/products/one');
 });
 
 test('Editorial sections use existing local coffee images and real menu navigation', () => {

@@ -19,7 +19,7 @@ const claimSchema = z.strictObject({
 });
 const denied = () => new HttpError(403, 'AGENT_READ_FORBIDDEN');
 
-const readSignedClaim = (req: Request): unknown => {
+const readSignedClaim = (req: Pick<Request, 'headers'>): unknown => {
     const secret = process.env.AGENT_INTERNAL_TOKEN;
     const token = req.headers['x-agent-read-attestation'];
     if (!secret || typeof token !== 'string' || token.length > 2048) throw denied();
@@ -34,7 +34,7 @@ const readSignedClaim = (req: Request): unknown => {
     return raw;
 };
 
-export const authorizeRestrictedAgentRead = async (req: Request, ingredientId: string) => {
+export const authorizeRestrictedAgentRead = async (req: Pick<Request, 'headers'>, ingredientId: string) => {
     const parsed = claimSchema.safeParse(readSignedClaim(req));
     if (!parsed.success) throw denied();
     const claim = parsed.data;
@@ -138,7 +138,7 @@ const productClaimSchema = z.strictObject({
     expiresAt: z.number().int()
 });
 
-export const authorizeRestrictedAgentProductRead = async (req: Request, productId: string) => {
+export const authorizeRestrictedAgentProductRead = async (req: Pick<Request, 'headers'>, productId: string) => {
     const parsed = productClaimSchema.safeParse(readSignedClaim(req));
     if (!parsed.success) throw denied();
     const claim = parsed.data;

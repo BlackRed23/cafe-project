@@ -56,13 +56,13 @@ export const findOrderByRequest = async (req: AuthenticatedRequest, res: Respons
 };
 
 export const listOrders = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-    const orders = await getAllOrders(req.query as OrderFiltersInput);
+    const orders = await getAllOrders(req.query as OrderFiltersInput, req.user);
     sendSuccess(res, 200, 'Get orders successfully.', { orders });
 };
 
 export const patchOrderStatus = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     if (!req.user) return sendError(res, 401, 'Authentication is required.');
-    const order = await updateOrderStatus(req.params.id, req.body as OrderStatusInput, req.user.id);
+    const order = await updateOrderStatus(req.params.id, req.body as OrderStatusInput, req.user.id, req.user.role === 'ADMIN');
 
     console.log(`\n📦 [CẬP NHẬT TRẠNG THÁI ĐƠN HÀNG] ID: ${order.id} | Trạng thái mới: ${order.status}\n`);
 
@@ -71,6 +71,6 @@ export const patchOrderStatus = async (req: AuthenticatedRequest, res: Response)
 
 export const confirmOrderPaymentHandler = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     if (!req.user) return sendError(res, 401, 'Authentication is required.');
-    const order = await confirmOrderPayment(req.params.id, req.body as ConfirmPaymentInput, req.user.id);
+    const order = await confirmOrderPayment(req.params.id, req.body as ConfirmPaymentInput, req.user.id, req.user.role === 'ADMIN');
     sendSuccess(res, 200, 'Đã xác nhận thanh toán thành công.', { order });
 };

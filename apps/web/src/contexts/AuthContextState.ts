@@ -8,7 +8,7 @@ interface AuthContextType {
   isAdmin: boolean;
   isStaff: boolean;
   loading: boolean;
-  login: (payload: LoginPayload) => Promise<void>;
+  login: (payload: LoginPayload) => Promise<User>;
   register: (payload: RegisterPayload) => Promise<void>;
   loginWithGoogle: (accessToken: string) => Promise<void>;
   logout: () => void;

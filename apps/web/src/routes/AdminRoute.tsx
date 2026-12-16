@@ -19,7 +19,10 @@ export const AdminRoute: React.FC<AdminRouteProps> = ({ children }) => {
   }
 
   if (!isAdmin && !isStaff) {
-    return <Navigate to="/products" replace />;
+    return <main className="mx-auto max-w-lg p-8 text-center" role="alert">
+      <p>Bạn không có quyền thực hiện chức năng này.</p>
+      <a className="underline" href="/products">Về trang sản phẩm</a>
+    </main>;
   }
 
   return <>{children}</>;

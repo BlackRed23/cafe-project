@@ -30,7 +30,7 @@ export const errorHandler = (error: Error & { status?: number }, _req: Request, 
     }
 
     if (error instanceof MulterError) {
-        const message = error.code === 'LIMIT_FILE_SIZE' ? 'Kích thước ảnh phải nhỏ hơn hoặc bằng 5MB.' : error.message;
+        const message = error.code === 'LIMIT_FILE_SIZE' ? 'Kích thước ảnh phải nhỏ hơn hoặc bằng 10 MB.' : error.message;
 
         sendError(res, 400, message);
         return;

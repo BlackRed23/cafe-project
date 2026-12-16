@@ -27,7 +27,9 @@ export const createPurchaseRequestSchema = z.object({
 });
 
 export const rejectPurchaseRequestSchema = z.object({
-    reason: z.string().trim().min(1, 'Reject reason is required.').max(1000, 'Reason must be at most 1000 characters.')
+    reason: z.string().trim().min(1, 'Reject reason is required.').max(1000, 'Reason must be at most 1000 characters.'),
+    proposalId: z.string().trim().min(1).max(120).optional(),
+    expectedStateVersion: z.string().regex(/^[a-f0-9]{64}$/).optional()
 });
 
 export const receivePurchaseRequestSchema = z.object({

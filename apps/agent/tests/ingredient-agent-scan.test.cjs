@@ -325,7 +325,9 @@ test('Case 2: IngredientBatch expiring within <= 3 days logs SCAN_INGREDIENT_CRI
     );
     assert.equal(expiryLogsFirst.length, 1);
     assert.equal(expiryLogsFirst[0].reason, 'CRITICAL_EXPIRY');
-    assert.equal(expiryLogsFirst[0].output.notification, undefined);
+    const notice = expiryLogsFirst[0].output.notification;
+    assert.deepEqual(Object.keys(notice).sort(), ['description', 'title']);
+    assert.match(notice.description, /MILK-EXP-02/);
     const storedExpiryLog = logs.find((entry) => entry.id === expiryLogsFirst[0].id);
     assert.equal(JSON.parse(storedExpiryLog.output).notification.actionUrl, '/admin/ingredients/ing-milk');
 

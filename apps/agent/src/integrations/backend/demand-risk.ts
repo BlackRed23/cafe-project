@@ -72,12 +72,15 @@ export async function fetchBackendRiskJson(url: URL, token: string): Promise<unk
     // Bounded service-token READ allowlist: demand/risk plus the independent
     // supplier catalog eligibility projection. Never allow arbitrary internal
     // paths, proposals, approvals, purchasing writes or supplier dispatches.
+    const isSnapshotRead = /^\/api\/agent\/internal\/inventory-analysis\/(packaged|prepared)\/snapshot$/.test(url.pathname);
     const allowedRead =
+        isSnapshotRead ||
         /^\/api\/agent\/internal\/purchase-draft-plan\/(INGREDIENT|PRODUCT)\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(url.pathname) ||
         /^\/api\/agent\/internal\/demand-risk\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/.test(url.pathname) ||
         /^\/api\/agent\/internal\/products\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}\/inventory-evidence$/.test(url.pathname) ||
         /^\/api\/agent\/internal\/ingredients\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}\/(open-purchase-requests|reconcile-purchase-demand)$/.test(url.pathname) ||
         /^\/api\/agent\/internal\/ingredients\/[A-Za-z0-9][A-Za-z0-9:_-]{0,119}\/supplier-eligibility$/.test(url.pathname);
+    const maxBytes = isSnapshotRead ? 524288 : 65536;
     if (!['127.0.0.1', 'localhost', 'api', 'cafe-api', 'host.docker.internal'].includes(url.hostname) ||
         !['http:', 'https:'].includes(url.protocol) || !allowedRead ||
         url.username || url.password || url.hash || !token) throw new Error('BACKEND_RISK_UNVERIFIED');
@@ -98,9 +101,9 @@ export async function fetchBackendRiskJson(url: URL, token: string): Promise<unk
             if (result.status !== 200 || !result.headers.get('content-type')?.includes('application/json')) {
                 throw new Error('BACKEND_RISK_UNVERIFIED');
             }
-            if (Number(result.headers.get('content-length') ?? 0) > 65536) throw new Error('BACKEND_RISK_UNVERIFIED');
+            if (Number(result.headers.get('content-length') ?? 0) > maxBytes) throw new Error('BACKEND_RISK_UNVERIFIED');
             const raw = await result.text();
-            if (Buffer.byteLength(raw, 'utf8') > 65536) throw new Error('BACKEND_RISK_UNVERIFIED');
+            if (Buffer.byteLength(raw, 'utf8') > maxBytes) throw new Error('BACKEND_RISK_UNVERIFIED');
             const data = JSON.parse(raw);
             diagnostic('JSON_READ');
             return data;

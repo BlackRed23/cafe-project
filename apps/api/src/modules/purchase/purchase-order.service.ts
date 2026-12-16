@@ -437,19 +437,77 @@ export const purchaseOrderService = {
                     r.supplierAssignmentHash !== hash(input)) throw new HttpError(409, 'Đã chọn nhà cung cấp cho phiếu này.');
                 return { request: r, replayed: true };
             }
-            if (r.status !== 'PENDING' || r.supplierId !== null ||
-                r.supplierHoldReason !== 'NO_ELIGIBLE_SUPPLIER') {
-                throw new HttpError(409, 'Chỉ phân công nhà cung cấp cho yêu cầu đang chờ bổ sung.');
+            const assignableHoldReasons = new Set([
+                'NO_ELIGIBLE_SUPPLIER',
+                'PRELIMINARY_NO_CONSUMPTION_HISTORY',
+                'PRELIMINARY_SUPPLY_VERIFICATION_REQUIRED'
+            ]);
+            const canAssign = r.status === 'PENDING' && (
+                (r.supplierId === null && r.supplierHoldReason === 'NO_ELIGIBLE_SUPPLIER') ||
+                (r.supplierHoldReason !== null && assignableHoldReasons.has(r.supplierHoldReason))
+            );
+            if (!canAssign) {
+                throw new HttpError(409, 'Chỉ phân công hoặc xác nhận nhà cung cấp cho yêu cầu đang chờ bổ sung/xác minh.');
             }
-            const ingredientIds = r.items.flatMap(i => i.ingredientId ? [i.ingredientId] : []);
+            const ingredientIds = [...new Set(r.items.flatMap(i => i.ingredientId ? [i.ingredientId] : []))];
             const supplier = await eligibleSupplier(tx, input.supplierId, ingredientIds);
             let total = zero;
             for (const item of r.items) {
-                const mapping = supplier.ingredients.find(m => m.ingredientId === item.ingredientId);
-                if (!mapping) throw new HttpError(409, 'Thiếu quy cách nhà cung cấp.');
-                const unitPrice = mapping.pricePerBaseUnit.mul(mapping.conversionQuantity).toDecimalPlaces(2);
-                await tx.purchaseRequestItem.update({ where: { id: item.id }, data: { unitPrice } });
-                total = total.add(unitPrice.mul(item.quantity));
+                if (item.ingredientId) {
+                    const mapping = supplier.ingredients.find(m => m.ingredientId === item.ingredientId);
+                    if (!mapping) throw new HttpError(409, 'Thiếu quy cách nhà cung cấp.');
+                    const unitPrice = mapping.pricePerBaseUnit.mul(mapping.conversionQuantity).toDecimalPlaces(2);
+                    await tx.purchaseRequestItem.update({ where: { id: item.id }, data: { unitPrice } });
+                    total = total.add(unitPrice.mul(item.quantity));
+                    continue;
+                }
+                const inventory = item.inventoryId
+                    ? await tx.inventory.findUnique({
+                        where: { id: item.inventoryId },
+                        include: { product: { select: { id: true, name: true, isActive: true, requiresRecipe: true, deletedAt: true, pendingDeleteUntil: true } } }
+                    })
+                    : item.productId
+                        ? await tx.inventory.findUnique({
+                            where: { productId: item.productId },
+                            include: { product: { select: { id: true, name: true, isActive: true, requiresRecipe: true, deletedAt: true, pendingDeleteUntil: true } } }
+                        })
+                        : null;
+                if (!inventory || (item.productId && item.productId !== inventory.productId))
+                    throw new HttpError(409, 'Dòng sản phẩm chưa có liên kết kho hợp lệ để gán nhà cung cấp.', 'PO_PRODUCT_INVENTORY_INVALID');
+                const product = inventory.product;
+                const prefix = supplier.name + ' — ' + product.name + ': ';
+                if (!product.isActive || product.requiresRecipe || product.deletedAt || product.pendingDeleteUntil)
+                    throw new HttpError(409, prefix + 'sản phẩm đóng gói không còn hoạt động hoặc đang chờ xóa.', 'PO_PRODUCT_UNAVAILABLE');
+                const mapping = await tx.supplierProduct.findUnique({
+                    where: { supplierId_productId: { supplierId: supplier.id, productId: product.id } }
+                });
+                if (!mapping) throw new HttpError(409, prefix + 'chưa có liên kết cung cấp sản phẩm.', 'PO_SUPPLIER_LINK_MISSING');
+                if (!mapping.purchaseUnit?.trim())
+                    throw new HttpError(409, prefix + 'chưa có đơn vị đặt hàng.', 'PO_PURCHASE_UNIT_MISSING');
+                if (mapping.conversionTargetUnit !== inventory.unit)
+                    throw new HttpError(409, prefix + 'đơn vị quy đổi phải là ' + inventory.unit + ' theo kho; hiện đang là ' +
+                        (mapping.conversionTargetUnit || 'chưa nhập') + '.', 'PO_CONVERSION_UNIT_MISMATCH');
+                const factor = mapping.conversionQuantity;
+                if (factor === null || !Number.isSafeInteger(factor) || factor <= 0 || factor > 2147483647)
+                    throw new HttpError(409, prefix + 'số lượng trong mỗi đơn vị đặt hàng phải là số nguyên dương hợp lệ.', 'PO_CONVERSION_QUANTITY_INVALID');
+                const purchaseUnit = mapping.purchaseUnit.trim();
+                if (normalizeUnitString(purchaseUnit) === normalizeUnitString(inventory.unit) || isKnownUnit(purchaseUnit)) {
+                    let standardValid = false;
+                    try { standardValid = getUnitConversionFactor(purchaseUnit, inventory.unit).eq(factor); } catch { /* incompatible units */ }
+                    if (!standardValid) throw new HttpError(409, prefix + 'quy cách không đúng quy đổi chuẩn giữa các đơn vị.', 'PO_CONVERSION_QUANTITY_INVALID');
+                }
+                if (!Number.isSafeInteger(mapping.minOrderQuantity) || mapping.minOrderQuantity <= 0)
+                    throw new HttpError(409, prefix + 'chưa có số lượng đặt tối thiểu hợp lệ.', 'PO_MOQ_INVALID');
+                if (!mapping.price.gt(0))
+                    throw new HttpError(409, prefix + 'thiếu giá nhập hợp lệ trong liên kết nhà cung cấp.', 'PO_PRICE_INVALID');
+                const adjustedQty = (item.quantity < mapping.minOrderQuantity || item.quantity % factor !== 0)
+                    ? Math.ceil(Math.max(item.quantity, mapping.minOrderQuantity) / factor) * factor
+                    : item.quantity;
+                await tx.purchaseRequestItem.update({
+                    where: { id: item.id },
+                    data: { unitPrice: mapping.price, quantity: adjustedQty }
+                });
+                total = total.add(mapping.price.mul(adjustedQty));
             }
             return { request: await tx.purchaseRequest.update({ where: { id },
                 data: { supplierId: supplier.id, supplierHoldReason: null, supplierAssignedById: actor.id,

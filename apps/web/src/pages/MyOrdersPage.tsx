@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ordersApi, getOrderErrorMessage } from "../api/orders.api";
 import { paymentsApi } from "../api/payments.api";
 import type { Order } from "../types/order.types";
@@ -228,7 +228,9 @@ export const MyOrdersPage: React.FC = () => {
                           Thanh toán lại
                         </Button>
                       )}
-                      <Badge status={order.paymentStatus} context="payment" />
+                      {!(order.status === "PENDING" && order.paymentStatus === "PENDING") && (
+                        <Badge status={order.paymentStatus} context="payment" />
+                      )}
                       <Badge status={order.status} context="order" />
                       <div className="text-slate-400">
                         {isExpanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
@@ -289,22 +291,51 @@ export const MyOrdersPage: React.FC = () => {
                           <Package size={12} /> Sản phẩm đặt mua
                         </h4>
                         <div className="bg-white border border-amber-900/5 rounded-2xl divide-y divide-amber-900/5 overflow-hidden shadow-sm">
-                          {order.items?.map((item) => (
-                            <div key={item.id} className="p-4 flex items-center justify-between text-sm">
-                              <div>
-                                <p className="font-bold text-slate-800">
-                                  {item.product?.name || item.Product?.name || "Sản phẩm"}
-                                </p>
-                                <p className="text-slate-400 text-xs mt-0.5 font-light">
-                                  Số lượng: {item.quantity}{" "}
-                                  {item.product?.unit || item.Product?.unit || "hộp"}
-                                </p>
+                          {order.items?.map((item) => {
+                            const productId =
+                              item.productId ||
+                              item.product_id ||
+                              item.product?.id;
+                            const itemName = item.product?.name || item.Product?.name || "Sản phẩm";
+                            const itemUnit = item.product?.unit || item.Product?.unit || "hộp";
+                            const lineTotal = formatCurrency((item.price || item.Price || 0) * item.quantity);
+
+                            if (productId) {
+                              return (
+                                <Link
+                                  key={item.id}
+                                  to={`/products/${encodeURIComponent(productId)}`}
+                                  className="group p-4 flex items-center justify-between text-sm hover:bg-amber-50/40 transition-colors cursor-pointer"
+                                >
+                                  <div>
+                                    <p className="font-bold text-slate-800 group-hover:text-amber-800 group-hover:underline transition-colors">
+                                      {itemName}
+                                    </p>
+                                    <p className="text-slate-400 text-xs mt-0.5 font-light">
+                                      Số lượng: {item.quantity} {itemUnit}
+                                    </p>
+                                  </div>
+                                  <span className="font-bold text-slate-800">
+                                    {lineTotal}
+                                  </span>
+                                </Link>
+                              );
+                            }
+
+                            return (
+                              <div key={item.id} className="p-4 flex items-center justify-between text-sm">
+                                <div>
+                                  <p className="font-bold text-slate-800">{itemName}</p>
+                                  <p className="text-slate-400 text-xs mt-0.5 font-light">
+                                    Số lượng: {item.quantity} {itemUnit}
+                                  </p>
+                                </div>
+                                <span className="font-bold text-slate-800">
+                                  {lineTotal}
+                                </span>
                               </div>
-                              <span className="font-bold text-slate-800">
-                                {formatCurrency((item.price || item.Price || 0) * item.quantity)}
-                              </span>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
 

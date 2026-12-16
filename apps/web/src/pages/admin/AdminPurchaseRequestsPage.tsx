@@ -134,7 +134,13 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
   };
 
   useEffect(() => {
-    return schedulePageLoad(fetchPRs);
+    const cleanup = schedulePageLoad(fetchPRs);
+    const handlePrUpdated = () => { void fetchPRs(); };
+    window.addEventListener("purchase-requests-updated", handlePrUpdated);
+    return () => {
+      cleanup?.();
+      window.removeEventListener("purchase-requests-updated", handlePrUpdated);
+    };
   }, []);
 
   const handleOpenModal = async () => {
@@ -351,9 +357,37 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
     },
     {
       header: "Trạng thái",
-      render: (pr: PurchaseRequest) => <div><Badge status={pr.status} />
-        {pr.mergedRequestId && <button type="button" className="block text-xs underline" onClick={() => navigate(`/admin/purchase-requests/${pr.mergedRequestId}`)}>Xem PR tổng hợp</button>}
-        {!!pr.sourceRequestIds?.length && <p className="text-xs">Tổng hợp từ {pr.sourceRequestIds.length} PR</p>}</div>,
+      render: (pr: PurchaseRequest) => {
+        const proposal = pr.status !== "REJECTED" && pr.reconciliationProposal && !pr.reconciliationProposal.isStale
+          ? pr.reconciliationProposal
+          : null;
+        const proposalMeta = proposal
+          ? proposal.decision === "CANCEL"
+            ? { label: "Đề xuất hủy yêu cầu", cls: "border-rose-300 bg-rose-50 text-rose-700" }
+            : proposal.decision === "DECREASE"
+              ? { label: "Đề xuất giảm lượng nhập", cls: "border-amber-300 bg-amber-50 text-amber-800" }
+              : proposal.decision === "INCREASE"
+                ? { label: "Đề xuất tăng lượng nhập", cls: "border-orange-300 bg-orange-50 text-orange-800" }
+                : proposal.decision === "KEEP"
+                  ? { label: "Giữ nguyên yêu cầu", cls: "border-emerald-200 bg-emerald-50 text-emerald-700" }
+                  : { label: "Cần đối soát yêu cầu", cls: "border-amber-300 bg-amber-50 text-amber-800" }
+          : null;
+        return (
+          <div className="flex flex-col gap-1">
+            <div><Badge status={pr.status} /></div>
+            {proposalMeta && (
+              <span
+                title={proposal?.reason}
+                className={`inline-flex w-fit rounded-full border px-2 py-0.5 text-[11px] font-semibold ${proposalMeta.cls}`}
+              >
+                {proposalMeta.label}
+              </span>
+            )}
+            {pr.mergedRequestId && <button type="button" className="block text-left text-xs underline" onClick={() => navigate(`/admin/purchase-requests/${pr.mergedRequestId}`)}>Xem PR tổng hợp</button>}
+            {!!pr.sourceRequestIds?.length && <p className="text-xs">Tổng hợp từ {pr.sourceRequestIds.length} PR</p>}
+          </div>
+        );
+      },
     },
     {
       header: "Người lập phiếu",

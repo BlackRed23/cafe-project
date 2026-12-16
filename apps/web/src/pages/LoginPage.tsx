@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useGoogleLogin, type TokenResponse } from "@react-oauth/google";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
@@ -39,7 +39,6 @@ const describeLoginError = (error: unknown, google = false): string => {
 export const LoginPage: React.FC = () => {
   const { login, loginWithGoogle } = useAuth();
   const toast = useToast();
-  const navigate = useNavigate();
   const location = useLocation();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -68,21 +67,12 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
 
     try {
-      await login({ email, password });
-      toast.success("Đăng nhập thành công.");
-
+      const user = await login({ email, password });
       const returnUrl = location.state?.returnUrl;
-      if (returnUrl) {
-        navigate(returnUrl);
-      } else {
-        const userStr = localStorage.getItem("user");
-        const user = userStr ? JSON.parse(userStr) : null;
-        if (user?.role === "ADMIN") {
-          navigate("/admin/dashboard");
-        } else {
-          navigate("/");
-        }
-      }
+      const home = user?.role === "ADMIN" || user?.role === "STAFF" ? "/admin/dashboard" : "/";
+      const target = typeof returnUrl === "string" && /^\/(?![/\\])/.test(returnUrl) ? returnUrl : home;
+      const destination = new URL(target, window.location.origin);
+      window.location.replace(destination.origin === window.location.origin ? destination.href : home);
     } catch (err: unknown) {
       const errorMessage = describeLoginError(err);
       toast.error("Đăng nhập thất bại", errorMessage);
@@ -115,6 +105,8 @@ export const LoginPage: React.FC = () => {
 
       {/* Form */}
       <form onSubmit={handleSubmit} className="auth-form" aria-busy={isLoading}>
+        {location.search === "?session=expired" &&
+          <p role="alert">Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.</p>}
         <Input
           label="Email"
           type="email"

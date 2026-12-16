@@ -45,7 +45,7 @@ export const getSalesHistory = async (input: { productId: string; from: string; 
     return result;
 };
 
-const toOrderDto = (order: OrderRecord, includeCost = false) => {
+const toOrderDto = (order: OrderRecord, includeCost = false, staffId?: string) => {
     const latestPayment = order.payments?.[0] ?? null;
 
     const totalCogs = order.items.reduce((sum, item) => sum + Number(item.totalCost || 0), 0);
@@ -81,8 +81,13 @@ const toOrderDto = (order: OrderRecord, includeCost = false) => {
         adjustedPayable: Number(order.totalAmount) + Number(order.adjustmentTotal ?? 0),
         additionalAmountDue: Math.max(Number(order.adjustmentTotal ?? 0), 0),
         refundDue: Math.max(-Number(order.adjustmentTotal ?? 0), 0),
-        operations: order.operations ?? [],
-        itemHistory: order.items.map(item => ({ id: item.id, productId: item.productId, recipeId: item.recipeId,
+        canRemake: Boolean(staffId && !includeCost && order.operations?.some(op => op.kind === 'STATUS' &&
+            op.status === 'APPLIED' && op.actorId === staffId && (op.payload as { to?: string } | null)?.to === 'PREPARING')),
+        operations: (order.operations ?? []).filter(op => includeCost || (staffId &&
+            (op.kind !== 'REMAKE' || op.actorId === staffId))),
+        itemHistory: order.items.filter(item => includeCost || item.attemptType !== 'REMAKE' ||
+            (staffId && order.operations?.some(op => op.actorId === staffId && op.kind === 'REMAKE' &&
+                op.replacementItemId === item.id))).map(item => ({ id: item.id, productId: item.productId, recipeId: item.recipeId,
             recipeVersion: item.recipeVersion, price: Number(item.price), quantity: item.quantity,
             originalItemId: item.originalItemId, attemptType: item.attemptType, replacedAt: item.replacedAt,
             consumptionStatus: item.consumptionStatus })),
@@ -271,15 +276,15 @@ export const getMyOrders = async (userId: string): Promise<OrderDto[]> => {
     return (await orderRepository.findByUser(userId)).map((o) => toOrderDto(o, false));
 };
 
-export const getAllOrders = async (filters: OrderFiltersInput): Promise<OrderDto[]> => {
-    return (await orderRepository.findMany(filters)).map((o) => toOrderDto(o, true));
+export const getAllOrders = async (filters: OrderFiltersInput, viewer?: JwtUserPayload): Promise<OrderDto[]> => {
+    return (await orderRepository.findMany(filters)).map((o) => toOrderDto(o, viewer?.role === 'ADMIN', viewer?.role === 'STAFF' ? viewer.id : undefined));
 };
 
 export const getOrderById = async (id: string, user: JwtUserPayload): Promise<OrderDto> => {
     const order = await ensureOrderExists(id);
     assertCanView(order, user);
-    const includeCost = user.role === 'ADMIN' || user.role === 'STAFF';
-    return toOrderDto(order, includeCost);
+    const includeCost = user.role === 'ADMIN';
+    return toOrderDto(order, includeCost, user.role === 'STAFF' ? user.id : undefined);
 };
 
 /**
@@ -288,7 +293,7 @@ export const getOrderById = async (id: string, user: JwtUserPayload): Promise<Or
 export const confirmOrderPayment = async (
     id: string,
     input: ConfirmPaymentInput,
-    userId: string
+    userId: string, includeCost = false
 ): Promise<OrderDto> => {
     const order = await ensureOrderExists(id);
 
@@ -316,10 +321,10 @@ export const confirmOrderPayment = async (
         }
     }).catch(() => {});
 
-    return toOrderDto(updatedOrder, true);
+    return toOrderDto(updatedOrder, includeCost, userId);
 };
 
-export const updateOrderStatus = async (id: string, input: OrderStatusInput, userId: string): Promise<OrderDto> => {
+export const updateOrderStatus = async (id: string, input: OrderStatusInput, userId: string, includeCost = false): Promise<OrderDto> => {
     const order = await ensureOrderExists(id);
     if (input.expectedVersion !== undefined && input.expectedVersion !== order.version) throw new HttpError(409, 'Order version changed.');
     const nextStatus = normalizeStatus(input.status);
@@ -358,7 +363,7 @@ export const updateOrderStatus = async (id: string, input: OrderStatusInput, use
 
         }
 
-        return toOrderDto(updatedOrder, true);
+        return toOrderDto(updatedOrder, includeCost, userId);
     } catch (error) {
         throw normalizeOrderError(error, 'Không thể cập nhật trạng thái đơn hàng.');
     }

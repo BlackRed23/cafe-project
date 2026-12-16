@@ -12,6 +12,7 @@ import {
     storeOrder
 } from './order.controller';
 import { confirmPaymentSchema, createOrderSchema, orderStatusSchema, orderOperationSchema, approveOperationSchema, editItemsSchema, prepareItemSchema } from './order.validator';
+import { scanCommittedBusinessEvent } from '../agent/agent.client';
 import { requestOrderOperation, approveOrderOperation, editOrderItems, prepareReplacementItem } from './order-operations';
 import { sendSuccess } from '../../common/response';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
@@ -26,7 +27,11 @@ router.get('/:id', authenticate, asyncHandler(findOrder));
 router.post('/:id/operations', authenticate, requireRole(['ADMIN', 'STAFF']), validateBody(orderOperationSchema),
     asyncHandler(async (req: AuthenticatedRequest, res) => {
         const operation = await requestOrderOperation(req.params.id, req.body, req.user!);
-        sendSuccess(res, 201, 'Operation requested.', { operation });
+        if (operation.kind === 'REMAKE' && operation.status === 'APPLIED') {
+            void scanCommittedBusinessEvent('ORDER_STOCK_CONSUMED', 'remake:' + operation.id, req.user!.id)
+                .catch(() => console.warn('[REMAKE_SCAN_FAILED]', operation.id));
+        }
+        sendSuccess(res, 201, 'Operation recorded.', { operation });
     }));
 router.post('/:id/operations/:operationId/approve', authenticate, requireRole(['ADMIN']), validateBody(approveOperationSchema),
     asyncHandler(async (req: AuthenticatedRequest, res) => {

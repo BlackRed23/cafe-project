@@ -107,7 +107,7 @@ purchaseOrderRoutes.post('/:id/invoices/reconcile', ...adminOnly, validateBody(p
         sendSuccess(res, 201, 'Đã đối soát hóa đơn; không tự xác nhận thanh toán.',
             await purchaseOrderService.reconcileInvoice(req.params.id!, req.body, req.user!))));
 
-router.get('/', ...canView, asyncHandler(listPurchaseRequests));
+router.get('/', ...adminOnly, asyncHandler(listPurchaseRequests));
 router.post('/sourcing-holds', ...adminOnly, validateBody(purchasingHoldSchema),
     asyncHandler(async (req: AuthenticatedRequest, res) =>
         sendSuccess(res, 201, 'Đã giữ yêu cầu mua hàng chờ tìm nhà cung cấp, chưa lập PO.',
@@ -153,7 +153,7 @@ router.post('/:id/select-supplier', ...adminOnly, validateBody(poSelectSupplierS
 router.get('/:id/po-readiness', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) =>
     sendSuccess(res, 200, 'Đã kiểm tra điều kiện lập đơn mua.',
         await purchaseOrderService.checkCreate(req.params.id!, req.user!))));
-router.get('/:id', ...canView, asyncHandler(findPurchaseRequest));
+router.get('/:id', ...adminOnly, asyncHandler(findPurchaseRequest));
 router.post('/', ...adminOnly, validateBody(createPurchaseRequestSchema), asyncHandler(storePurchaseRequest));
 router.patch('/:id/approve', ...adminOnly, asyncHandler(approvePurchaseRequest));
 router.patch('/:id/reject', ...adminOnly, validateBody(rejectPurchaseRequestSchema), asyncHandler(rejectPurchaseRequest));

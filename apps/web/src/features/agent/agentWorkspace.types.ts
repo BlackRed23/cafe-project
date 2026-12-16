@@ -45,6 +45,33 @@ export interface AuditPage {
   pagination: { page: number; limit: number; total: number; totalPages: number } | null;
 }
 
+export interface ToolBusinessSummary {
+  toolName: string;
+  status: 'VERIFIED' | 'MISSING_DATA' | 'BLOCKED' | 'FAILED' | 'NOT_EXECUTED';
+  resultSummary: string | null;
+  reasonCode: string | null;
+  originalReasonCode: string | null;
+  evidenceVerified: boolean;
+}
+
+export type BusinessRunStatusCode =
+  | 'NO_PURCHASE_NEEDED'
+  | 'MISSING_SUPPLIER'
+  | 'MISSING_FORECAST_DATA'
+  | 'EXISTING_PR_SUFFICIENT'
+  | 'EXISTING_PR_RECONCILE'
+  | 'PROPOSAL_CREATED'
+  | 'AWAITING_ADMIN_REVIEW'
+  | 'LLM_INTERRUPTED'
+  | 'TECHNICAL_FAILURE'
+  | 'READONLY_COMPLETED';
+
+export interface BusinessRunStatus {
+  code: BusinessRunStatusCode;
+  label: string;
+  category: 'BUSINESS' | 'TECHNICAL';
+}
+
 /** Historical, server-projected Graph audit; no raw prompts or tool payloads. */
 export interface WorkflowRunEvidence {
   graphId: string;
@@ -60,7 +87,9 @@ export interface WorkflowRunEvidence {
   inventoryObservationOnly?: boolean;
   inventoryVerified?: boolean;
   completion?: { stage: string; tool: string | null; reason: string;
-    reasonCode: string | null; state: 'completed' | 'held' };
+    reasonCode: string | null; originalReasonCode?: string | null; state: 'completed' | 'held' };
+  businessStatus?: BusinessRunStatus;
+  toolSummaries?: ToolBusinessSummary[];
   productEvidence?: Array<{ productId: string; inventoryId: string;
     physical: number; reserved: number; available: number; usable: number;
     minThreshold: number; unit: string; expired: number; batchCount: number;
@@ -76,7 +105,8 @@ export interface WorkflowRunEvidence {
   findings: string[];
   stockoutBeforeLeadTime?: boolean;
   events: Array<{ order: number; at: string; title: string; description: string; state: 'recorded' | 'held' | 'verified';
-    tool: string | null; toolName?: string | null; reason: string | null; attempt: number | null; durationMs: number | null;
+    tool: string | null; toolName?: string | null; reason: string | null; originalReasonCode?: string | null;
+    attempt: number | null; durationMs: number | null;
     plannedTools: string[]; verifiedRead: boolean }>;
   selectedTool: string | null;
   llmReadVerified: boolean;

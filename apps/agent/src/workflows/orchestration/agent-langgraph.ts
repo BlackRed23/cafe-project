@@ -82,6 +82,15 @@ export type AgentGraphEvent = {
     d4Step?: {
         stepId: string; tool: string; result: string; attempt: number;
         sanitizedInput: Record<string, string>;
+        businessFacts?: {
+            available?: number; reserved?: number; baseUnit?: string;
+            batchCount?: number; nonEmptyBatchCount?: number;
+            supplierCount?: number;
+            quantity?: number; packs?: number; purchaseUnit?: string;
+            openRequestCount?: number;
+            decision?: string; grossDemandBase?: string | null;
+            outstandingBase?: string | null; deltaBase?: string | null;
+        };
         evidence: { validated: boolean; status: string; mode: string; version: string;
             attempts: number; durationMs: number; durable: false };
     };
@@ -273,7 +282,7 @@ const State = Annotation.Root({
     d4Observations: Annotation<Record<string, ToolOutcome>>({
         reducer: (_left, right) => right, default: () => ({})
     }),
-    d4ReplanCount: Annotation<number>({ reducer: (_left, right) => right, default: () => 0 }),
+    d4ReplanCount: Annotation<D4Plan['replanCount']>({ reducer: (_left, right) => right, default: () => 0 }),
     inventoryAnalysisDraft: Annotation<{
         evidence: InventoryAnalysisEvidence[];
         candidateFindings: CandidateFindingInput[];
@@ -353,8 +362,32 @@ const errorCode = (error: unknown): string => {
     return 'UNVERIFIED_OPERATION'; // no raw LLM/provider/error strings in audit
 };
 
+function routeIntake({ request, proposalReference, errorCode }: GraphState) {
+    if (errorCode) return 'audit';
+    if (request.purpose === 'PACKAGED_INVENTORY_ANALYSIS' || request.purpose === 'PREPARED_INVENTORY_ANALYSIS') {
+        return 'inventory_analysis_purpose';
+    }
+    if (request.purchaseFlow && request.mode === 'RESUME' && proposalReference) return 'd4_proposal_observe';
+    if (request.proposalReview && !request.jointReview) return 'backend_proposal_review';
+    if (!request.productIds?.length) return 'data_collector';
+    return request.inventoryObservationOnly ? 'inventory_observation' : 'product_collector';
+}
+
 /** No automatic approver identity, privileged execution, supplier purchase, or external I/O. */
 export function compileAgentLangGraph(ops: Operations) {
+    function routePlanning(state: GraphState) {
+        if (state.errorCode) return 'audit';
+        if (state.request.d4Intelligence && ops.d4Context && ops.registryCapabilities) return 'd4_planning';
+        return 'conditional_route';
+    }
+
+    function routeAnalysis(state: GraphState, failure = state.errorCode) {
+        if (failure === 'STOCKTAKE_UNCERTAIN' && ops.stocktakeScenarioSource &&
+            state.perception.length === 1 && state.request.readTools?.length === 2) return 'stocktake_scenario_analysis';
+        if (failure) return 'audit';
+        return ops.risk ? 'backend_demand_risk' : routePlanning(state);
+    }
+
     async function emit(
         state: GraphState, node: string, edge: string, status: string,
         code?: string, execution?: Execution, tool?: string, approvalBoundary?: ProposalReviewObservation
@@ -370,10 +403,7 @@ export function compileAgentLangGraph(ops: Operations) {
         .addNode('intake', async state => {
             try {
                 await ops.authorize(state.request.actorId, 'agent.run');
-                return { ...await emit(state, 'intake',
-                    state.request.proposalReview && !state.request.jointReview ?
-                        'backend_proposal_review' : state.request.productIds?.length ?
-                            (state.request.inventoryObservationOnly ? 'inventory_observation' : 'product_collector') : 'data_collector', 'AUTHORIZED') };
+                return { ...await emit(state, 'intake', routeIntake(state), 'AUTHORIZED') };
             } catch (error) {
                 return { ...await emit(state, 'intake', 'audit', 'DENIED', errorCode(error)),
                     status: 'HELD_POLICY' as const, errorCode: errorCode(error) };
@@ -757,16 +787,12 @@ export function compileAgentLangGraph(ops: Operations) {
                         return !context || row.available !== context.availableQuantity ||
                             row.sourceVersion !== String(context.rowVersion + 1);
                     }))) throw new Error('STALE_CONTEXT');
-                return { ...await emit(state, 'inventory_analysis', 'conditional_route', 'ANALYSIS_VERIFIED'),
+                return { ...await emit(state, 'inventory_analysis', routeAnalysis(state), 'ANALYSIS_VERIFIED'),
                     recommendations: data, classifications: [
                         data.some(row => Number(row.recommendedBaseQuantity) > 0) ? 'LOW_STOCK' : 'NO_SHORTAGE'
                     ] };
             } catch (error) {
-                const stocktakeRead = errorCode(error) === 'STOCKTAKE_UNCERTAIN' &&
-                    Boolean(ops.stocktakeScenarioSource) && state.perception.length === 1 &&
-                    state.request.readTools?.length === 2;
-                return { ...await emit(state, 'inventory_analysis',
-                    stocktakeRead ? 'stocktake_scenario_analysis' : 'audit',
+                return { ...await emit(state, 'inventory_analysis', routeAnalysis(state, errorCode(error)),
                     'ANALYSIS_REJECTED', errorCode(error)),
                     status: 'HELD_POLICY' as const, errorCode: errorCode(error) };
             }
@@ -860,6 +886,7 @@ export function compileAgentLangGraph(ops: Operations) {
                 }
                 const capabilities = ops.registryCapabilities();
                 const plan = buildD4Plan(context, capabilities);
+                plan.replanCount = state.d4ReplanCount;
                 if (!plan.steps.length || plan.steps.length > 10 || plan.steps.some(step =>
                     !capabilities.some(c => c.name === step.tool && c.version === step.version &&
                         c.bound && c.mode === 'BACKEND'))) {
@@ -972,6 +999,54 @@ export function compileAgentLangGraph(ops: Operations) {
                         return { trace: events, d4Observations: outcomes,
                             status: 'HELD_POLICY' as const, errorCode: 'TOOL_NOT_AVAILABLE' };
                     }
+                    const extractFacts = (): NonNullable<AgentGraphEvent['d4Step']>['businessFacts'] => {
+                        if (!outcome?.ok || !outcome.evidence.validated) return undefined;
+                        const out = outcome.output;
+                        if (step.tool === 'getIngredientAvailability' && out && typeof out === 'object') {
+                            const r = out as { available?: unknown; reserved?: unknown; baseUnit?: unknown };
+                            if (typeof r.available === 'number' && typeof r.reserved === 'number' && typeof r.baseUnit === 'string') {
+                                return { available: r.available, reserved: r.reserved, baseUnit: r.baseUnit };
+                            }
+                        }
+                        if (step.tool === 'getIngredientBatches' && out && typeof out === 'object') {
+                            const r = out as { batches?: unknown };
+                            if (Array.isArray(r.batches)) {
+                                const nonEmpty = r.batches.filter(b => b && typeof b === 'object' &&
+                                    typeof (b as { quantityRemaining?: unknown }).quantityRemaining === 'number' &&
+                                    (b as { quantityRemaining: number }).quantityRemaining > 0).length;
+                                return { batchCount: r.batches.length, nonEmptyBatchCount: nonEmpty };
+                            }
+                        }
+                        if (step.tool === 'findIngredientSuppliers' && Array.isArray(out)) {
+                            return { supplierCount: out.length };
+                        }
+                        if (step.tool === 'calculateReorderQuantity' && out && typeof out === 'object') {
+                            const r = out as { quantity?: unknown; packs?: unknown; purchaseUnit?: unknown; baseUnit?: unknown };
+                            if (typeof r.quantity === 'number' && typeof r.packs === 'number' &&
+                                typeof r.purchaseUnit === 'string' && typeof r.baseUnit === 'string') {
+                                return { quantity: r.quantity, packs: r.packs, purchaseUnit: r.purchaseUnit, baseUnit: r.baseUnit };
+                            }
+                        }
+                        if (step.tool === 'getOpenPurchaseRequests' && out && typeof out === 'object') {
+                            const r = out as { items?: unknown };
+                            if (Array.isArray(r.items)) {
+                                return { openRequestCount: new Set(r.items.map(i => (i as { requestId?: string })?.requestId).filter(Boolean)).size };
+                            }
+                        }
+                        if (step.tool === 'reconcilePurchaseDemand' && out && typeof out === 'object') {
+                            const r = out as { decision?: unknown; grossDemandBase?: unknown; outstandingBase?: unknown; deltaBase?: unknown; baseUnit?: unknown };
+                            if (typeof r.decision === 'string' && typeof r.baseUnit === 'string') {
+                                return {
+                                    decision: r.decision, baseUnit: r.baseUnit,
+                                    grossDemandBase: typeof r.grossDemandBase === 'string' ? r.grossDemandBase : null,
+                                    outstandingBase: typeof r.outstandingBase === 'string' ? r.outstandingBase : null,
+                                    deltaBase: typeof r.deltaBase === 'string' ? r.deltaBase : null
+                                };
+                            }
+                        }
+                        return undefined;
+                    };
+                    const businessFacts = extractFacts();
                     const proof: AgentGraphEvent = { node: 'd4_registry_execution',
                         edge: outcome.ok ? 'd4_registry_execution' : 'd4_evaluation',
                         status: outcome.ok ? 'REGISTERED_READ_VERIFIED' : 'REGISTERED_READ_FAILED',
@@ -980,6 +1055,7 @@ export function compileAgentLangGraph(ops: Operations) {
                         ...(outcome.ok ? {} : { code: outcome.error }),
                         d4Step: { stepId: step.id, tool: step.tool,
                             sanitizedInput: step.input,
+                            ...(businessFacts ? { businessFacts } : {}),
                             result: outcome.ok ? 'VALIDATED' : outcome.error, attempt,
                             evidence: {
                                 validated: outcome.evidence.validated,
@@ -1103,7 +1179,7 @@ export function compileAgentLangGraph(ops: Operations) {
                 return outcome && !outcome.ok && outcome.evidence.mode === 'BACKEND' &&
                     ['TIMEOUT', 'BACKEND_FAILURE'].includes(outcome.error);
             });
-            if (failed.length && state.d4ReplanCount < 1 && ops.registryCapabilities) {
+            if (failed.length && state.d4ReplanCount === 0 && ops.registryCapabilities) {
                 const blockedIds = new Set(failed.map(step => step.id));
                 for (const step of state.d4Plan.steps) {
                     if (step.dependsOn.some(dependency => blockedIds.has(dependency))) blockedIds.add(step.id);
@@ -1111,18 +1187,19 @@ export function compileAgentLangGraph(ops: Operations) {
                 const blocked = new Set<string>(state.d4Plan.steps
                     .filter(step => blockedIds.has(step.id)).map(step => step.tool));
                 const alternate = ops.registryCapabilities().filter(cap => !blocked.has(cap.name));
+                let next: D4Plan | undefined;
                 try {
-                    const next = buildD4Plan(state.d4Context, alternate);
+                    next = buildD4Plan(state.d4Context, alternate);
+                } catch { /* No verified alternative. Evaluate current observations. */ }
+                if (next && next.steps.length && next.steps.length <= 10 &&
+                    JSON.stringify(next.steps) !== JSON.stringify(state.d4Plan.steps)) {
                     next.replanCount = 1;
-                    if (next.steps.length && next.steps.length <= 10 &&
-                        JSON.stringify(next.steps) !== JSON.stringify(state.d4Plan.steps)) {
-                        const proof: AgentGraphEvent = { node: 'd4_replanning', edge: 'd4_registry_execution',
-                            status: 'REVISED_FOR_TOOL_FAILURE', at: new Date(ops.now()).toISOString(),
-                            d4Plan: next };
-                        await ops.checkpoint(proof);
-                        return { trace: [proof], d4Plan: next, d4ReplanCount: state.d4ReplanCount + 1 };
-                    }
-                } catch { /* No verified alternative; produce REVIEW_REQUIRED instead. */ }
+                    const proof: AgentGraphEvent = { node: 'd4_replanning', edge: 'd4_registry_execution',
+                        status: 'REVISED_FOR_TOOL_FAILURE', at: new Date(ops.now()).toISOString(),
+                        d4Plan: next };
+                    await ops.checkpoint(proof);
+                    return { trace: [proof], d4Plan: next, d4ReplanCount: next.replanCount };
+                }
             }
             const recommendation = evaluateD4Plan(state.d4Context, state.d4Plan, state.d4Observations);
             const scenarioEvents: AgentGraphEvent[] = [];
@@ -1319,10 +1396,6 @@ export function compileAgentLangGraph(ops: Operations) {
                     });
                 }
                 const events: AgentGraphEvent[] = [];
-                for (const code of all.length ? all : ['NO_ALERTS']) {
-                    events.push(...(await emit(state, 'backend_demand_risk',
-                        'conditional_route', 'BACKEND_READ_REVIEW_ONLY', code)).trace);
-                }
                 // Backend provides observations, not merchant-approved purchase
                 // authority. Any active stocktake/inbound/request/aggregate anomaly
                 // blocks planning and still persists the complete reason.
@@ -1333,6 +1406,10 @@ export function compileAgentLangGraph(ops: Operations) {
                     'EXPIRED_STOCK_PRESENT', 'UNKNOWN_EXPIRY_LOT',
                     'NON_AVAILABLE_LOT_PRESENT', 'NEAR_EXPIRY_FEFO',
                     'DEMAND_DORMANT_REVIEW'].includes(code));
+                const edge = held ? 'audit' : routePlanning(state);
+                for (const code of all.length ? all : ['NO_ALERTS']) {
+                    events.push(...(await emit(state, 'backend_demand_risk', edge, 'BACKEND_READ_REVIEW_ONLY', code)).trace);
+                }
                 if (held) {
                     events.push(...(await emit(state, 'backend_demand_risk',
                         'audit', 'POLICY_HOLD', pendingStocktake ? 'STOCKTAKE_UNCERTAIN' : 'BACKEND_RISK_UNVERIFIED')).trace);
@@ -1937,13 +2014,7 @@ export function compileAgentLangGraph(ops: Operations) {
         })
         .addNode('audit', async state => ({ ...await emit(state, 'audit', END, 'CHECKPOINTED') }))
         .addEdge(START, 'intake')
-        .addConditionalEdges('intake', s => s.errorCode ? 'audit' :
-            (s.request.purpose === 'PACKAGED_INVENTORY_ANALYSIS' || s.request.purpose === 'PREPARED_INVENTORY_ANALYSIS')
-                ? 'inventory_analysis_purpose' :
-            s.request.purchaseFlow && s.request.mode === 'RESUME' && s.proposalReference
-                ? 'd4_proposal_observe' :
-            s.request.proposalReview && !s.request.jointReview ? 'backend_proposal_review' :
-                s.request.productIds?.length ? (s.request.inventoryObservationOnly ? 'inventory_observation' : 'product_collector') : 'data_collector')
+        .addConditionalEdges('intake', routeIntake)
         .addConditionalEdges('inventory_analysis_purpose', s => s.errorCode ? 'audit' : 'evidence_verification')
         .addEdge('evidence_verification', 'audit')
         .addEdge('backend_proposal_review', 'audit')
@@ -1960,23 +2031,16 @@ export function compileAgentLangGraph(ops: Operations) {
             s.errorCode ? 'audit' : s.request.productIds?.length ? 'product_analysis' :
                 s.request.purchasePlanning ? 'purchase_planning' : 'audit')
         .addEdge('purchase_planning', 'audit')
-        .addConditionalEdges('inventory_analysis', s =>
-            s.errorCode === 'STOCKTAKE_UNCERTAIN' && ops.stocktakeScenarioSource &&
-            s.perception.length === 1 && s.request.readTools?.length === 2
-                ? 'stocktake_scenario_analysis' : s.errorCode ? 'audit' :
-            ops.risk ? 'backend_demand_risk' :
-                s.request.d4Intelligence && ops.d4Context && ops.registryCapabilities
-                    ? 'd4_planning' : 'conditional_route')
+        .addConditionalEdges('inventory_analysis', state => routeAnalysis(state))
         .addEdge('stocktake_scenario_analysis', 'audit')
-        .addConditionalEdges('backend_demand_risk', s =>
-            s.errorCode === 'STOCKTAKE_UNCERTAIN' ? 'audit' :
-            s.request.d4Intelligence && ops.d4Context && ops.registryCapabilities
-                ? 'd4_planning' : s.errorCode ? 'audit' : 'conditional_route')
+        .addConditionalEdges('backend_demand_risk', routePlanning)
         .addConditionalEdges('d4_planning', s => s.errorCode
             ? 'audit' : 'd4_registry_execution')
         .addConditionalEdges('d4_registry_execution', s => s.errorCode ? 'audit' : 'd4_evaluation')
-        .addConditionalEdges('d4_evaluation', s => s.d4Recommendation
-            ? 'd4_recommendation' : s.d4ReplanCount > 0 ? 'd4_registry_execution' : 'audit')
+        .addConditionalEdges('d4_evaluation', state => {
+            if (state.errorCode) return 'audit';
+            return state.d4Recommendation ? 'd4_recommendation' : 'd4_registry_execution';
+        })
         .addConditionalEdges('d4_recommendation', s => s.request.purchaseFlow &&
             s.d4Recommendation?.status === 'REVIEW_CANDIDATE' && !s.errorCode
                 ? 'd4_proposal_create' : 'audit')

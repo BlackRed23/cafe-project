@@ -293,12 +293,13 @@ function harness(admin, api, order) {
   return { render, click, field, check, submit, messages, SalesItemEditor };
 }
 const prepared = {
+  canRemake: true,
   id: "o",
   status: "PREPARING",
   stockDeductedAt: "now",
   version: 3,
   items: [
-    { id: "old", productId: "p", quantity: 1, consumptionStatus: "COMMITTED" },
+    { id: "old", recipeId: "recipe", productId: "p", quantity: 1, consumptionStatus: "COMMITTED" },
   ],
   operations: [
     { id: "op", status: "REQUESTED", kind: "CANCEL", reason: "cancel" },

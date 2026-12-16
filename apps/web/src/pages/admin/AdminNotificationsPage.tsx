@@ -37,21 +37,25 @@ import { purchaseRequestsApi } from "../../api/purchaseRequests.api";
 import { agentLogsApi } from "../../api/agentLogs.api";
 import { ordersApi } from "../../api/orders.api";
 import { Loading } from "../../components/common/Loading";
-import { buildAgentNotification } from '../../components/admin/agentNotification';
+import { asRecord, buildAgentNotification, isPrCreatedLog } from '../../components/admin/agentNotification';
+
+import { useAuth } from "../../contexts/AuthContext";
 
 export const AdminNotificationsPage: React.FC = () => {
+  const { isAdmin, isStaff } = useAuth();
   const [category, setCategory] = useState<'all' | NotificationCategory>('all');
   const [apiNotifications, setApiNotifications] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (!isAdmin && !isStaff) return;
     const fetchAll = async () => {
       setLoading(true);
       try {
         const [inv, prs, logs, ords] = await Promise.allSettled([
           inventoryApi.getLowStock(),
-          purchaseRequestsApi.getPurchaseRequests({ status: 'PENDING' }),
-          agentLogsApi.getAgentLogs(),
+          isAdmin ? purchaseRequestsApi.getPurchaseRequests({ status: 'PENDING' }) : Promise.resolve([]),
+          isAdmin ? agentLogsApi.getAgentLogs() : Promise.resolve([]),
           ordersApi.getOrders(),
         ]);
 
@@ -66,15 +70,33 @@ export const AdminNotificationsPage: React.FC = () => {
               id: `low-${i.id}`,
               type: "low_stock",
               title: "Tồn kho sắp hết",
-              description: `"${name}" chỉ còn ${i.quantity} (ngưỡng: ${min})`,
+              description: `"${name}" còn ${i.availableStock ?? i.quantity} đơn vị khả dụng (ngưỡng: ${min})`,
               link: "/admin/inventory",
             });
           });
         }
 
-        // PRs
+        const prIdsFromAgent = new Set<string>();
+        const seenPrCreated = new Set<string>();
+
+        // Logs (prioritize AI Agent PR creation notifications over generic pending PR items)
+        if (logs.status === "fulfilled") {
+          logs.value.forEach((log) => {
+            const out = asRecord(log.output);
+            const prId = String(out?.purchaseRequestId || log.purchaseRequestId || '');
+            if (isPrCreatedLog(log) && prId) {
+              if (seenPrCreated.has(prId)) return;
+              seenPrCreated.add(prId);
+              prIdsFromAgent.add(prId);
+            }
+            const notification = buildAgentNotification(log);
+            if (notification) items.push({ ...notification, category: notification.type === 'low_stock' || /EXPIRY|EXPIRED/.test(log.action) ? 'inventory' : log.purchaseRequestId || /PURCHASE_REQUEST_CREATED|CREATED_PURCHASE_REQUEST|ACTIVE_PR_EXISTS|SKIPPED_DUPLICATE/.test(`${log.reason} ${log.result}`) ? 'purchase' : 'agent', link: notification.actionUrl || notification.link, time: log.createdAt || log.created_at });
+          });
+        }
+
+        // PRs (skip ones already represented by an AI Agent PR creation notification)
         if (prs.status === "fulfilled") {
-          prs.value.forEach((pr) => {
+          prs.value.filter((pr) => !prIdsFromAgent.has(pr.id)).forEach((pr) => {
             const name = pr.product?.name || "Sản phẩm";
             items.push({
               id: `pr-${pr.id}`,
@@ -87,17 +109,17 @@ export const AdminNotificationsPage: React.FC = () => {
           });
         }
 
-        // Logs
-        if (logs.status === "fulfilled") {
-          logs.value.forEach((log) => {
-            const notification = buildAgentNotification(log);
-            if (notification) items.push({ ...notification, category: notification.type === 'low_stock' || /EXPIRY|EXPIRED/.test(log.action) ? 'inventory' : log.purchaseRequestId || /PURCHASE_REQUEST_CREATED|CREATED_PURCHASE_REQUEST|ACTIVE_PR_EXISTS|SKIPPED_DUPLICATE/.test(`${log.reason} ${log.result}`) ? 'purchase' : 'agent', link: notification.actionUrl || notification.link, time: log.createdAt || log.created_at });
-          });
-        }
-
         // Orders
         if (ords.status === "fulfilled") {
           ords.value.forEach((o) => {
+            for (const op of o.operations ?? []) {
+              if (op.kind === "REMAKE" && op.status === "APPLIED") items.push({
+                id: `remake-${op.id}`, type: "new_order", title: "Đã pha lại món",
+                description: `Đơn #${o.id.slice(-8)} · ${op.reason}`,
+                link: `/admin/orders/${o.id}`, time: op.createdAt,
+              });
+            }
+            if (o.status !== "PENDING" && o.status !== "CONFIRMED") return;
             items.push({
               id: `order-${o.id}`,
               type: "new_order",
@@ -115,7 +137,7 @@ export const AdminNotificationsPage: React.FC = () => {
       }
     };
     fetchAll();
-  }, []);
+  }, [isAdmin, isStaff]);
 
   const all = [...apiNotifications].sort((a, b) => (Date.parse(b.time || '') || 0) - (Date.parse(a.time || '') || 0));
   const visible = all.filter(item => category === 'all' || categoryOf(item) === category);

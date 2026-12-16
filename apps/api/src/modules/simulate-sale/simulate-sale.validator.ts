@@ -58,5 +58,21 @@ export const simulateSaleSchema = z.object({
         }
     }
 });
+export const restoreBatchSchema = z.object({
+    transactionIds: z.array(z.string().trim().min(1).max(120)).min(1).max(MAX_LINES).optional(),
+    scenarioId: z.string().trim().min(1).max(120).optional()
+}).strict().superRefine((data, ctx) => {
+    const hasTxns = Boolean(data.transactionIds?.length);
+    const hasScenario = Boolean(data.scenarioId);
+    if (hasTxns === hasScenario) {
+        ctx.addIssue({
+            code: 'custom',
+            path: ['transactionIds'],
+            message: 'Vui lòng cung cấp danh sách mã giao dịch hoặc mã kịch bản mô phỏng (không đồng thời cả hai).'
+        });
+    }
+});
+
 export type SimulateSaleInput = z.infer<typeof simulateSaleSchema>;
 export type RandomPreviewInput = z.infer<typeof randomPreviewSchema>;
+export type RestoreBatchInput = z.infer<typeof restoreBatchSchema>;

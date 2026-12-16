@@ -113,7 +113,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/regression-artifact"
-          node scripts/ci/run-regression.cjs full --list 2>&1 | tee "$RUNNER_TEMP/regression-integrity.log"
+          npm run test:manifest:check 2>&1 | tee "$RUNNER_TEMP/regression-integrity.log"
       - run: npm ci
       - name: Build dependencies and prepare browser
         run: |
@@ -139,6 +139,23 @@ jobs:
           if [[ "$EVENT" == push && "$REF_NAME" == main ]]; then tier=full; fi
           if [[ "$EVENT" == schedule || "$EVENT" == release || "$EVENT" == workflow_dispatch ]]; then tier=full; fi
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
+          # Two registered suites require a disposable database with an admin and category.
+          pg_bin="$(pg_config --bindir)"
+          data="$(mktemp -d "$RUNNER_TEMP/regression-pg.XXXXXX")"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          "$pg_bin/initdb" -D "$data" -U regression --auth=scram-sha-256 --pwfile=<(printf '%s\n' "$password")
+          "$pg_bin/pg_ctl" -D "$data" -l "$data/server.log" -o "-h 127.0.0.1 -p 56983 -k $data" -w start
+          trap '"$pg_bin/pg_ctl" -D "$data" -m fast -w stop' EXIT
+          export CAFE_REGRESSION_PG_URL="postgresql://regression:$password@127.0.0.1:56983/postgres"
+          DATABASE_URL="$CAFE_REGRESSION_PG_URL" npx --no-install prisma db push --schema packages/database/prisma/schema --skip-generate
+          DATABASE_URL="$CAFE_REGRESSION_PG_URL" node <<'NODE'
+          const {prisma} = require('@cafe-project/database');
+          prisma.$transaction([
+            prisma.user.create({data:{name:'QA',role:'ADMIN',email:'qa@example.invalid'}}),
+            prisma.category.create({data:{name:'qa'}})
+          ]).finally(()=>prisma.$disconnect());
+          NODE
           node scripts/ci/run-regression.cjs "$tier" 2>&1 | tee "$RUNNER_TEMP/regression.log"
       - name: Upload test execution log
         if: always()

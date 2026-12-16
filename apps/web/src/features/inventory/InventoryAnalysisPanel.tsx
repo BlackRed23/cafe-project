@@ -1,123 +1,964 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
-  XCircle
-} from 'lucide-react';
 import { agentLogsApi } from '../../api/agentLogs.api';
 import { getErrorMessage } from '../../api/client';
 import { Button } from '../../components/common/Button';
-import { Modal } from '../../components/common/Modal';
 import { useToast } from '../../contexts/ToastContext';
 import type {
   InventoryAnalysisEvidence,
+  InventoryAnalysisFinding,
   InventoryAnalysisPurpose,
+  InventoryAnalysisRecommendation,
+  InventoryAnalysisResult,
+  InventoryAnalysisRuleCode,
   InventoryAnalysisSessionStatus,
-  VerificationStatus
+  VerificationStatus,
 } from '../../types/inventory-analysis.types';
 
-const VERIFICATION_BADGE: Record<VerificationStatus, { label: string; className: string }> = {
-  VERIFIED: {
-    label: 'Đã xác minh',
-    className: 'border-emerald-200 bg-emerald-50 text-emerald-700'
-  },
-  PARTIAL: {
-    label: 'Xác minh một phần',
-    className: 'border-amber-200 bg-amber-50 text-amber-800'
-  },
-  UNVERIFIED: {
-    label: 'Chưa xác minh',
-    className: 'border-rose-200 bg-rose-50 text-rose-700'
-  },
-  STALE: {
-    label: 'Dữ liệu đã cũ',
-    className: 'border-orange-200 bg-orange-50 text-orange-800'
-  }
+type SemanticTone = 'good' | 'warn' | 'bad' | 'neutral';
+
+const SEMANTIC_TEXT: Record<SemanticTone, string> = {
+  good: 'text-[light-dark(#246345,#9cdbb2)]',
+  warn: 'text-[light-dark(#9a4c1f,#f1c387)]',
+  bad: 'text-[light-dark(#a12536,#f39ca8)]',
+  neutral: 'text-[var(--admin-muted)]',
 };
 
-const SEVERITY_BADGE: Record<string, string> = {
-  CRITICAL: 'border-rose-300 bg-rose-100 text-rose-800',
-  HIGH: 'border-amber-300 bg-amber-100 text-amber-800',
-  MEDIUM: 'border-yellow-300 bg-yellow-50 text-yellow-800',
-  LOW: 'border-slate-300 bg-slate-100 text-slate-700',
-  INFO: 'border-blue-200 bg-blue-50 text-blue-700'
+const VERIFICATION_SUMMARY_VI: Record<VerificationStatus, { label: string; tone: SemanticTone }> = {
+  VERIFIED: { label: 'Đã đối chiếu dữ liệu', tone: 'good' },
+  PARTIAL: { label: 'Đối chiếu một phần', tone: 'warn' },
+  UNVERIFIED: { label: 'Chưa xác minh dữ liệu', tone: 'bad' },
+  STALE: { label: 'Dữ liệu đã cũ', tone: 'warn' },
 };
 
-const PURPOSE_COPY: Record<InventoryAnalysisPurpose, { buttonLabel: string; modalTitle: string; subtitle: string }> = {
+const VERIFICATION_TRIGGER_VI: Record<VerificationStatus, { label: string; tone: SemanticTone }> = {
+  VERIFIED: { label: 'Xem kết quả · Đã đối chiếu', tone: 'good' },
+  PARTIAL: { label: 'Xem kết quả · Một phần', tone: 'warn' },
+  UNVERIFIED: { label: 'Xem kết quả · Chưa xác minh', tone: 'bad' },
+  STALE: { label: 'Xem kết quả · Dữ liệu cũ', tone: 'warn' },
+};
+
+const PURPOSE_COPY: Record<
+  InventoryAnalysisPurpose,
+  { buttonLabel: string; modalTitle: string }
+> = {
   PACKAGED_INVENTORY_ANALYSIS: {
     buttonLabel: 'Phân tích kho đóng gói',
-    modalTitle: 'Phân tích kho sản phẩm đóng gói (Chỉ đọc)',
-    subtitle: 'Đánh giá tồn khả dụng, khả năng bán, rủi ro thiếu hàng, hạn sử dụng và bằng chứng đã xác minh. Không tự tạo PR/PO.'
+    modalTitle: 'Kết quả phân tích kho đóng gói',
   },
   PREPARED_INVENTORY_ANALYSIS: {
     buttonLabel: 'Phân tích kho pha chế',
-    modalTitle: 'Phân tích kho nguyên liệu & khả năng pha chế (Chỉ đọc)',
-    subtitle: 'Đánh giá tồn nguyên liệu, công thức hiệu lực, số lượng có thể pha chế, sản phẩm bị ảnh hưởng (gồm sản phẩm lỗi công thức) và bằng chứng đã xác minh. Không tự tạo PR/PO.'
-  }
+    modalTitle: 'Kết quả phân tích kho pha chế',
+  },
 };
 
-const storageKeyFor = (purpose: InventoryAnalysisPurpose) => `inventory_analysis_session:${purpose}`;
+const RULE_PRIORITY: Record<InventoryAnalysisRuleCode, number> = {
+  OUT_OF_STOCK: 0,
+  EXPIRED_STOCK: 1,
+  INVENTORY_DISCREPANCY: 2,
+  NEAR_EXPIRY: 3,
+  BELOW_THRESHOLD: 4,
+  STOCKOUT_RISK: 5,
+  NEAR_THRESHOLD: 6,
+  RECIPE_INVALID: 7,
+  RECIPE_MISSING: 8,
+  LIMITING_INGREDIENT: 9,
+  AFFECTED_PREPARED_PRODUCT: 10,
+  QUALITY_HOLD: 11,
+  UNKNOWN_EXPIRY: 12,
+  DATA_STALE: 13,
+  SAFE_STOCK: 14,
+};
 
-function VerificationBadge({ status }: { status: VerificationStatus }) {
-  const meta = VERIFICATION_BADGE[status] ?? VERIFICATION_BADGE.UNVERIFIED;
-  return (
-    <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${meta.className}`}>
-      {status === 'VERIFIED' ? <ShieldCheck size={12} /> : status === 'UNVERIFIED' ? <XCircle size={12} /> : <ShieldAlert size={12} />}
-      {meta.label}
-    </span>
-  );
+const storageKeyFor = (purpose: InventoryAnalysisPurpose) =>
+  `inventory_analysis_session:${purpose}`;
+
+function toFiniteNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+function formatNumberVi(value: number): string {
+  return new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(value);
 }
 
 function formatDateTime(value?: string | number | null): string {
-  if (!value) return '—';
+  if (value === null || value === undefined || value === '') return '—';
   const date = typeof value === 'number' ? new Date(value) : new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
-  return new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short' }).format(date);
+  return new Intl.DateTimeFormat('vi-VN', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  }).format(date);
 }
 
-function EvidenceSummaryCard({ ev }: { ev: InventoryAnalysisEvidence }) {
+function isAtExactThreshold(metrics?: Record<string, unknown> | null): boolean {
+  if (!metrics) return false;
+  const available = toFiniteNumber(
+    metrics.available !== undefined && metrics.available !== null
+      ? metrics.available
+      : metrics.usable
+  );
+  const minThreshold = toFiniteNumber(metrics.minThreshold);
+  return available !== null && minThreshold !== null && available === minThreshold;
+}
+
+function normalizeThresholdCopy(
+  text: string,
+  stockMetrics?: Record<string, unknown> | null
+): string {
+  if (!text) return text;
+  if (!text.includes('đã xuống dưới ngưỡng cảnh báo')) return text;
+
+  if (isAtExactThreshold(stockMetrics)) {
+    return text.replaceAll('đã xuống dưới ngưỡng cảnh báo', 'đã chạm ngưỡng cảnh báo');
+  }
+
+  const match = text.match(
+    /Tồn khả dụng\s*\(([\d.,]+)[^)]*\)\s*đã xuống dưới ngưỡng cảnh báo\s*\(([\d.,]+)[^)]*\)/i
+  );
+  if (match) {
+    const lhs = Number(match[1].replace(',', '.'));
+    const rhs = Number(match[2].replace(',', '.'));
+    if (Number.isFinite(lhs) && Number.isFinite(rhs) && lhs === rhs) {
+      return text.replaceAll('đã xuống dưới ngưỡng cảnh báo', 'đã chạm ngưỡng cảnh báo');
+    }
+  }
+
+  return text;
+}
+
+function ruleCodeToBusinessStatus(
+  ruleCode: InventoryAnalysisRuleCode,
+  stockMetrics?: Record<string, unknown> | null
+): { label: string; tone: SemanticTone; priority: number } {
+  const priority = RULE_PRIORITY[ruleCode] ?? 99;
+  switch (ruleCode) {
+    case 'OUT_OF_STOCK':
+      return { label: 'Hết hàng', tone: 'bad', priority };
+    case 'EXPIRED_STOCK':
+      return { label: 'Có lô hết hạn', tone: 'bad', priority };
+    case 'INVENTORY_DISCREPANCY':
+      return { label: 'Sai lệch số liệu', tone: 'bad', priority };
+    case 'RECIPE_INVALID':
+      return { label: 'Lỗi công thức', tone: 'bad', priority };
+    case 'RECIPE_MISSING':
+      return { label: 'Thiếu công thức', tone: 'bad', priority };
+    case 'NEAR_EXPIRY':
+      return { label: 'Sắp hết hạn', tone: 'warn', priority };
+    case 'BELOW_THRESHOLD':
+      return {
+        label: isAtExactThreshold(stockMetrics) ? 'Chạm ngưỡng' : 'Cần bổ sung',
+        tone: 'warn',
+        priority,
+      };
+    case 'STOCKOUT_RISK':
+      return { label: 'Nguy cơ hết hàng', tone: 'warn', priority };
+    case 'NEAR_THRESHOLD':
+      return { label: 'Sắp chạm ngưỡng', tone: 'warn', priority };
+    case 'LIMITING_INGREDIENT':
+      return { label: 'Nguyên liệu giới hạn', tone: 'warn', priority };
+    case 'AFFECTED_PREPARED_PRODUCT':
+      return { label: 'Ảnh hưởng pha chế', tone: 'warn', priority };
+    case 'QUALITY_HOLD':
+      return { label: 'Tạm giữ kiểm tra', tone: 'warn', priority };
+    case 'UNKNOWN_EXPIRY':
+      return { label: 'Chưa rõ hạn dùng', tone: 'warn', priority };
+    case 'DATA_STALE':
+      return { label: 'Dữ liệu cũ', tone: 'warn', priority };
+    case 'SAFE_STOCK':
+      return { label: 'Ổn định', tone: 'good', priority };
+    default:
+      return { label: 'Cần theo dõi', tone: 'warn', priority };
+  }
+}
+
+function buildCompactStockLine(stockMetrics?: Record<string, unknown> | null): string | null {
+  if (!stockMetrics) return null;
+  const unit = String(stockMetrics.unit ?? stockMetrics.baseUnit ?? '').trim();
+  const suffix = unit ? ` ${unit}` : '';
+  const parts: string[] = [];
+
+  const available = toFiniteNumber(
+    stockMetrics.available !== undefined && stockMetrics.available !== null
+      ? stockMetrics.available
+      : stockMetrics.usable
+  );
+  const minThreshold = toFiniteNumber(stockMetrics.minThreshold);
+  const expiredQty = toFiniteNumber(stockMetrics.expiredQuantity);
+  const nearExpiryQty = toFiniteNumber(stockMetrics.nearExpiryQuantity);
+  const coverageDays = toFiniteNumber(stockMetrics.coverageDays);
+
+  if (available !== null) {
+    parts.push(`Khả dụng ${formatNumberVi(available)}${suffix}`);
+  }
+  if (minThreshold !== null) {
+    parts.push(`Ngưỡng tối thiểu ${formatNumberVi(minThreshold)}${suffix}`);
+  }
+  if (expiredQty !== null && expiredQty > 0) {
+    parts.push(`Hết hạn ${formatNumberVi(expiredQty)}${suffix}`);
+  }
+  if (nearExpiryQty !== null && nearExpiryQty > 0) {
+    parts.push(`Cận hạn ${formatNumberVi(nearExpiryQty)}${suffix}`);
+  }
+  if (coverageDays !== null) {
+    parts.push(`Đủ dùng ~${formatNumberVi(coverageDays)} ngày`);
+  }
+
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+export interface PairedInventoryRow {
+  key: string;
+  itemName: string;
+  priority: number;
+  statuses: Array<{ ruleCode: InventoryAnalysisRuleCode; label: string; tone: SemanticTone }>;
+  stockLine: string | null;
+  extraNotes: string[];
+  verificationNotes: string[];
+  recommendations: Array<{
+    id: string;
+    actionVi: string;
+    rationaleVi: string;
+    verificationReasonVi?: string;
+    priority: number;
+  }>;
+}
+
+function buildPairedInventoryRows(result: InventoryAnalysisResult): {
+  rows: PairedInventoryRow[];
+  generalRecommendations: InventoryAnalysisRecommendation[];
+} {
+  const stockByItem = new Map<string, Record<string, unknown>>();
+  for (const ev of result.evidence) {
+    if (
+      (ev.kind === 'PACKAGED_STOCK' || ev.kind === 'INGREDIENT_STOCK') &&
+      ev.itemId &&
+      !stockByItem.has(ev.itemId)
+    ) {
+      stockByItem.set(ev.itemId, ev.metrics);
+    }
+  }
+
+  const groupMap = new Map<
+    string,
+    {
+      key: string;
+      itemId: string;
+      itemName: string;
+      findings: InventoryAnalysisFinding[];
+      recommendations: InventoryAnalysisRecommendation[];
+    }
+  >();
+
+  const keyFor = (itemId?: string, itemName?: string): string | null => {
+    const cleanId = itemId?.trim();
+    if (cleanId) return `id:${cleanId}`;
+    const cleanName = itemName?.trim().toLowerCase();
+    if (cleanName) return `name:${cleanName}`;
+    return null;
+  };
+
+  for (const finding of result.findings) {
+    const key = keyFor(finding.itemId, finding.itemName) ?? `finding:${finding.id}`;
+    const existing = groupMap.get(key);
+    if (existing) {
+      existing.findings.push(finding);
+    } else {
+      groupMap.set(key, {
+        key,
+        itemId: finding.itemId,
+        itemName: finding.itemName || finding.titleVi,
+        findings: [finding],
+        recommendations: [],
+      });
+    }
+  }
+
+  const generalRecommendations: InventoryAnalysisRecommendation[] = [];
+  for (const rec of result.recommendations) {
+    const key = keyFor(rec.itemId, rec.itemName);
+    if (!key) {
+      generalRecommendations.push(rec);
+      continue;
+    }
+    const existing = groupMap.get(key);
+    if (existing) {
+      existing.recommendations.push(rec);
+    } else if (rec.itemName?.trim()) {
+      groupMap.set(key, {
+        key,
+        itemId: rec.itemId,
+        itemName: rec.itemName,
+        findings: [],
+        recommendations: [rec],
+      });
+    } else {
+      generalRecommendations.push(rec);
+    }
+  }
+
+  const rows: PairedInventoryRow[] = [];
+  for (const group of groupMap.values()) {
+    const stockMetrics = group.itemId ? stockByItem.get(group.itemId) : undefined;
+    const sortedFindings = [...group.findings].sort(
+      (a, b) => (RULE_PRIORITY[a.ruleCode] ?? 99) - (RULE_PRIORITY[b.ruleCode] ?? 99)
+    );
+
+    const seenLabels = new Set<string>();
+    const statuses: PairedInventoryRow['statuses'] = [];
+    for (const f of sortedFindings) {
+      const mapped = ruleCodeToBusinessStatus(f.ruleCode, stockMetrics);
+      if (!seenLabels.has(mapped.label)) {
+        seenLabels.add(mapped.label);
+        statuses.push({ ruleCode: f.ruleCode, label: mapped.label, tone: mapped.tone });
+      }
+    }
+
+    const stockLine = buildCompactStockLine(stockMetrics);
+    const extraNotes: string[] = [];
+    const verificationNotes: string[] = [];
+
+    for (const f of sortedFindings) {
+      const needsExtraDetail =
+        !stockLine ||
+        ['RECIPE_INVALID', 'RECIPE_MISSING', 'AFFECTED_PREPARED_PRODUCT', 'INVENTORY_DISCREPANCY'].includes(
+          f.ruleCode
+        );
+      if (needsExtraDetail && f.detailVi) {
+        const cleanedDetail = normalizeThresholdCopy(f.detailVi, stockMetrics);
+        if (!extraNotes.includes(cleanedDetail)) {
+          extraNotes.push(cleanedDetail);
+        }
+      }
+      if (f.verificationReasonVi && !verificationNotes.includes(f.verificationReasonVi)) {
+        verificationNotes.push(f.verificationReasonVi);
+      }
+    }
+
+    const recommendations = [...group.recommendations]
+      .map(rec => ({
+        id: rec.id,
+        actionVi: rec.actionVi,
+        rationaleVi: normalizeThresholdCopy(rec.rationaleVi, stockMetrics),
+        verificationReasonVi: rec.verificationReasonVi,
+        priority: RULE_PRIORITY[rec.ruleCode] ?? 99,
+      }))
+      .sort((a, b) => a.priority - b.priority);
+
+    const bestFindingPriority =
+      sortedFindings.length > 0 ? (RULE_PRIORITY[sortedFindings[0].ruleCode] ?? 99) : 99;
+    const bestRecPriority = recommendations.length > 0 ? recommendations[0].priority : 99;
+    const priority = Math.min(bestFindingPriority, bestRecPriority);
+
+    rows.push({
+      key: group.key,
+      itemName: group.itemName,
+      priority,
+      statuses,
+      stockLine,
+      extraNotes,
+      verificationNotes,
+      recommendations,
+    });
+  }
+
+  rows.sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return a.itemName.localeCompare(b.itemName, 'vi');
+  });
+
+  return { rows, generalRecommendations };
+}
+
+function stripTechnicalLimitationCodes(raw: string): string {
+  return raw
+    .replace(
+      /\s*\([^)]*(?:INSUFFICIENT_DATA|BUSINESS_DAY_SMA|số ngày quan sát|OBSERVED|VALIDATION_STATUS|SPARSE_HISTORY)[^)]*\)/gi,
+      ''
+    )
+    .replace(/\s+\./g, '.')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function deduplicateLimitations(limitations: string[]): string[] {
+  const grouped = new Map<string, { reason: string; items: string[] }>();
+  const standalone: string[] = [];
+
+  for (const raw of limitations) {
+    const cleaned = stripTechnicalLimitationCodes(raw);
+    if (!cleaned) continue;
+
+    const colonIndex = cleaned.indexOf(':');
+    if (colonIndex > 0 && colonIndex < 80) {
+      const itemName = cleaned.slice(0, colonIndex).trim();
+      const reason = cleaned.slice(colonIndex + 1).trim();
+      if (itemName && reason) {
+        const normalizedReason = reason.replace(/\.$/, '').toLowerCase();
+        const existing = grouped.get(normalizedReason);
+        if (existing) {
+          if (!existing.items.includes(itemName)) {
+            existing.items.push(itemName);
+          }
+        } else {
+          grouped.set(normalizedReason, { reason, items: [itemName] });
+        }
+        continue;
+      }
+    }
+
+    if (!standalone.includes(cleaned)) {
+      standalone.push(cleaned);
+    }
+  }
+
+  const output: string[] = [];
+  for (const entry of grouped.values()) {
+    if (entry.items.length > 1) {
+      output.push(`${entry.items.length} mặt hàng (${entry.items.join(', ')}): ${entry.reason}`);
+    } else {
+      output.push(`${entry.items[0]}: ${entry.reason}`);
+    }
+  }
+  return [...output, ...standalone];
+}
+
+function TechnicalEvidenceRow({ ev }: { ev: InventoryAnalysisEvidence }) {
   const m = ev.metrics;
+  const available =
+    m.available !== undefined && m.available !== null ? m.available : m.usable;
+  const unit = String(m.unit ?? m.baseUnit ?? '').trim();
+
   return (
-    <div className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-3 text-xs space-y-1">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong className="text-[var(--admin-ink)]">{ev.itemName}</strong>
-        <span className="font-mono text-[11px] text-[var(--admin-muted)]">{ev.evidenceRef}</span>
+    <div className="py-2.5 border-b border-[var(--admin-line)]/40 last:border-b-0 space-y-1 text-[11px] font-mono">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span className="font-medium text-[var(--admin-ink)]">{ev.itemName}</span>
+        <span className="text-[var(--admin-muted)]">
+          {ev.evidenceRef} · {ev.kind}
+        </span>
       </div>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[var(--admin-muted)]">
-        {m.available !== undefined && <span>Khả dụng: <b className="text-[var(--admin-ink)]">{String(m.available)} {String(m.unit ?? m.baseUnit ?? '')}</b></span>}
-        {m.physical !== undefined && <span>Vật lý: {String(m.physical)}</span>}
-        {m.reserved !== undefined && <span>Giữ chỗ: {String(m.reserved)}</span>}
-        {m.minThreshold !== undefined && <span>Ngưỡng: {String(m.minThreshold)}</span>}
-        {Number(m.expiredQuantity ?? 0) > 0 && <span className="text-rose-600 font-semibold">Hết hạn: {String(m.expiredQuantity)}</span>}
-        {Number(m.nearExpiryQuantity ?? 0) > 0 && <span className="text-amber-700 font-semibold">Cận hạn: {String(m.nearExpiryQuantity)}</span>}
-        {m.coverageDays !== undefined && m.coverageDays !== null && <span>Đủ dùng ~{String(m.coverageDays)} ngày</span>}
-        {m.method !== undefined && <span>Dự báo: {String(m.method)} ({String(m.confidence ?? 'LOW')})</span>}
+      <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[var(--admin-muted)]">
+        {available !== undefined && available !== null && (
+          <span>
+            Khả dụng: <strong className="font-medium text-[var(--admin-ink)]">{String(available)}{unit ? ` ${unit}` : ''}</strong>
+          </span>
+        )}
+        {m.physical !== undefined && m.physical !== null && (
+          <span>Vật lý: {String(m.physical)}</span>
+        )}
+        {m.reserved !== undefined && m.reserved !== null && (
+          <span>Giữ chỗ: {String(m.reserved)}</span>
+        )}
+        {m.minThreshold !== undefined && m.minThreshold !== null && (
+          <span>Ngưỡng: {String(m.minThreshold)}</span>
+        )}
+        {toFiniteNumber(m.expiredQuantity) !== null && Number(m.expiredQuantity) > 0 && (
+          <span className={SEMANTIC_TEXT.bad}>Hết hạn: {String(m.expiredQuantity)}</span>
+        )}
+        {toFiniteNumber(m.nearExpiryQuantity) !== null && Number(m.nearExpiryQuantity) > 0 && (
+          <span className={SEMANTIC_TEXT.warn}>Cận hạn: {String(m.nearExpiryQuantity)}</span>
+        )}
+        {m.coverageDays !== undefined && m.coverageDays !== null && (
+          <span>Đủ dùng ~{String(m.coverageDays)} ngày</span>
+        )}
+        {m.method !== undefined && m.method !== null && (
+          <span>
+            Dự báo: {String(m.method)} ({String(m.confidence ?? 'LOW')})
+          </span>
+        )}
+        {m.validationStatus !== undefined && m.validationStatus !== null && (
+          <span>Trạng thái dự báo: {String(m.validationStatus)}</span>
+        )}
         {m.saleUnavailableReason !== undefined && m.saleUnavailableReason !== null && (
-          <span className="text-rose-600 font-semibold">Lý do không bán được: {String(m.saleUnavailableReason)}</span>
+          <span className={SEMANTIC_TEXT.bad}>
+            Lý do không bán được: {String(m.saleUnavailableReason)}
+          </span>
         )}
       </div>
       {Array.isArray(m.affectedProducts) && m.affectedProducts.length > 0 && (
-        <div className="pt-1 border-t border-[var(--admin-line)]">
-          <span className="font-semibold text-[var(--admin-ink)]">Sản phẩm pha chế bị ảnh hưởng: </span>
-          {(m.affectedProducts as Array<{ productName: string; producibleServings: number; isLimitingIngredient?: boolean }>).map((p, idx) => (
+        <div className="text-[var(--admin-muted)]">
+          <span className="text-[var(--admin-ink)]">Sản phẩm pha chế bị ảnh hưởng: </span>
+          {(
+            m.affectedProducts as Array<{
+              productName: string;
+              producibleServings: number;
+              isLimitingIngredient?: boolean;
+            }>
+          ).map((p, idx) => (
             <span key={idx} className="inline-block mr-2">
-              {p.productName} ({p.producibleServings} phần{p.isLimitingIngredient ? ' · giới hạn' : ''})
+              {p.productName} ({p.producibleServings} phần
+              {p.isLimitingIngredient ? ' · giới hạn' : ''})
             </span>
           ))}
         </div>
       )}
-      <div className="text-[10px] text-[var(--admin-muted)] font-mono truncate">
-        Nguồn: {ev.sourceId} · Phiên bản: {ev.sourceVersion.slice(0, 12)} · Đọc lúc: {formatDateTime(ev.readAt)}
+      <div className="text-[10px] text-[var(--admin-muted)] break-all">
+        Nguồn: {ev.sourceId} · Phiên bản: {ev.sourceVersion.slice(0, 12)} · Đọc lúc:{' '}
+        {formatDateTime(ev.readAt)}
       </div>
     </div>
   );
 }
+
+export interface InventoryAnalysisModalViewProps {
+  purpose: InventoryAnalysisPurpose;
+  status: InventoryAnalysisSessionStatus;
+  error: string | null;
+  submitting: boolean;
+  retrying: boolean;
+  showTechnical: boolean;
+  onToggleTechnical: () => void;
+  onClose: () => void;
+  onStartAnalysis: () => void;
+  onRetryFailed: () => void;
+  titleId: string;
+}
+
+export const InventoryAnalysisModalView: React.FC<InventoryAnalysisModalViewProps> = ({
+  purpose,
+  status,
+  error,
+  submitting,
+  retrying,
+  showTechnical,
+  onToggleTechnical,
+  onClose,
+  onStartAnalysis,
+  onRetryFailed,
+  titleId,
+}) => {
+  const copy = PURPOSE_COPY[purpose];
+  const session = status.session;
+  const result = session?.result;
+
+  const progressPct =
+    session && session.totalCount > 0
+      ? Math.min(100, Math.round((session.checkedCount / session.totalCount) * 100))
+      : status.running
+        ? 15
+        : 0;
+
+  const verificationMeta = result
+    ? VERIFICATION_SUMMARY_VI[result.verificationStatus] ?? VERIFICATION_SUMMARY_VI.UNVERIFIED
+    : null;
+
+  const { rows, generalRecommendations } = useMemo(
+    () => (result ? buildPairedInventoryRows(result) : { rows: [], generalRecommendations: [] }),
+    [result]
+  );
+
+  const groupedLimitations = useMemo(
+    () => (result ? deduplicateLimitations(result.limitations) : []),
+    [result]
+  );
+
+  const riskyCount = useMemo(() => {
+    if (!session) return null;
+    if (!result) return session.analyzedCount;
+    const uniqueRiskyItems = new Set(
+      result.findings.map(f => f.itemId || f.itemName || f.id).filter(Boolean)
+    );
+    return uniqueRiskyItems.size;
+  }, [session, result]);
+
+  const headerSubtitleParts = [
+    'Chế độ chỉ đọc',
+    'Không tự tạo phiếu nhập',
+    status.running
+      ? 'Đang phân tích nền (có thể đóng hộp thoại)'
+      : session?.finishedAt
+        ? `Hoàn tất ${formatDateTime(session.finishedAt)}`
+        : session
+          ? `Trạng thái ${session.phase}`
+          : 'Sẵn sàng phân tích',
+    verificationMeta?.label ?? null,
+  ].filter(Boolean);
+
+  const technicalCount = result ? result.evidence.length : 0;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4"
+      onClick={event => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="relative flex w-full max-w-5xl max-h-[90dvh] flex-col overflow-hidden rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] shadow-2xl">
+        {/* Phần 1a — Header cố định */}
+        <header className="shrink-0 flex items-start justify-between gap-4 border-b border-[var(--admin-line)]/70 px-6 py-4">
+          <div className="min-w-0 space-y-1">
+            <h2 id={titleId} className="text-base sm:text-lg font-semibold text-[var(--admin-ink)]">
+              {copy.modalTitle}
+            </h2>
+            <p className="text-xs font-normal text-[var(--admin-muted)]">
+              {headerSubtitleParts.join(' · ')}
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Đóng hộp thoại"
+            onClick={onClose}
+            className="shrink-0 -mr-1 -mt-1 flex h-9 w-9 items-center justify-center rounded-md text-xl leading-none text-[var(--admin-muted)] transition-colors hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)]"
+          >
+            ×
+          </button>
+        </header>
+
+        {/* Thân modal — Vùng cuộn duy nhất */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 text-sm">
+          {error && (
+            <div
+              role="alert"
+              className={`pb-4 mb-4 border-b border-[var(--admin-line)]/60 text-xs font-normal ${SEMANTIC_TEXT.bad}`}
+            >
+              {error}
+            </div>
+          )}
+
+          {/* Phần 1b — Lưới 4 chỉ số tổng quan */}
+          {session && (
+            <section className="pb-5 border-b border-[var(--admin-line)]/60 space-y-3">
+              {status.running && (
+                <div className="w-full h-1 rounded-full bg-[var(--admin-line)]/50 overflow-hidden">
+                  <div
+                    className="h-full bg-[var(--admin-accent)] transition-all"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-3">
+                <div>
+                  <div className="text-xs font-normal text-[var(--admin-muted)]">Đã kiểm tra</div>
+                  <div className="mt-0.5 text-xl font-semibold text-[var(--admin-ink)] tabular-nums">
+                    {session.checkedCount}/{session.totalCount}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs font-normal text-[var(--admin-muted)]">Có rủi ro</div>
+                  <div
+                    className={`mt-0.5 text-xl font-semibold tabular-nums ${
+                      riskyCount !== null && riskyCount > 0
+                        ? SEMANTIC_TEXT.warn
+                        : 'text-[var(--admin-ink)]'
+                    }`}
+                  >
+                    {riskyCount !== null ? riskyCount : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs font-normal text-[var(--admin-muted)]">Ổn định</div>
+                  <div className={`mt-0.5 text-xl font-semibold tabular-nums ${SEMANTIC_TEXT.good}`}>
+                    {session.skippedSafeCount}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs font-normal text-[var(--admin-muted)]">Lỗi kiểm tra</div>
+                  <div
+                    className={`mt-0.5 text-xl font-semibold tabular-nums ${
+                      session.failedCount > 0 ? SEMANTIC_TEXT.bad : 'text-[var(--admin-ink)]'
+                    }`}
+                  >
+                    {session.failedCount}
+                  </div>
+                </div>
+              </div>
+
+              {session.warning && (
+                <p className={`pt-1 text-xs font-normal ${SEMANTIC_TEXT.warn}`}>
+                  {session.warning}
+                </p>
+              )}
+            </section>
+          )}
+
+          {/* Phần 2 — Nội dung chính 2 cột: Tình trạng tồn kho & Hướng xử lý đề xuất */}
+          {result && (
+            <section className="pt-5 pb-5 border-b border-[var(--admin-line)]/60">
+              {rows.length === 0 && generalRecommendations.length === 0 ? (
+                <p className={`text-sm font-medium ${SEMANTIC_TEXT.good}`}>
+                  Không ghi nhận rủi ro tồn kho hoặc lỗi công thức nào cần cảnh báo.
+                </p>
+              ) : (
+                <div>
+                  <div className="hidden md:grid md:grid-cols-2 md:gap-8 pb-2.5 border-b border-[var(--admin-line)]/60">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--admin-muted)]">
+                      Tình trạng tồn kho
+                    </h3>
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--admin-muted)]">
+                      Hướng xử lý đề xuất
+                    </h3>
+                  </div>
+
+                  {rows.map(row => (
+                    <div
+                      key={row.key}
+                      className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-8 py-4 border-b border-[var(--admin-line)]/50 last:border-b-0"
+                    >
+                      {/* Cột trái: Tình trạng tồn kho */}
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                          <span className="text-sm font-medium text-[var(--admin-ink)]">
+                            {row.itemName}
+                          </span>
+                          {row.statuses.length > 0 && (
+                            <span className="text-xs font-medium">
+                              {row.statuses.map((st, idx) => (
+                                <React.Fragment key={st.ruleCode}>
+                                  {idx > 0 && (
+                                    <span className="text-[var(--admin-muted)]"> · </span>
+                                  )}
+                                  <span className={SEMANTIC_TEXT[st.tone]}>{st.label}</span>
+                                </React.Fragment>
+                              ))}
+                            </span>
+                          )}
+                        </div>
+
+                        {row.stockLine && (
+                          <p className="text-xs font-normal text-[var(--admin-muted)]">
+                            {row.stockLine}
+                          </p>
+                        )}
+
+                        {row.extraNotes.map((note, idx) => (
+                          <p
+                            key={idx}
+                            className="text-xs font-normal text-[var(--admin-muted)] leading-relaxed"
+                          >
+                            {note}
+                          </p>
+                        ))}
+
+                        {row.verificationNotes.map((note, idx) => (
+                          <p key={idx} className={`text-xs font-normal ${SEMANTIC_TEXT.bad}`}>
+                            Ghi chú kiểm chứng: {note}
+                          </p>
+                        ))}
+                      </div>
+
+                      {/* Cột phải: Hướng xử lý đề xuất */}
+                      <div className="space-y-2.5 min-w-0">
+                        <div className="md:hidden text-[11px] font-medium uppercase tracking-wide text-[var(--admin-muted)]">
+                          Hướng xử lý đề xuất
+                        </div>
+                        {row.recommendations.length > 0 ? (
+                          row.recommendations.map(rec => (
+                            <div key={rec.id} className="space-y-0.5">
+                              <p className="text-sm font-medium text-[var(--admin-ink)] leading-snug">
+                                {rec.actionVi}
+                              </p>
+                              <p className="text-xs font-normal text-[var(--admin-muted)] leading-relaxed">
+                                {rec.rationaleVi}
+                              </p>
+                              {rec.verificationReasonVi && (
+                                <p className={`text-xs font-normal ${SEMANTIC_TEXT.bad}`}>
+                                  {rec.verificationReasonVi}
+                                </p>
+                              )}
+                            </div>
+                          ))
+                        ) : (
+                          <p className="text-xs font-normal text-[var(--admin-muted)]">
+                            Tiếp tục theo dõi tồn kho và lịch sử tiêu thụ của mặt hàng này.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+
+                  {generalRecommendations.length > 0 && (
+                    <div className="pt-4 mt-2 border-t border-[var(--admin-line)]/50 space-y-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--admin-muted)]">
+                        Khuyến nghị chung
+                      </h4>
+                      <div className="space-y-2.5">
+                        {generalRecommendations.map(rec => (
+                          <div key={rec.id} className="space-y-0.5">
+                            <p className="text-sm font-medium text-[var(--admin-ink)]">
+                              {rec.actionVi}
+                            </p>
+                            <p className="text-xs font-normal text-[var(--admin-muted)]">
+                              {normalizeThresholdCopy(rec.rationaleVi)}
+                            </p>
+                            {rec.verificationReasonVi && (
+                              <p className={`text-xs font-normal ${SEMANTIC_TEXT.bad}`}>
+                                {rec.verificationReasonVi}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Phần 3 — Lưu ý về dữ liệu dự báo */}
+          {result && groupedLimitations.length > 0 && (
+            <section className="pt-5 pb-5 border-b border-[var(--admin-line)]/60 space-y-2">
+              <h3 className={`text-sm font-medium ${SEMANTIC_TEXT.warn}`}>
+                Lưu ý về dữ liệu dự báo
+              </h3>
+              <ul className="max-w-3xl space-y-1.5 text-xs font-normal text-[var(--admin-muted)] leading-relaxed">
+                {groupedLimitations.map((lim, idx) => (
+                  <li key={idx}>{lim}</li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {/* Phần 4 — Chi tiết kỹ thuật & Bằng chứng đối chiếu (thu gọn mặc định) */}
+          {(session || result) && (
+            <section className="pt-5">
+              <div className="flex items-center justify-between gap-4">
+                <h3 className="text-xs font-semibold text-[var(--admin-muted)]">
+                  Chi tiết kỹ thuật &amp; Bằng chứng đối chiếu ({technicalCount})
+                </h3>
+                <button
+                  type="button"
+                  onClick={onToggleTechnical}
+                  aria-expanded={showTechnical}
+                  className="text-xs font-medium text-[var(--admin-muted)] hover:text-[var(--admin-ink)] underline-offset-4 hover:underline transition-colors"
+                >
+                  {showTechnical ? 'Ẩn' : 'Xem'}
+                </button>
+              </div>
+
+              {showTechnical && (
+                <div className="mt-3 pl-3 space-y-4 text-[11px] font-mono text-[var(--admin-muted)]">
+                  {/* Metadata phiên & kiểm toán */}
+                  <div className="pb-3 border-b border-[var(--admin-line)]/40 space-y-1">
+                    {session && (
+                      <div>
+                        Phiên: <span className="text-[var(--admin-ink)]">{session.analysisSessionId}</span>
+                      </div>
+                    )}
+                    {result && (
+                      <>
+                        <div>
+                          analysisId: <span className="text-[var(--admin-ink)]">{result.analysisId}</span>
+                        </div>
+                        <div>
+                          Audit ID: <span className="text-[var(--admin-ink)]">{result.auditRef}</span>
+                        </div>
+                        <div>
+                          graphId: <span className="text-[var(--admin-ink)]">{result.graphId}</span>
+                        </div>
+                        <div>
+                          checkpointRef:{' '}
+                          <span className="text-[var(--admin-ink)]">{result.checkpointRef}</span>
+                        </div>
+                        <div>
+                          Trạng thái xác minh:{' '}
+                          <span className="text-[var(--admin-ink)]">{result.verificationStatus}</span>
+                        </div>
+                      </>
+                    )}
+                    {session && (
+                      <div>
+                        An toàn (bỏ qua LLM):{' '}
+                        <span className="text-[var(--admin-ink)]">{session.skippedSafeCount}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Mã quy tắc & trạng thái xác minh từng phát hiện */}
+                  {result && result.findings.length > 0 && (
+                    <div className="pb-3 border-b border-[var(--admin-line)]/40 space-y-1.5">
+                      <div className="text-[var(--admin-ink)] font-medium">
+                        Mã phát hiện gốc ({result.findings.length})
+                      </div>
+                      {result.findings.map(f => (
+                        <div key={f.id} className="leading-relaxed">
+                          <span className="text-[var(--admin-ink)]">{f.ruleCode}</span> [{f.severity}] ·{' '}
+                          {f.itemName} · {f.verificationStatus}
+                          {f.evidenceRefs.length > 0 ? ` · ${f.evidenceRefs.join(', ')}` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Nguyên văn giới hạn dữ liệu từ Backend */}
+                  {result && result.limitations.length > 0 && (
+                    <div className="pb-3 border-b border-[var(--admin-line)]/40 space-y-1">
+                      <div className="text-[var(--admin-ink)] font-medium">
+                        Giới hạn dữ liệu gốc ({result.limitations.length})
+                      </div>
+                      {result.limitations.map((lim, idx) => (
+                        <div key={idx} className="leading-relaxed">
+                          {lim}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Toàn bộ danh sách bằng chứng */}
+                  {result && result.evidence.length > 0 && (
+                    <div>
+                      <div className="text-[var(--admin-ink)] font-medium mb-1">
+                        Bằng chứng xác minh từ Backend ({result.evidence.length})
+                      </div>
+                      {result.evidence.map(ev => (
+                        <TechnicalEvidenceRow key={ev.evidenceRef} ev={ev} />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+
+        {/* Phần 5 — Footer cố định */}
+        <footer className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--admin-line)]/70 px-6 py-4">
+          <div>
+            {session && (
+              <Link
+                to={`/admin/agent-logs?scanSessionId=${encodeURIComponent(session.analysisSessionId)}`}
+                className="text-xs font-normal text-[var(--admin-muted)] hover:text-[var(--admin-ink)] underline-offset-4 hover:underline transition-colors"
+              >
+                Xem nhật ký phiên
+              </Link>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {session && session.failedCount > 0 && !status.running && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={retrying}
+                onClick={onRetryFailed}
+              >
+                Thử lại mặt hàng thất bại ({session.failedCount})
+              </Button>
+            )}
+            <Button type="button" size="sm" variant="outline" onClick={onClose}>
+              Đóng lại
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={submitting || status.running}
+              onClick={onStartAnalysis}
+            >
+              Phân tích mới
+            </Button>
+          </div>
+        </footer>
+      </div>
+    </div>
+  );
+};
 
 export const InventoryAnalysisPanel: React.FC<{
   purpose: InventoryAnalysisPurpose;
@@ -125,37 +966,52 @@ export const InventoryAnalysisPanel: React.FC<{
 }> = ({ purpose, onComplete }) => {
   const toast = useToast();
   const copy = PURPOSE_COPY[purpose];
-  const [status, setStatus] = useState<InventoryAnalysisSessionStatus>({ running: false, session: null });
+  const titleId = useId();
+  const [status, setStatus] = useState<InventoryAnalysisSessionStatus>({
+    running: false,
+    session: null,
+  });
   const [modalOpen, setModalOpen] = useState(false);
+  const [showTechnical, setShowTechnical] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastCompletedIdRef = useRef<string | null>(null);
 
-  const fetchStatus = useCallback(async (sessionId?: string) => {
-    try {
-      const savedId = sessionId ?? (typeof window !== 'undefined' ? window.sessionStorage.getItem(storageKeyFor(purpose)) ?? undefined : undefined);
-      const data = await agentLogsApi.getInventoryAnalysisStatus(savedId ? { sessionId: savedId } : { purpose });
-      setStatus(data);
-      if (data.session?.analysisSessionId && typeof window !== 'undefined') {
-        window.sessionStorage.setItem(storageKeyFor(purpose), data.session.analysisSessionId);
-      }
-      if (data.session && !data.running && ['COMPLETED', 'PARTIAL'].includes(data.session.phase)) {
-        if (lastCompletedIdRef.current !== data.session.analysisSessionId) {
-          lastCompletedIdRef.current = data.session.analysisSessionId;
-          onComplete?.();
+  const fetchStatus = useCallback(
+    async (sessionId?: string) => {
+      try {
+        const savedId =
+          sessionId ??
+          (typeof window !== 'undefined'
+            ? (window.sessionStorage.getItem(storageKeyFor(purpose)) ?? undefined)
+            : undefined);
+        const data = await agentLogsApi.getInventoryAnalysisStatus(
+          savedId ? { sessionId: savedId } : { purpose }
+        );
+        setStatus(data);
+        if (data.session?.analysisSessionId && typeof window !== 'undefined') {
+          window.sessionStorage.setItem(storageKeyFor(purpose), data.session.analysisSessionId);
+        }
+        if (data.session && !data.running && ['COMPLETED', 'PARTIAL'].includes(data.session.phase)) {
+          if (lastCompletedIdRef.current !== data.session.analysisSessionId) {
+            lastCompletedIdRef.current = data.session.analysisSessionId;
+            onComplete?.();
+          }
+        }
+      } catch {
+        if (sessionId) {
+          try {
+            const fallback = await agentLogsApi.getInventoryAnalysisStatus({ purpose });
+            setStatus(fallback);
+          } catch {
+            /* Silent background recovery */
+          }
         }
       }
-    } catch {
-      // Fallback to latest by purpose if stored sessionId was cleared
-      if (sessionId) {
-        try {
-          const fallback = await agentLogsApi.getInventoryAnalysisStatus({ purpose });
-          setStatus(fallback);
-        } catch { /* Silent background recovery */ }
-      }
-    }
-  }, [purpose, onComplete]);
+    },
+    [purpose, onComplete]
+  );
 
   // Recover active or latest session automatically on mount / tab switch / reload
   useEffect(() => {
@@ -173,6 +1029,28 @@ export const InventoryAnalysisPanel: React.FC<{
     }, 2500);
     return () => window.clearInterval(timer);
   }, [status.running, status.session?.analysisSessionId, fetchStatus]);
+
+  // Lock body scroll and support Escape key while modal is open
+  useEffect(() => {
+    if (!modalOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    const previousFocus = document.activeElement;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
+  }, [modalOpen]);
 
   const handleStartAnalysis = async () => {
     if (submitting || status.running) {
@@ -218,9 +1096,9 @@ export const InventoryAnalysisPanel: React.FC<{
 
   const session = status.session;
   const result = session?.result;
-  const progressPct = session && session.totalCount > 0
-    ? Math.min(100, Math.round((session.checkedCount / session.totalCount) * 100))
-    : status.running ? 15 : 0;
+  const triggerMeta = result
+    ? VERIFICATION_TRIGGER_VI[result.verificationStatus] ?? VERIFICATION_TRIGGER_VI.UNVERIFIED
+    : null;
 
   return (
     <>
@@ -231,199 +1109,38 @@ export const InventoryAnalysisPanel: React.FC<{
           variant={status.running ? 'outline' : 'primary'}
           disabled={submitting}
           onClick={handleStartAnalysis}
-          className="inline-flex items-center gap-1.5 whitespace-nowrap"
+          className="whitespace-nowrap"
         >
-          {status.running ? <Clock size={14} className="animate-spin" /> : <Sparkles size={14} />}
-          <span>{status.running ? 'Đang phân tích kho...' : copy.buttonLabel}</span>
+          {status.running ? 'Đang phân tích kho...' : copy.buttonLabel}
         </Button>
         {session && !status.running && (
           <button
             type="button"
             onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--admin-line)] px-2.5 py-1.5 text-xs font-semibold text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]"
+            className={`rounded-md border border-[var(--admin-line)] px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--admin-soft)] ${
+              triggerMeta ? SEMANTIC_TEXT[triggerMeta.tone] : 'text-[var(--admin-ink)]'
+            }`}
           >
-            {result ? <VerificationBadge status={result.verificationStatus} /> : <span>Xem kết quả</span>}
+            {triggerMeta ? triggerMeta.label : 'Xem kết quả'}
           </button>
         )}
       </div>
 
-      <Modal
-        isOpen={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title={copy.modalTitle}
-        size="lg"
-      >
-        <div className="space-y-4 text-sm text-[var(--admin-ink)]">
-          <p className="text-xs text-[var(--admin-muted)]">{copy.subtitle}</p>
-
-          {error && (
-            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
-              {error}
-            </div>
-          )}
-
-          {session && (
-            <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold">Phiên:</span>
-                  <code className="text-xs">{session.analysisSessionId}</code>
-                </div>
-                <div className="flex items-center gap-2">
-                  {result && <VerificationBadge status={result.verificationStatus} />}
-                  <span className="text-xs text-[var(--admin-muted)]">
-                    {status.running ? 'Đang chạy nền (có thể đóng hộp thoại)' : `Hoàn tất lúc ${formatDateTime(session.finishedAt)}`}
-                  </span>
-                </div>
-              </div>
-
-              <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
-                <div
-                  className={`h-full transition-all ${status.running ? 'bg-blue-600' : session.failedCount > 0 ? 'bg-amber-500' : 'bg-emerald-600'}`}
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                <div className="rounded-lg border border-[var(--admin-line)] bg-white/80 dark:bg-slate-900/40 p-2">
-                  <div className="text-[var(--admin-muted)]">Đã kiểm tra</div>
-                  <div className="font-bold text-base">{session.checkedCount}/{session.totalCount}</div>
-                </div>
-                <div className="rounded-lg border border-[var(--admin-line)] bg-white/80 dark:bg-slate-900/40 p-2">
-                  <div className="text-[var(--admin-muted)]">Đã phân tích</div>
-                  <div className="font-bold text-base text-blue-700">{session.analyzedCount}</div>
-                </div>
-                <div className="rounded-lg border border-[var(--admin-line)] bg-white/80 dark:bg-slate-900/40 p-2">
-                  <div className="text-[var(--admin-muted)]">An toàn (bỏ qua LLM)</div>
-                  <div className="font-bold text-base text-emerald-700">{session.skippedSafeCount}</div>
-                </div>
-                <div className="rounded-lg border border-[var(--admin-line)] bg-white/80 dark:bg-slate-900/40 p-2">
-                  <div className="text-[var(--admin-muted)]">Thất bại</div>
-                  <div className={`font-bold text-base ${session.failedCount > 0 ? 'text-rose-600' : ''}`}>{session.failedCount}</div>
-                </div>
-              </div>
-
-              {session.warning && (
-                <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
-                  <AlertTriangle size={15} className="shrink-0 mt-0.5" />
-                  <span>{session.warning}</span>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="primary"
-                    disabled={submitting || status.running}
-                    onClick={handleStartAnalysis}
-                  >
-                    <RefreshCw size={13} className="mr-1" />
-                    Phân tích mới
-                  </Button>
-                  {session.failedCount > 0 && !status.running && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={retrying}
-                      onClick={handleRetryFailed}
-                    >
-                      Thử lại mặt hàng thất bại ({session.failedCount})
-                    </Button>
-                  )}
-                </div>
-                <Link
-                  to={`/admin/agent-logs?scanSessionId=${encodeURIComponent(session.analysisSessionId)}`}
-                  className="text-xs font-semibold text-blue-700 hover:underline"
-                >
-                  Xem nhật ký kiểm toán phiên →
-                </Link>
-              </div>
-            </div>
-          )}
-
-          {result && (
-            <div className="space-y-4">
-              {result.findings.length === 0 ? (
-                <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-800 text-xs">
-                  <CheckCircle2 size={16} />
-                  <span>Không ghi nhận rủi ro tồn kho hoặc lỗi công thức nào cần cảnh báo.</span>
-                </div>
-              ) : (
-                <section className="space-y-2">
-                  <h4 className="font-semibold text-sm">Nhận định & Rủi ro ({result.findings.length})</h4>
-                  <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                    {result.findings.map(f => (
-                      <div key={f.id} className="rounded-lg border border-[var(--admin-line)] p-3 space-y-1.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${SEVERITY_BADGE[f.severity] ?? ''}`}>
-                              {f.ruleCode}
-                            </span>
-                            <strong className="text-xs">{f.titleVi}</strong>
-                          </div>
-                          <VerificationBadge status={f.verificationStatus} />
-                        </div>
-                        <p className="text-xs text-[var(--admin-muted)]">{f.detailVi}</p>
-                        {f.verificationReasonVi && (
-                          <p className="text-[11px] text-rose-700">Ghi chú kiểm chứng: {f.verificationReasonVi}</p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {result.recommendations.length > 0 && (
-                <section className="space-y-2">
-                  <h4 className="font-semibold text-sm">Đề xuất hướng xử lý kho ({result.recommendations.length})</h4>
-                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                    {result.recommendations.map(rec => (
-                      <div key={rec.id} className="rounded-lg border border-[var(--admin-line)] p-3 space-y-1">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <strong className="text-xs">{rec.actionVi}</strong>
-                          <VerificationBadge status={rec.verificationStatus} />
-                        </div>
-                        <p className="text-xs text-[var(--admin-muted)]">{rec.rationaleVi}</p>
-                        {rec.verificationReasonVi && (
-                          <p className="text-[11px] text-rose-700">{rec.verificationReasonVi}</p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {result.limitations.length > 0 && (
-                <section className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 space-y-1 text-xs text-amber-900">
-                  <strong className="block">Giới hạn dữ liệu & lưu ý</strong>
-                  <ul className="list-disc pl-4 space-y-0.5">
-                    {result.limitations.map((lim, i) => <li key={i}>{lim}</li>)}
-                  </ul>
-                </section>
-              )}
-
-              {result.evidence.length > 0 && (
-                <details className="rounded-lg border border-[var(--admin-line)] p-3">
-                  <summary className="cursor-pointer text-xs font-semibold">
-                    Bằng chứng đã xác minh từ Backend ({result.evidence.length}) · Audit: {result.auditRef}
-                  </summary>
-                  <div className="mt-3 space-y-2 max-h-64 overflow-y-auto pr-1">
-                    {result.evidence.map(ev => <EvidenceSummaryCard key={ev.evidenceRef} ev={ev} />)}
-                  </div>
-                  <div className="mt-2 pt-2 border-t border-[var(--admin-line)] text-[11px] font-mono text-[var(--admin-muted)] space-y-0.5">
-                    <div>analysisId: {result.analysisId}</div>
-                    <div>graphId: {result.graphId}</div>
-                    <div>checkpointRef: {result.checkpointRef}</div>
-                  </div>
-                </details>
-              )}
-            </div>
-          )}
-        </div>
-      </Modal>
+      {modalOpen && (
+        <InventoryAnalysisModalView
+          purpose={purpose}
+          status={status}
+          error={error}
+          submitting={submitting}
+          retrying={retrying}
+          showTechnical={showTechnical}
+          onToggleTechnical={() => setShowTechnical(prev => !prev)}
+          onClose={() => setModalOpen(false)}
+          onStartAnalysis={handleStartAnalysis}
+          onRetryFailed={handleRetryFailed}
+          titleId={titleId}
+        />
+      )}
     </>
   );
 };

@@ -8,8 +8,298 @@ const inventoryInclude = { product: true } satisfies Prisma.InventoryInclude;
 export type SaleInventoryRecord = Prisma.InventoryGetPayload<{ include: typeof inventoryInclude }>;
 export type SalePlan = { inventory: SaleInventoryRecord; decrease: number; groupId?: string };
 const RESTORE_LOOKBACK_DAYS = 7;
+const BATCH_TX_CHUNK_SIZE = 25;
 
 const restoreMarker = (transactionId: string) => `[restore-of:${transactionId}]`;
+const restoreBatchMarker = (batchId: string) => `[restore-batch:${batchId}]`;
+
+export type RestoredSaleRecord = {
+    coveredTransactionIds?: string[];
+    transactionId: string;
+    restoreTransactionId: string;
+    productId: string;
+    inventoryId: string;
+    productName: string;
+    productSku: string;
+    unit: string;
+    productIsActive: boolean;
+    stockKind: 'PRODUCT' | 'INGREDIENT';
+    ingredientIds: string[];
+    ledgerCount: number;
+    decreasedQuantity: number;
+    stockBeforeRestore: number;
+    restoredStock: number;
+    restored: true;
+};
+
+export type RestoreBatchFailure = {
+    transactionId: string;
+    statusCode: number;
+    error: string;
+};
+
+export type RestoreBatchRepositoryResult = {
+    batchId: string;
+    requestedCount: number;
+    succeededCount: number;
+    failedCount: number;
+    totalRestoredQuantity: number;
+    ledgerCount: number;
+    restored: RestoredSaleRecord[];
+    failed: RestoreBatchFailure[];
+    affectedProductIds: string[];
+    affectedIngredientIds: string[];
+};
+
+async function restoreSingleTransactionInTx(
+    tx: Prisma.TransactionClient,
+    transactionId: string,
+    userId: string,
+    batchId?: string
+): Promise<RestoredSaleRecord> {
+    const batchSuffix = batchId ? ` ${restoreBatchMarker(batchId)}` : '';
+    const originalTransaction = await tx.inventoryTransaction.findUnique({
+        where: { id: transactionId }
+    });
+
+    if (!originalTransaction || !originalTransaction.productId) {
+        throw new HttpError(404, 'Simulation transaction not found.');
+    }
+
+    if (originalTransaction.type !== InventoryTransactionType.SIMULATE_SALE || Number(originalTransaction.quantity) >= 0) {
+        throw new HttpError(400, 'Transaction is not a valid simulate sale transaction.');
+    }
+
+    if (originalTransaction.ingredientId) {
+        const lockKey = originalTransaction.referenceType === 'SimulateSaleRecipe' && originalTransaction.referenceId
+            ? `sim-restore-group:${originalTransaction.productId}:${originalTransaction.referenceId}`
+            : `sim-restore:${originalTransaction.id}`;
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))::text`;
+        const marker = restoreMarker(originalTransaction.id);
+        const existingRestore = await tx.inventoryTransaction.findFirst({
+            where: {
+                productId: originalTransaction.productId,
+                type: InventoryTransactionType.ADJUSTMENT,
+                reason: { contains: marker }
+            }
+        });
+        if (existingRestore) {
+            throw new HttpError(409, 'Mô phỏng này đã được khôi phục trước đó.');
+        }
+
+        const groupTxns = originalTransaction.referenceId
+            ? await tx.inventoryTransaction.findMany({
+                where: {
+                    referenceType: 'SimulateSaleRecipe',
+                    referenceId: originalTransaction.referenceId,
+                    productId: originalTransaction.productId,
+                    type: InventoryTransactionType.SIMULATE_SALE
+                }
+            })
+            : [originalTransaction];
+
+        let lastRestoreTxnId = '';
+        let ledgerCount = 0;
+        const restoredIngredientIdSet = new Set<string>();
+        for (const gTxn of groupTxns) {
+            if (!gTxn.ingredientId) continue;
+            const gMarker = restoreMarker(gTxn.id);
+            const gRestoredQty = Math.abs(Number(gTxn.quantity));
+            if (gTxn.batchId) {
+                const batchExists = await tx.ingredientBatch.findFirst({
+                    where: { id: gTxn.batchId, ingredientId: gTxn.ingredientId },
+                    select: { id: true }
+                });
+                if (!batchExists) {
+                    throw new HttpError(409, 'Không tìm thấy lô nguyên liệu nguồn để khôi phục.');
+                }
+                await tx.ingredientBatch.update({
+                    where: { id: gTxn.batchId },
+                    data: { quantityRemaining: { increment: gRestoredQty } }
+                });
+            }
+            await tx.ingredient.update({
+                where: { id: gTxn.ingredientId },
+                data: { quantity: { increment: gRestoredQty }, rowVersion: { increment: 1 } }
+            });
+            const rTxn = await tx.inventoryTransaction.create({
+                data: {
+                    productId: gTxn.productId,
+                    ingredientId: gTxn.ingredientId,
+                    batchId: gTxn.batchId,
+                    performedBy: userId,
+                    type: InventoryTransactionType.ADJUSTMENT,
+                    quantity: gRestoredQty,
+                    referenceType: 'SimulationRestore', referenceId: gTxn.id,
+                    reason: `Khôi phục mô phỏng bán ${gMarker}${gTxn.id !== originalTransaction.id ? ` ${marker}` : ''}${batchSuffix}`
+                }
+            });
+            restoredIngredientIdSet.add(gTxn.ingredientId);
+            ledgerCount += 1;
+            lastRestoreTxnId = rTxn.id;
+        }
+
+        const cupsMatch = /\[sim-cups:(\d+)\]/.exec(originalTransaction.reason || '');
+        const cupsRestored = cupsMatch ? Number(cupsMatch[1]) : Math.abs(Number(originalTransaction.quantity));
+        const product = await tx.product.findUnique({
+            where: { id: originalTransaction.productId },
+            include: {
+                recipes: {
+                    where: { isActive: true },
+                    include: { ingredients: { include: { ingredient: true } } },
+                    take: 1
+                }
+            }
+        });
+        const activeRecipe = product?.recipes?.[0];
+        const restoredStock =
+            activeRecipe && activeRecipe.ingredients.length > 0
+                ? Math.max(
+                    0,
+                    Math.min(
+                        ...activeRecipe.ingredients.map((ri) => {
+                            const req = Number(ri.quantityBase || 0);
+                            if (req <= 0) return 999999;
+                            const avail = Math.max(0, Number(ri.ingredient?.quantity || 0) - Number(ri.ingredient?.reserved || 0));
+                            return Math.floor(avail / req);
+                        })
+                    )
+                )
+                : cupsRestored;
+
+        return {
+            transactionId: originalTransaction.id,
+            restoreTransactionId: lastRestoreTxnId,
+            productId: originalTransaction.productId,
+            inventoryId: originalTransaction.productId,
+            productName: product?.name ?? 'Sản phẩm pha chế',
+            productSku: product?.sku ?? '',
+            unit: product?.servingUnit || 'Ly',
+            productIsActive: Boolean(product?.isActive && !product?.deletedAt),
+            stockKind: 'INGREDIENT' as const,
+            ingredientIds: [...restoredIngredientIdSet].sort(),
+            ledgerCount,
+            decreasedQuantity: cupsRestored,
+            stockBeforeRestore: Math.max(0, restoredStock - cupsRestored),
+            restoredStock,
+            restored: true as const
+        };
+    }
+
+    const target = await tx.inventory.findUnique({ where: { productId: originalTransaction.productId } });
+    if (!target) throw new HttpError(404, 'Inventory not found.');
+    await tx.$queryRaw`SELECT "id" FROM "Inventory" WHERE "id" = ${target.id} FOR UPDATE`;
+    const marker = restoreMarker(originalTransaction.id);
+    const existingRestore = await tx.inventoryTransaction.findFirst({
+        where: {
+            productId: originalTransaction.productId,
+            type: InventoryTransactionType.ADJUSTMENT,
+            referenceType: 'SimulationRestore',
+            reason: { contains: marker }
+        }
+    });
+
+    if (existingRestore) {
+        throw new HttpError(409, 'Mô phỏng này đã được khôi phục trước đó.');
+    }
+
+    const groupTxns = originalTransaction.referenceType === 'SimulateSaleProduct' && originalTransaction.referenceId
+        ? await tx.inventoryTransaction.findMany({
+            where: {
+                referenceType: 'SimulateSaleProduct',
+                referenceId: originalTransaction.referenceId,
+                productId: originalTransaction.productId,
+                type: InventoryTransactionType.SIMULATE_SALE,
+                quantity: { lt: 0 }
+            },
+            orderBy: { createdAt: 'asc' }
+        })
+        : [originalTransaction];
+
+    const inventory = await tx.inventory.findUnique({
+        where: { productId: originalTransaction.productId },
+        include: inventoryInclude
+    });
+
+    if (!inventory) {
+        throw new HttpError(404, 'Inventory not found for simulation transaction.');
+    }
+
+    const unrestoredGroupTxns = [];
+    for (const gTxn of groupTxns) {
+        const gMarker = restoreMarker(gTxn.id);
+        const alreadyRestored = await tx.inventoryTransaction.findFirst({
+            where: {
+                productId: gTxn.productId!,
+                type: InventoryTransactionType.ADJUSTMENT,
+                referenceType: 'SimulationRestore',
+                reason: { contains: gMarker }
+            },
+            select: { id: true }
+        });
+        if (!alreadyRestored) unrestoredGroupTxns.push(gTxn);
+    }
+
+    if (!unrestoredGroupTxns.length) {
+        throw new HttpError(409, 'Mô phỏng này đã được khôi phục trước đó.');
+    }
+
+    const stockBeforeRestore = inventory.quantity;
+    let totalRestoredQty = 0;
+    let lastRestoreTxnId = '';
+    let ledgerCount = 0;
+
+    for (const gTxn of unrestoredGroupTxns) {
+        const gMarker = restoreMarker(gTxn.id);
+        const sourceBatchId = gTxn.legacyBatchId ?? gTxn.batchId;
+        if (!sourceBatchId) throw new HttpError(409, 'Mô phỏng không có lô nguồn cần được đối soát, không tự tạo lô.');
+        const batch = await tx.inventoryBatch.findFirst({ where: { id: sourceBatchId, inventoryId: target.id } });
+        if (!batch) throw new HttpError(409, 'Không tìm thấy lô nguồn để khôi phục.');
+
+        const gRestoredQty = Math.abs(Number(gTxn.quantity));
+        await tx.inventoryBatch.update({ where: { id: batch.id }, data: { quantity: { increment: gRestoredQty } } });
+        const restoreTransaction = await tx.inventoryTransaction.create({
+            data: {
+                productId: originalTransaction.productId,
+                performedBy: userId,
+                type: InventoryTransactionType.ADJUSTMENT,
+                quantity: gRestoredQty,
+                legacyBatchId: batch.id,
+                referenceType: 'SimulationRestore',
+                referenceId: gTxn.id,
+                reason: `Khôi phục mô phỏng bán ${gMarker}${gTxn.id !== originalTransaction.id ? ` ${marker}` : ''}${batchSuffix}`
+            }
+        });
+        totalRestoredQty += gRestoredQty;
+        ledgerCount += 1;
+        lastRestoreTxnId = restoreTransaction.id;
+    }
+
+    await tx.inventory.update({
+        where: { id: inventory.id },
+        data: { quantity: { increment: totalRestoredQty } }
+    });
+
+    const restoredStock = stockBeforeRestore + totalRestoredQty;
+
+    return {
+        transactionId: originalTransaction.id,
+        restoreTransactionId: lastRestoreTxnId,
+        productId: inventory.productId,
+        inventoryId: inventory.id,
+        productName: inventory.product.name,
+        productSku: inventory.product.sku,
+        unit: inventory.unit || inventory.product.servingUnit || 'đơn vị',
+        productIsActive: Boolean(inventory.product.isActive && !inventory.product.deletedAt),
+        stockKind: 'PRODUCT' as const,
+        ingredientIds: [],
+        ledgerCount,
+        decreasedQuantity: totalRestoredQty,
+        stockBeforeRestore,
+        restoredStock,
+        restored: true as const
+    };
+}
 
 export const simulateSaleRepository = {
     // The simulation is an administrative data tool, not an Agent workflow.
@@ -64,20 +354,34 @@ export const simulateSaleRepository = {
                 name: true,
                 servingUnit: true,
                 requiresRecipe: true,
-                inventory: { select: { quantity: true, reservedStock: true, batches: {
-                    where: { quantity: { gt: 0 }, expirationDate: { gte: today } },
-                    select: { quantity: true }
-                } } },
-                recipes: { where: { isActive: true }, select: {
-                    yieldQuantity: true, effectiveFrom: true, effectiveTo: true,
-                    ingredients: { select: { quantityBase: true, isOptional: true, ingredient: {
-                        select: { id: true, isActive: true, deletedAt: true, quantity: true, reserved: true, batches: {
-                            where: { qualityStatus: 'AVAILABLE', quantityRemaining: { gt: 0 },
-                                OR: [{ expirationDate: null }, { expirationDate: { gt: now } }] },
-                            select: { quantityRemaining: true }
-                        } }
-                    } } }
-                } }
+                inventory: {
+                    select: {
+                        quantity: true, reservedStock: true, batches: {
+                            where: { quantity: { gt: 0 }, expirationDate: { gte: today } },
+                            select: { quantity: true }
+                        }
+                    }
+                },
+                recipes: {
+                    where: { isActive: true }, select: {
+                        yieldQuantity: true, effectiveFrom: true, effectiveTo: true,
+                        ingredients: {
+                            select: {
+                                quantityBase: true, isOptional: true, ingredient: {
+                                    select: {
+                                        id: true, isActive: true, deletedAt: true, quantity: true, reserved: true, batches: {
+                                            where: {
+                                                qualityStatus: 'AVAILABLE', quantityRemaining: { gt: 0 },
+                                                OR: [{ expirationDate: null }, { expirationDate: { gt: now } }]
+                                            },
+                                            select: { quantityRemaining: true }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         });
         const remaining = new Map<string, number>();
@@ -154,7 +458,7 @@ export const simulateSaleRepository = {
             const newQuantity = previousQuantity - quantity;
 
             await tx.inventory.update({ where: { id: current.id }, data: { quantity: { decrement: quantity } } });
-            
+
             const batches = await tx.inventoryBatch.findMany({
                 where: { inventoryId: current.id, quantity: { gt: 0 }, expirationDate: { gte: startOfToday } },
                 orderBy: { expirationDate: 'asc' }
@@ -175,7 +479,7 @@ export const simulateSaleRepository = {
                     where: { id: batch.id },
                     data: { quantity: { decrement: deduction } }
                 });
-                
+
                 const txn = await tx.inventoryTransaction.create({
                     data: { productId: current.productId, performedBy: userId, type: InventoryTransactionType.SIMULATE_SALE, quantity: -deduction, reason: note ?? 'Simulate sale', legacyBatchId: batch.id }
                 });
@@ -215,11 +519,21 @@ export const simulateSaleRepository = {
                 if (previousQuantity - current.reservedStock < decreaseQuantity) throw new HttpError(409, 'Mô phỏng vượt tồn kho khả dụng.');
                 const newQuantity = previousQuantity - decreaseQuantity;
                 await tx.inventory.update({ where: { id: plan.inventory.id }, data: { quantity: { decrement: decreaseQuantity } } });
-                
+                // truy vấn để lấy sản phần có hạn sử dụng gần hết thì bán trước hết hạn thì sẽ không bản
                 const batches = await tx.inventoryBatch.findMany({
-                    where: { inventoryId: plan.inventory.id, quantity: { gt: 0 }, expirationDate: { gte: startOfToday } },
-                    orderBy: { expirationDate: 'asc' }
+                    where: {
+                        inventoryId: plan.inventory.id, // lấy đúng lô thuộc kho sẳn phẳm đang bán
+                        quantity: { gt: 0 },
+                        expirationDate: { gte: startOfToday }
+                    },// loại bỏ lô hàng trước ngày hiện tại
+                    orderBy: { expirationDate: 'asc' } // ưu tiên có sản phẩm gần nhất
                 });
+                /*SELECT *
+                FROM "InventoryBatch"
+                WHERE "inventoryId" = :inventoryId
+                  AND "quantity" > 0
+                  AND "expirationDate" >= :startOfToday
+                ORDER BY "expirationDate" ASC; */
 
                 const totalSellable = batches.reduce((sum: number, b) => sum + b.quantity, 0);
                 if (totalSellable - current.reservedStock < decreaseQuantity) {
@@ -228,7 +542,7 @@ export const simulateSaleRepository = {
 
                 let remainingToDeduct = decreaseQuantity;
                 const deductionTransactions = [];
-
+                // duyệt lại tưng lô đã được xắp sếp
                 for (const batch of batches) {
                     if (remainingToDeduct <= 0) break;
                     const deduction = Math.min(batch.quantity, remainingToDeduct);
@@ -236,10 +550,12 @@ export const simulateSaleRepository = {
                         where: { id: batch.id },
                         data: { quantity: { decrement: deduction } }
                     });
-                    
+
                     const txn = await tx.inventoryTransaction.create({
-                        data: { productId: plan.inventory.productId, performedBy: userId, type: InventoryTransactionType.SIMULATE_SALE, quantity: -deduction, reason: note ?? 'Simulate sale', legacyBatchId: batch.id,
-                            ...(plan.groupId ? { referenceType: 'SimulateSaleProduct', referenceId: plan.groupId } : {}) }
+                        data: {
+                            productId: plan.inventory.productId, performedBy: userId, type: InventoryTransactionType.SIMULATE_SALE, quantity: -deduction, reason: note ?? 'Simulate sale', legacyBatchId: batch.id,
+                            ...(plan.groupId ? { referenceType: 'SimulateSaleProduct', referenceId: plan.groupId } : {})
+                        }
                     });
                     deductionTransactions.push(txn);
                     remainingToDeduct -= deduction;
@@ -268,180 +584,143 @@ export const simulateSaleRepository = {
         return existingTx ? work(existingTx) : prisma.$transaction(work);
     },
     async restoreSale(transactionId: string, userId: string) {
-        return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-            const originalTransaction = await tx.inventoryTransaction.findUnique({
-                where: { id: transactionId }
-            });
-
-            if (!originalTransaction || !originalTransaction.productId) {
-                throw new HttpError(404, 'Simulation transaction not found.');
+        return prisma.$transaction(
+            (tx: Prisma.TransactionClient) => restoreSingleTransactionInTx(tx, transactionId, userId),
+            { timeout: 15000 }
+        );
+    },
+    async restoreSalesBatch(
+        input: { transactionIds?: string[]; scenarioId?: string },
+        userId: string,
+        batchId: string
+    ): Promise<RestoreBatchRepositoryResult> {
+        const requestedIds: string[] = [];
+        if (input.transactionIds?.length) {
+            const seen = new Set<string>();
+            for (const rawId of input.transactionIds) {
+                const trimmed = rawId.trim();
+                if (!trimmed || seen.has(trimmed)) continue;
+                seen.add(trimmed);
+                requestedIds.push(trimmed);
             }
-
-            if (originalTransaction.type !== InventoryTransactionType.SIMULATE_SALE || Number(originalTransaction.quantity) >= 0) {
-                throw new HttpError(400, 'Transaction is not a valid simulate sale transaction.');
-            }
-
-            if (originalTransaction.ingredientId) {
-                const marker = restoreMarker(originalTransaction.id);
-                const existingRestore = await tx.inventoryTransaction.findFirst({
-                    where: {
-                        productId: originalTransaction.productId,
-                        type: InventoryTransactionType.ADJUSTMENT,
-                        reason: { contains: marker }
-                    }
-                });
-                if (existingRestore) {
-                    throw new HttpError(409, 'Mô phỏng này đã được khôi phục trước đó.');
-                }
-
-                const groupTxns = originalTransaction.referenceId
-                    ? await tx.inventoryTransaction.findMany({
-                          where: {
-                              referenceType: 'SimulateSaleRecipe',
-                              referenceId: originalTransaction.referenceId,
-                              productId: originalTransaction.productId,
-                              type: InventoryTransactionType.SIMULATE_SALE
-                          }
-                      })
-                    : [originalTransaction];
-
-                let lastRestoreTxnId = '';
-                for (const gTxn of groupTxns) {
-                    if (!gTxn.ingredientId) continue;
-                    const gMarker = restoreMarker(gTxn.id);
-                    const gRestoredQty = Math.abs(Number(gTxn.quantity));
-                    await tx.ingredient.update({
-                        where: { id: gTxn.ingredientId },
-                        data: { quantity: { increment: gRestoredQty } }
-                    });
-                    if (gTxn.batchId) {
-                        await tx.ingredientBatch.update({
-                            where: { id: gTxn.batchId },
-                            data: { quantityRemaining: { increment: gRestoredQty } }
-                        });
-                    }
-                    const rTxn = await tx.inventoryTransaction.create({
-                        data: {
-                            productId: gTxn.productId,
-                            ingredientId: gTxn.ingredientId,
-                            batchId: gTxn.batchId,
-                            performedBy: userId,
-                            type: InventoryTransactionType.ADJUSTMENT,
-                            quantity: gRestoredQty,
-                            referenceType: 'SimulationRestore', referenceId: originalTransaction.id,
-                            reason: `Khôi phục mô phỏng bán ${gMarker}${gTxn.id !== originalTransaction.id ? ` ${marker}` : ''}`
-                        }
-                    });
-                    lastRestoreTxnId = rTxn.id;
-                }
-
-                const cupsMatch = /\[sim-cups:(\d+)\]/.exec(originalTransaction.reason || '');
-                const cupsRestored = cupsMatch ? Number(cupsMatch[1]) : Math.abs(Number(originalTransaction.quantity));
-                const product = await tx.product.findUnique({
-                    where: { id: originalTransaction.productId },
-                    include: {
-                        recipes: {
-                            where: { isActive: true },
-                            include: { ingredients: { include: { ingredient: true } } },
-                            take: 1
-                        }
-                    }
-                });
-                const activeRecipe = product?.recipes?.[0];
-                const restoredStock =
-                    activeRecipe && activeRecipe.ingredients.length > 0
-                        ? Math.max(
-                              0,
-                              Math.min(
-                                  ...activeRecipe.ingredients.map((ri) => {
-                                      const req = Number(ri.quantityBase || 0);
-                                      if (req <= 0) return 999999;
-                                      const avail = Math.max(0, Number(ri.ingredient?.quantity || 0) - Number(ri.ingredient?.reserved || 0));
-                                      return Math.floor(avail / req);
-                                  })
-                              )
-                          )
-                        : cupsRestored;
-
-                return {
-                    transactionId: originalTransaction.id,
-                    restoreTransactionId: lastRestoreTxnId,
-                    productId: originalTransaction.productId,
-                    inventoryId: originalTransaction.productId,
-                    productName: product?.name ?? 'Sản phẩm pha chế',
-                    decreasedQuantity: cupsRestored,
-                    stockBeforeRestore: Math.max(0, restoredStock - cupsRestored),
-                    restoredStock,
-                    restored: true
-                };
-            }
-
-            const target = await tx.inventory.findUnique({ where: { productId: originalTransaction.productId } });
-            if (!target) throw new HttpError(404, 'Inventory not found.');
-            await tx.$queryRaw`SELECT "id" FROM "Inventory" WHERE "id" = ${target.id} FOR UPDATE`;
-            const sourceBatchId = originalTransaction.legacyBatchId ?? originalTransaction.batchId;
-            if (!sourceBatchId) throw new HttpError(409, 'Mô phỏng không có lô nguồn cần được đối soát, không tự tạo lô.');
-            const batch = await tx.inventoryBatch.findFirst({ where: { id: sourceBatchId, inventoryId: target.id } });
-            if (!batch) throw new HttpError(409, 'Không tìm thấy lô nguồn để khôi phục.');
-            const marker = restoreMarker(originalTransaction.id);
-            const restoredQuantity = Math.abs(Number(originalTransaction.quantity));
-            const existingRestore = await tx.inventoryTransaction.findFirst({
+        } else if (input.scenarioId?.trim()) {
+            const scenarioId = input.scenarioId.trim();
+            const scenarioTxns = await prisma.inventoryTransaction.findMany({
                 where: {
-                    productId: originalTransaction.productId,
-                    type: InventoryTransactionType.ADJUSTMENT,
-                    quantity: restoredQuantity,
-                    referenceType: 'SimulationRestore', referenceId: originalTransaction.id,
-                    reason: { contains: marker }
+                    type: InventoryTransactionType.SIMULATE_SALE,
+                    quantity: { lt: 0 },
+                    productId: { not: null },
+                    OR: [
+                        { referenceId: { startsWith: `${scenarioId}:` } },
+                        { reason: { contains: `[sim-scenario:${scenarioId}]` } }
+                    ]
+                },
+                orderBy: { createdAt: 'asc' },
+                select: { id: true, productId: true, referenceType: true, referenceId: true }
+            });
+            const seenGroups = new Set<string>();
+            for (const txn of scenarioTxns) {
+                if ((txn.referenceType === 'SimulateSaleRecipe' || txn.referenceType === 'SimulateSaleProduct') && txn.referenceId && txn.productId) {
+                    const groupKey = `${txn.referenceType}:${txn.productId}:${txn.referenceId}`;
+                    if (seenGroups.has(groupKey)) continue;
+                    seenGroups.add(groupKey);
                 }
-            });
-
-            if (existingRestore) {
-                throw new HttpError(409, 'Mô phỏng này đã được khôi phục trước đó.');
+                requestedIds.push(txn.id);
             }
+        }
 
-            const inventory = await tx.inventory.findUnique({
-                where: { productId: originalTransaction.productId },
-                include: inventoryInclude
+        // Canonicalize explicit FEFO selections before splitting into transactions.
+        const covered = new Map<string, string[]>();
+        if (input.transactionIds && requestedIds.length > 1) {
+            const selected = await prisma.inventoryTransaction.findMany({
+                where: { id: { in: requestedIds }, type: InventoryTransactionType.SIMULATE_SALE, quantity: { lt: 0 } },
+                select: { id: true, productId: true, referenceType: true, referenceId: true }
             });
-
-            if (!inventory) {
-                throw new HttpError(404, 'Inventory not found for simulation transaction.');
+            const byId = new Map(selected.map(row => [row.id, row]));
+            const groups = new Map<string, string[]>();
+            for (const id of requestedIds) {
+                const row = byId.get(id);
+                const key = row?.productId && row.referenceId &&
+                    (row.referenceType === 'SimulateSaleRecipe' || row.referenceType === 'SimulateSaleProduct')
+                    ? JSON.stringify([row.referenceType, row.productId, row.referenceId]) : id;
+                const ids = groups.get(key) ?? [];
+                ids.push(id);
+                groups.set(key, ids);
             }
+            requestedIds.length = 0;
+            for (const ids of groups.values()) {
+                requestedIds.push(ids[0]!);
+                covered.set(ids[0]!, ids);
+            }
+        }
+        if (!requestedIds.length) {
+            throw new HttpError(404, 'Không tìm thấy giao dịch mô phỏng hợp lệ để khôi phục.');
+        }
 
-            const stockBeforeRestore = inventory.quantity;
-            const restoredStock = stockBeforeRestore + restoredQuantity;
+        const restored: RestoredSaleRecord[] = [];
+        const failed: RestoreBatchFailure[] = [];
 
-            await tx.inventory.update({
-                where: { id: inventory.id },
-                data: { quantity: { increment: restoredQuantity } }
-            });
-
-            await tx.inventoryBatch.update({ where: { id: batch.id }, data: { quantity: { increment: restoredQuantity } } });
-            const restoreTransaction = await tx.inventoryTransaction.create({
-                data: {
-                    productId: originalTransaction.productId,
-                    performedBy: userId,
-                    type: InventoryTransactionType.ADJUSTMENT,
-                    quantity: restoredQuantity,
-                    legacyBatchId: batch.id,
-                    referenceType: 'SimulationRestore',
-                    referenceId: originalTransaction.id,
-                    reason: `Khôi phục mô phỏng bán ${marker}`
+        for (let offset = 0; offset < requestedIds.length; offset += BATCH_TX_CHUNK_SIZE) {
+            const chunk = requestedIds.slice(offset, offset + BATCH_TX_CHUNK_SIZE);
+            try {
+                const chunkResults = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+                    const rows: RestoredSaleRecord[] = [];
+                    for (const txnId of chunk) {
+                        rows.push(await restoreSingleTransactionInTx(tx, txnId, userId, batchId));
+                    }
+                    return rows;
+                }, { timeout: 30000 });
+                restored.push(...chunkResults);
+            } catch (chunkError) {
+                // If an atomic chunk hits a per-item business error (e.g. already restored or missing lot),
+                // fall back to isolated per-item transactions so valid items commit and failures are reported clearly.
+                if (!(chunkError instanceof HttpError)) {
+                    throw chunkError;
                 }
-            });
+                for (const txnId of chunk) {
+                    try {
+                        const row = await prisma.$transaction(
+                            (tx: Prisma.TransactionClient) => restoreSingleTransactionInTx(tx, txnId, userId, batchId),
+                            { timeout: 15000 }
+                        );
+                        restored.push(row);
+                    } catch (itemError) {
+                        if (itemError instanceof HttpError) {
+                            failed.push({
+                                transactionId: txnId,
+                                statusCode: itemError.statusCode,
+                                error: itemError.message
+                            });
+                        } else {
+                            failed.push({
+                                transactionId: txnId,
+                                statusCode: 500,
+                                error: itemError instanceof Error ? itemError.message : 'Lỗi không xác định khi khôi phục giao dịch.'
+                            });
+                        }
+                    }
+                }
+            }
+        }
 
-            return {
-                transactionId: originalTransaction.id,
-                restoreTransactionId: restoreTransaction.id,
-                productId: inventory.productId,
-                inventoryId: inventory.id,
-                productName: inventory.product.name,
-                decreasedQuantity: restoredQuantity,
-                stockBeforeRestore,
-                restoredStock,
-                restored: true
-            };
-        });
+        const affectedProductIds = [...new Set(restored.filter(r => r.stockKind === 'PRODUCT').map(r => r.productId))].sort();
+        const affectedIngredientIds = [...new Set(restored.flatMap(r => r.ingredientIds))].sort();
+        for (const row of restored) row.coveredTransactionIds = covered.get(row.transactionId) ?? [row.transactionId];
+        const totalRestoredQuantity = restored.reduce((sum, r) => sum + r.decreasedQuantity, 0);
+        const ledgerCount = restored.reduce((sum, r) => sum + r.ledgerCount, 0);
+
+        return {
+            batchId,
+            requestedCount: requestedIds.length,
+            succeededCount: restored.length,
+            failedCount: failed.length,
+            totalRestoredQuantity,
+            ledgerCount,
+            restored,
+            failed,
+            affectedProductIds,
+            affectedIngredientIds
+        };
     },
     async findRecipeProducts() {
         return prisma.product.findMany({
@@ -656,22 +935,22 @@ export const simulateSaleRepository = {
                 productId: { not: null }
             },
             orderBy: { createdAt: 'desc' },
-            take: 50
+            take: 100
         });
 
         const productIds = Array.from(new Set(transactions.map((t) => t.productId).filter((id): id is string => Boolean(id))));
         const products = productIds.length > 0
             ? await prisma.product.findMany({
-                  where: { id: { in: productIds } },
-                  include: {
-                      inventory: true,
-                      recipes: {
-                          where: { isActive: true },
-                          include: { ingredients: { include: { ingredient: true } } },
-                          take: 1
-                      }
-                  }
-              })
+                where: { id: { in: productIds } },
+                include: {
+                    inventory: true,
+                    recipes: {
+                        where: { isActive: true },
+                        include: { ingredients: { include: { ingredient: true } } },
+                        take: 1
+                    }
+                }
+            })
             : [];
         const productById = new Map(products.map((p) => [p.id, p]));
 
@@ -707,16 +986,16 @@ export const simulateSaleRepository = {
                 const recipeCupsAfter =
                     activeRecipe && activeRecipe.ingredients?.length > 0
                         ? Math.max(
-                              0,
-                              Math.min(
-                                  ...activeRecipe.ingredients.map((ri) => {
-                                      const req = Number(ri.quantityBase || 0);
-                                      if (req <= 0) return 999999;
-                                      const avail = Math.max(0, Number(ri.ingredient?.quantity || 0) - Number(ri.ingredient?.reserved || 0));
-                                      return Math.floor(avail / req);
-                                  })
-                              )
-                          )
+                            0,
+                            Math.min(
+                                ...activeRecipe.ingredients.map((ri) => {
+                                    const req = Number(ri.quantityBase || 0);
+                                    if (req <= 0) return 999999;
+                                    const avail = Math.max(0, Number(ri.ingredient?.quantity || 0) - Number(ri.ingredient?.reserved || 0));
+                                    return Math.floor(avail / req);
+                                })
+                            )
+                        )
                         : undefined;
                 const inventory = product.inventory;
                 const stockAfter = inventory?.quantity ?? recipeCupsAfter;

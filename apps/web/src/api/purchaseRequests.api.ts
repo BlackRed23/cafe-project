@@ -122,7 +122,10 @@ export const purchaseRequestsApi = {
     return normalizePurchaseRequest(unwrapApiField<PurchaseRequestWire>(response.data, "purchaseRequest"));
   },
 
-  rejectPurchaseRequest: async (id: string, payload: { reason: string }): Promise<PurchaseRequest> => {
+  rejectPurchaseRequest: async (
+    id: string,
+    payload: { reason: string; proposalId?: string; expectedStateVersion?: string }
+  ): Promise<PurchaseRequest> => {
     const response = await apiClient.patch(`/purchase-requests/${id}/reject`, payload);
     return normalizePurchaseRequest(unwrapApiField<PurchaseRequestWire>(response.data, "purchaseRequest"));
   },

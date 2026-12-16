@@ -215,6 +215,10 @@ const graphReasons: Record<string, string> = {
     AI_LN_DUPLICATE_VERIFIED_SHORTAGE: 'Đã có yêu cầu nhập hoặc đơn mua chưa hoàn tất; không tạo trùng.',
     AI_LN_SHORTAGE_SOURCE_REVIEW_REQUIRED: 'Chưa đáp ứng điều kiện xác minh thiếu hụt: cần kiểm tra lại tồn kho, kiểm kê và hàng đang về.',
     NOT_FOUND: 'Không tìm thấy đối tượng cần kiểm tra.',
+    SUPPLIER_NOT_FOUND: 'Thiếu nhà cung cấp đủ điều kiện (chưa có nhà cung cấp đang hoạt động với quy cách phù hợp).',
+    INGREDIENT_NOT_FOUND: 'Không tìm thấy nguyên liệu đang hoạt động.',
+    UNSPECIFIED_REORDER_FAILURE: 'Chưa xác định được nguyên nhân cụ thể khi tính nhu cầu nhập.',
+    INSUFFICIENT_TRACE_EVIDENCE: 'Không đủ bằng chứng xác định nguyên nhân từ nhật ký phiên này.',
     INVALID_OUTPUT: 'Dữ liệu trả về không đáp ứng hợp đồng của công cụ.',
     INVALID_TOOL_ARGUMENTS: 'Tham số công cụ do mô hình AI trả về không hợp lệ.',
     INVALID_NATIVE_TOOL_CALL: 'Lời gọi công cụ của mô hình AI không hợp lệ.',
@@ -230,10 +234,28 @@ const graphReasons: Record<string, string> = {
 };
 const textFor = (dictionary: Record<string, string>, value: unknown) =>
     typeof value === 'string' && Object.prototype.hasOwnProperty.call(dictionary, value) ? dictionary[value]! : null;
+const d4BusinessFactsSchema = z.object({
+    available: z.number().finite().optional(),
+    reserved: z.number().finite().optional(),
+    baseUnit: z.string().max(32).optional(),
+    batchCount: z.number().int().nonnegative().optional(),
+    nonEmptyBatchCount: z.number().int().nonnegative().optional(),
+    supplierCount: z.number().int().nonnegative().optional(),
+    quantity: z.number().finite().nonnegative().optional(),
+    packs: z.number().int().nonnegative().optional(),
+    purchaseUnit: z.string().max(64).optional(),
+    openRequestCount: z.number().int().nonnegative().optional(),
+    decision: z.string().max(40).optional(),
+    grossDemandBase: z.string().nullable().optional(),
+    outstandingBase: z.string().nullable().optional(),
+    deltaBase: z.string().nullable().optional(),
+}).optional().catch(undefined);
 const eventSchema = z.object({
     node: z.string(), status: z.string(), at: z.iso.datetime(), code: z.string().optional(), tool: z.string().optional(),
     d4Plan: z.object({ steps: z.array(z.object({ tool: z.string() })).max(10) }).optional().catch(undefined),
     d4Step: z.object({ tool: z.string(), attempt: z.number().int().min(1).max(2),
+        result: z.string().optional(),
+        businessFacts: d4BusinessFactsSchema,
         evidence: z.object({ validated: z.boolean(), mode: z.string(), status: z.string(),
             durationMs: z.number().finite().nonnegative() }) }).optional().catch(undefined),
     nativeSelection: z.object({ httpStatus: z.literal(200), finishReason: z.literal('tool_calls'),
@@ -241,6 +263,30 @@ const eventSchema = z.object({
         nativeToolCallId: z.string().min(1).max(120), argumentsValidation: z.literal('PASS')
     }).optional().catch(undefined),
 });
+export interface ToolBusinessSummary {
+    toolName: string;
+    status: 'VERIFIED' | 'MISSING_DATA' | 'BLOCKED' | 'FAILED' | 'NOT_EXECUTED';
+    resultSummary: string | null;
+    reasonCode: string | null;
+    originalReasonCode: string | null;
+    evidenceVerified: boolean;
+}
+export type BusinessRunStatusCode =
+    | 'NO_PURCHASE_NEEDED'
+    | 'MISSING_SUPPLIER'
+    | 'MISSING_FORECAST_DATA'
+    | 'EXISTING_PR_SUFFICIENT'
+    | 'EXISTING_PR_RECONCILE'
+    | 'PROPOSAL_CREATED'
+    | 'AWAITING_ADMIN_REVIEW'
+    | 'LLM_INTERRUPTED'
+    | 'TECHNICAL_FAILURE'
+    | 'READONLY_COMPLETED';
+export type BusinessRunStatus = {
+    code: BusinessRunStatusCode;
+    label: string;
+    category: 'BUSINESS' | 'TECHNICAL';
+};
 const productEvidenceSchema = z.object({
     productId: ingredientRef, inventoryId: ingredientRef,
     physical: z.number().int().nonnegative(), reserved: z.number().int().nonnegative(),
@@ -284,12 +330,22 @@ const graphAuditSchema = z.object({
         reviewWarnings: z.array(z.string()).max(100).optional().catch(undefined)
     }).optional().catch(undefined),
     purchaseReconciliation: z.object({
-        ingredientId: ingredientRef, decision: z.enum(['ADMIN_REVIEW', 'INCREASE', 'DECREASE', 'KEEP']),
+        ingredientId: ingredientRef, decision: z.enum(['ADMIN_REVIEW', 'CANCEL', 'INCREASE', 'DECREASE', 'KEEP']),
         grossDemandBase: quantity.nullable(), outstandingBase: quantity.nullable(),
         deltaBase: z.string().regex(/^-?\d{1,16}(\.\d{1,6})?$/).nullable(),
         reasons: z.array(z.string()).max(500), purchaseRequestIds: z.array(ingredientRef).max(100),
         evidenceComplete: z.boolean()
     }).nullable().optional().catch(undefined),
+    purchasePlan: z.object({
+        decision: z.enum(['READY', 'EXISTING', 'BLOCKED']),
+        reason: z.string().nullable().optional(),
+        requests: z.array(z.object({ id: ingredientRef })).max(100).optional(),
+        plan: z.object({
+            quantity: z.number().int().positive(),
+            quantityBasis: z.enum(['PURCHASE_PACK', 'INVENTORY_UNIT'])
+        }).nullable().optional()
+    }).optional().catch(undefined),
+    purchaseRequestId: ingredientRef.optional().catch(undefined),
 }).refine(graph => graph.ingredientIds.length > 0
     ? graph.productIds.length === 0 : graph.productIds.length > 0);
 const eventDescriptions: Record<string, [string, string, 'recorded' | 'held' | 'verified']> = {
@@ -375,7 +431,9 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
         return { order: i + 1, at: event.at, title: known?.[0] ?? 'Bước xử lý khác',
             description: verifiedRead ? 'Công cụ đã trả dữ liệu nghiệp vụ hợp lệ và được kiểm tra.' : known?.[1] ?? 'Đã ghi nhận sự kiện; chưa có diễn giải được xác minh.',
             state: verifiedRead ? 'verified' as const : known?.[2] ?? 'recorded' as const,
-            tool, toolName: tool ? event.tool ?? null : null, reason: textFor(graphReasons, event.code), attempt: proof?.attempt ?? null,
+            tool, toolName: tool ? event.tool ?? null : null, reason: textFor(graphReasons, event.code),
+            originalReasonCode: event.code ?? null,
+            attempt: proof?.attempt ?? null,
             plannedTools: (event.d4Plan?.steps ?? []).map(step => textFor(graphTools, step.tool)).filter((name): name is string => name !== null),
             durationMs: proof?.evidence.durationMs ?? null, verifiedRead };
     });
@@ -395,41 +453,6 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
             : graph.ingredientIds.every(id => graph.perception?.some(row => row.ingredientId === id)) &&
                 ['getIngredientAvailability', 'getIngredientBatches'].every(tool =>
                     graph.trace.some((event, i) => event.tool === tool && events[i]?.verifiedRead)));
-    // Explain the actual final business transition, not the final audit node.
-    // Old observation-only audits have no terminal code; the recorded node,
-    // verified read-only flag and absence of any planning event are sufficient
-    // to describe what ran, without attributing an unrecorded business blocker.
-    let terminalIndex = -1;
-    let heldIndex = -1;
-    graph.trace.forEach((event, index) => {
-        if (event.node === 'audit') return;
-        terminalIndex = index;
-        if (events[index]?.state === 'held') heldIndex = index;
-    });
-    const terminal = graph.trace[terminalIndex];
-    const stopIndex = graph.status === 'SUCCEEDED' ? terminalIndex : heldIndex >= 0 ? heldIndex : terminalIndex;
-    const stopped = graph.trace[stopIndex];
-    const stopEvent = events[stopIndex];
-    const readOnlyCompleted = graph.status === 'SUCCEEDED' && graph.readOnly && inventoryVerified &&
-        terminal?.status === 'INVENTORY_OBSERVATION_VERIFIED' &&
-        !graph.trace.some(event => event.node === 'purchase_planning');
-    const stopCode = readOnlyCompleted ? 'INVENTORY_READ_ONLY_SCOPE' :
-        (stopped?.code ?? graph.reason ?? null);
-    const stopReason = textFor(graphReasons, stopCode) ??
-        textFor(graphReasons, graph.reason) ??
-        (graph.status === 'SUCCEEDED'
-            ? 'Đã ghi nhận bước cuối của phiên. Chưa có lý do kết thúc cụ thể trong bằng chứng đã lưu.'
-            : 'Chưa xác minh được nguyên nhân cụ thể từ bằng chứng của phiên này.');
-    const completion = {
-        stage: stopEvent?.title ?? 'Chưa xác định bước kết thúc',
-        tool: stopEvent?.tool ?? null,
-        reason: stopReason,
-        reasonCode: textFor(graphReasons, stopCode) ? stopCode : null,
-        state: (graph.status === 'SUCCEEDED' && !['PURCHASE_PLAN_BLOCKED', 'DRAFT_SUPPLIER_MISSING',
-            'DRAFT_SOURCE_CHANGED', 'AI_LN_SHORTAGE_SOURCE_REVIEW_REQUIRED', 'REQUEST_LIMIT_EXCEEDED',
-            'DRAFT_AMOUNT_INVALID', 'DRAFT_PRODUCT_INVALID'].includes(stopCode ?? '')
-            ? 'completed' : 'held') as 'completed' | 'held'
-    };
     const reasons = (values: string[]) => [...new Set(values.map(v => textFor(graphReasons, v) ?? 'Có điều kiện nghiệp vụ cần đối chiếu thêm.'))];
     const reconciliation = graph.purchaseReconciliation;
     const verifiedReconciliation = reconciliation && graph.ingredientIds.includes(reconciliation.ingredientId) &&
@@ -449,11 +472,285 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
         graph.trace.some((event, i) => event.tool === 'findIngredientSuppliers' && events[i]?.verifiedRead) &&
         graph.trace.some((event, i) => event.tool === 'calculateReorderQuantity' && events[i]?.verifiedRead)
         ? supplier : null;
+
+    // LOG-02, LOG-09, LOG-11: Extract verified ToolBusinessSummary strictly from same-session evidence.
+    const unitLabel = (u: string) => u === 'piece' ? 'cái' : u;
+    const fmtNum = (n: number | string) => {
+        const v = Number(n);
+        return Number.isFinite(v) ? new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 }).format(v) : String(n);
+    };
+    const isToolExecutionEvent = (e: z.infer<typeof eventSchema>) =>
+        (e.node === 'd4_registry_execution' && ['REGISTERED_READ_VERIFIED', 'REGISTERED_READ_FAILED', 'REGISTRY_FAILURE', 'PREREQUISITE_NOT_VERIFIED'].includes(e.status)) ||
+        (e.node === 'tool_registry' && ['BACKEND_READ_VALIDATED', 'INVENTORY_OBSERVATION_HELD'].includes(e.status)) ||
+        (e.node === 'purchase_planning' && ['PURCHASE_PLAN_VERIFIED', 'PURCHASE_PLAN_HELD', 'PURCHASE_NOT_NEEDED'].includes(e.status));
+    const singlePerception = graph.perception?.length === 1 ? graph.perception[0] : null;
+    const singleProduct = graph.productEvidence?.length === 1 ? graph.productEvidence[0] : null;
+    const orderedToolNames: string[] = [];
+    for (const ev of graph.trace) {
+        if (ev.tool && Object.prototype.hasOwnProperty.call(graphTools, ev.tool) && !orderedToolNames.includes(ev.tool)) {
+            orderedToolNames.push(ev.tool);
+        }
+    }
+    const execEventsFor = (toolName: string) =>
+        graph.trace.map((rawEvent, index) => ({ rawEvent, event: events[index]!, index }))
+            .filter(item => item.rawEvent.tool === toolName && isToolExecutionEvent(item.rawEvent));
+    const lastExecFor = (toolName: string) => {
+        const list = execEventsFor(toolName);
+        return list.length ? list[list.length - 1]! : null;
+    };
+    const availLast = lastExecFor('getIngredientAvailability');
+    const batchesLast = lastExecFor('getIngredientBatches');
+    const suppliersLast = lastExecFor('findIngredientSuppliers');
+    const ingredientVerifiedActive = Boolean(singlePerception?.dataQualityStatus === 'VERIFIED' && availLast?.event.verifiedRead);
+    const ingredientConfirmedNotFound =
+        (availLast && !availLast.event.verifiedRead && ['NOT_FOUND', 'INGREDIENT_NOT_FOUND'].includes(availLast.rawEvent.code ?? '')) ||
+        (batchesLast && !batchesLast.event.verifiedRead && ['NOT_FOUND', 'INGREDIENT_NOT_FOUND'].includes(batchesLast.rawEvent.code ?? ''));
+    const recordedSupplierCount = suppliersLast?.event.verifiedRead && typeof suppliersLast.rawEvent.d4Step?.businessFacts?.supplierCount === 'number'
+        ? suppliersLast.rawEvent.d4Step.businessFacts.supplierCount : null;
+    const suppliersVerified = Boolean(suppliersLast?.event.verifiedRead);
+    const reorderLast = lastExecFor('calculateReorderQuantity');
+    const reorderFailedNotFound = Boolean(reorderLast && !reorderLast.event.verifiedRead && reorderLast.rawEvent.code === 'NOT_FOUND');
+    const zeroSuppliersVerifiedInSession =
+        recordedSupplierCount === 0 ||
+        (recordedSupplierCount === null && suppliersVerified && !verifiedSupplier && reorderFailedNotFound &&
+            ingredientVerifiedActive && (graph.classifications ?? []).includes('SUPPLIER_LEAD_TIME_UNVERIFIED'));
+    const positiveSuppliersVerifiedInSession =
+        (recordedSupplierCount !== null && recordedSupplierCount > 0) || Boolean(verifiedSupplier);
+
+    const resolveHistoricalReorderNotFound = (): { reasonCode: string; status: ToolBusinessSummary['status']; summary: string } => {
+        if (ingredientConfirmedNotFound) {
+            return { reasonCode: 'INGREDIENT_NOT_FOUND', status: 'FAILED', summary: 'Không tìm thấy nguyên liệu đang hoạt động' };
+        }
+        if (ingredientVerifiedActive && suppliersVerified && zeroSuppliersVerifiedInSession) {
+            return { reasonCode: 'SUPPLIER_NOT_FOUND', status: 'BLOCKED', summary: 'Thiếu nhà cung cấp đủ điều kiện' };
+        }
+        if (ingredientVerifiedActive && positiveSuppliersVerifiedInSession) {
+            return { reasonCode: 'UNSPECIFIED_REORDER_FAILURE', status: 'FAILED', summary: 'Chưa xác định được nguyên nhân cụ thể' };
+        }
+        return { reasonCode: 'INSUFFICIENT_TRACE_EVIDENCE', status: 'MISSING_DATA', summary: 'Không đủ bằng chứng xác định nguyên nhân' };
+    };
+
+    const toolSummaries: ToolBusinessSummary[] = orderedToolNames.map(toolName => {
+        const lastExec = lastExecFor(toolName);
+        if (!lastExec) {
+            return { toolName, status: 'NOT_EXECUTED', resultSummary: null, reasonCode: null, originalReasonCode: null, evidenceVerified: false };
+        }
+        const facts = lastExec.rawEvent.d4Step?.businessFacts;
+        const origCode = lastExec.rawEvent.code ?? null;
+        if (lastExec.event.verifiedRead) {
+            let resultSummary: string | null = null;
+            let status: ToolBusinessSummary['status'] = 'VERIFIED';
+            let reasonCode: string | null = null;
+            if (toolName === 'getIngredientAvailability') {
+                if (facts && typeof facts.available === 'number' && typeof facts.reserved === 'number' && facts.baseUnit) {
+                    resultSummary = `Tồn khả dụng ${fmtNum(facts.available)} ${unitLabel(facts.baseUnit)}, giữ chỗ ${fmtNum(facts.reserved)} ${unitLabel(facts.baseUnit)}`;
+                } else if (singlePerception) {
+                    resultSummary = `Tồn khả dụng ${fmtNum(singlePerception.availableQuantity)} ${unitLabel(singlePerception.baseUnit)}, giữ chỗ ${fmtNum(singlePerception.reservedQuantity)} ${unitLabel(singlePerception.baseUnit)}`;
+                }
+            } else if (toolName === 'getIngredientBatches') {
+                if (facts && typeof facts.nonEmptyBatchCount === 'number') {
+                    resultSummary = `${facts.nonEmptyBatchCount} lô còn hàng`;
+                } else if (singlePerception && Array.isArray(singlePerception.lotBreakdown)) {
+                    const nonEmpty = singlePerception.lotBreakdown.filter(l => Number(l.quantityRemaining) > 0).length;
+                    resultSummary = `${nonEmpty} lô còn hàng`;
+                }
+            } else if (toolName === 'findIngredientSuppliers') {
+                if (recordedSupplierCount !== null) {
+                    if (recordedSupplierCount === 0) {
+                        resultSummary = '0 nhà cung cấp đủ điều kiện';
+                        status = 'MISSING_DATA';
+                        reasonCode = 'SUPPLIER_NOT_FOUND';
+                    } else {
+                        resultSummary = `${recordedSupplierCount} nhà cung cấp đủ điều kiện`;
+                    }
+                } else if (zeroSuppliersVerifiedInSession) {
+                    resultSummary = '0 nhà cung cấp đủ điều kiện';
+                    status = 'MISSING_DATA';
+                    reasonCode = 'SUPPLIER_NOT_FOUND';
+                } else if (verifiedSupplier) {
+                    resultSummary = 'Có nhà cung cấp đủ điều kiện';
+                }
+            } else if (toolName === 'calculateReorderQuantity') {
+                if (facts && typeof facts.quantity === 'number' && facts.baseUnit) {
+                    if (facts.quantity === 0) {
+                        resultSummary = 'Không cần nhập thêm';
+                    } else if (typeof facts.packs === 'number' && facts.purchaseUnit) {
+                        resultSummary = `Đề xuất nhập ${fmtNum(facts.quantity)} ${unitLabel(facts.baseUnit)} (${facts.packs} ${facts.purchaseUnit})`;
+                    } else {
+                        resultSummary = `Đề xuất nhập ${fmtNum(facts.quantity)} ${unitLabel(facts.baseUnit)}`;
+                    }
+                } else if (confirmed && singlePerception) {
+                    if (confirmed.shortageBase === '0') {
+                        resultSummary = 'Không cần nhập thêm';
+                    } else if (confirmed.purchaseBase !== null) {
+                        const packPart = confirmed.purchasePacks != null && verifiedSupplier?.purchaseUnit
+                            ? ` (${confirmed.purchasePacks} ${verifiedSupplier.purchaseUnit})` : '';
+                        resultSummary = `Đề xuất nhập ${fmtNum(confirmed.purchaseBase)} ${unitLabel(singlePerception.baseUnit)}${packPart}`;
+                    }
+                }
+            } else if (toolName === 'getOpenPurchaseRequests') {
+                if (facts && typeof facts.openRequestCount === 'number') {
+                    resultSummary = `${facts.openRequestCount} yêu cầu nhập đang xử lý`;
+                } else if (singlePerception && Array.isArray(singlePerception.outstandingPurchaseRequests)) {
+                    resultSummary = `${singlePerception.outstandingPurchaseRequests.length} yêu cầu nhập đang xử lý`;
+                }
+            } else if (toolName === 'reconcilePurchaseDemand') {
+                const dec = verifiedReconciliation?.decision ?? facts?.decision ?? null;
+                const decText: Record<string, string> = {
+                    KEEP: 'Yêu cầu hiện tại đủ đáp ứng',
+                    INCREASE: 'Cần xem xét tăng lượng đặt',
+                    DECREASE: 'Cần xem xét giảm lượng đặt',
+                    ADMIN_REVIEW: 'Cần quản lý đối chiếu chứng từ'
+                };
+                if (dec && decText[dec]) resultSummary = decText[dec]!;
+            } else if (toolName === 'getProductInventoryEvidence' && singleProduct) {
+                resultSummary = `Tồn khả dụng ${fmtNum(singleProduct.usable)} ${singleProduct.unit}, ${singleProduct.batchCount} lô, ${singleProduct.supplierCount} nhà cung cấp`;
+            } else if (toolName === 'getPurchaseDraftPlan' && graph.purchasePlan) {
+                if (graph.purchasePlan.decision === 'READY' && graph.purchasePlan.plan) {
+                    resultSummary = `Đề xuất nhập ${fmtNum(graph.purchasePlan.plan.quantity)} ${graph.purchasePlan.plan.quantityBasis === 'PURCHASE_PACK' ? 'đơn vị mua' : 'đơn vị tồn'}`;
+                } else if (graph.purchasePlan.decision === 'EXISTING') {
+                    resultSummary = `Đã có ${graph.purchasePlan.requests?.length ?? 1} yêu cầu nhập đang xử lý`;
+                } else if (graph.purchasePlan.decision === 'BLOCKED') {
+                    status = 'BLOCKED';
+                    reasonCode = graph.purchasePlan.reason ?? 'PURCHASE_PLAN_BLOCKED';
+                    resultSummary = textFor(graphReasons, reasonCode);
+                }
+            }
+            return { toolName, status, resultSummary, reasonCode, originalReasonCode: origCode, evidenceVerified: true };
+        }
+        // Failed / blocked execution
+        if (toolName === 'calculateReorderQuantity') {
+            if (origCode === 'SUPPLIER_NOT_FOUND') {
+                return { toolName, status: 'BLOCKED', resultSummary: 'Thiếu nhà cung cấp đủ điều kiện', reasonCode: 'SUPPLIER_NOT_FOUND', originalReasonCode: origCode, evidenceVerified: false };
+            }
+            if (origCode === 'INGREDIENT_NOT_FOUND') {
+                return { toolName, status: 'FAILED', resultSummary: 'Không tìm thấy nguyên liệu đang hoạt động', reasonCode: 'INGREDIENT_NOT_FOUND', originalReasonCode: origCode, evidenceVerified: false };
+            }
+            if (origCode === 'NOT_FOUND') {
+                const resolved = resolveHistoricalReorderNotFound();
+                return { toolName, status: resolved.status, resultSummary: resolved.summary, reasonCode: resolved.reasonCode, originalReasonCode: origCode, evidenceVerified: false };
+            }
+        }
+        const failStatus: ToolBusinessSummary['status'] =
+            origCode === 'BLOCKED' || origCode === 'FORBIDDEN' || origCode === 'SUPPLIER_NOT_FOUND' || origCode === 'DRAFT_SUPPLIER_MISSING'
+                ? 'BLOCKED' : 'FAILED';
+        return {
+            toolName, status: failStatus,
+            resultSummary: textFor(graphReasons, origCode),
+            reasonCode: origCode, originalReasonCode: origCode, evidenceVerified: false
+        };
+    });
+
+    // Explain the actual final business transition, not the final audit node.
+    // Old observation-only audits have no terminal code; the recorded node,
+    // verified read-only flag and absence of any planning event are sufficient
+    // to describe what ran, without attributing an unrecorded business blocker.
+    let terminalIndex = -1;
+    let heldIndex = -1;
+    graph.trace.forEach((event, index) => {
+        if (event.node === 'audit') return;
+        terminalIndex = index;
+        if (events[index]?.state === 'held') heldIndex = index;
+    });
+    const terminal = graph.trace[terminalIndex];
+    const stopIndex = graph.status === 'SUCCEEDED' ? terminalIndex : heldIndex >= 0 ? heldIndex : terminalIndex;
+    const stopped = graph.trace[stopIndex];
+    const stopEvent = events[stopIndex];
+    const readOnlyCompleted = graph.status === 'SUCCEEDED' && graph.readOnly && inventoryVerified &&
+        terminal?.status === 'INVENTORY_OBSERVATION_VERIFIED' &&
+        !graph.trace.some(event => event.node === 'purchase_planning');
+    const rawStopCode = readOnlyCompleted ? 'INVENTORY_READ_ONLY_SCOPE' :
+        (stopped?.code ?? graph.reason ?? null);
+    const reorderSummary = toolSummaries.find(s => s.toolName === 'calculateReorderQuantity');
+    const resolvedStopCode =
+        stopped?.tool === 'calculateReorderQuantity' && rawStopCode === 'NOT_FOUND' && reorderSummary?.reasonCode
+            ? reorderSummary.reasonCode
+            : rawStopCode;
+    const stopReason = textFor(graphReasons, resolvedStopCode) ??
+        textFor(graphReasons, graph.reason) ??
+        (graph.status === 'SUCCEEDED'
+            ? 'Đã ghi nhận bước cuối của phiên. Chưa có lý do kết thúc cụ thể trong bằng chứng đã lưu.'
+            : 'Chưa xác minh được nguyên nhân cụ thể từ bằng chứng của phiên này.');
+    const completion = {
+        stage: stopEvent?.title ?? 'Chưa xác định bước kết thúc',
+        tool: stopEvent?.tool ?? null,
+        reason: stopReason,
+        reasonCode: textFor(graphReasons, resolvedStopCode) ? resolvedStopCode : null,
+        originalReasonCode: rawStopCode,
+        state: (graph.status === 'SUCCEEDED' && !['PURCHASE_PLAN_BLOCKED', 'DRAFT_SUPPLIER_MISSING',
+            'DRAFT_SOURCE_CHANGED', 'AI_LN_SHORTAGE_SOURCE_REVIEW_REQUIRED', 'REQUEST_LIMIT_EXCEEDED',
+            'DRAFT_AMOUNT_INVALID', 'DRAFT_PRODUCT_INVALID', 'SUPPLIER_NOT_FOUND'].includes(resolvedStopCode ?? '')
+            ? 'completed' : 'held') as 'completed' | 'held'
+    };
+
+    // LOG-10: Normalize 10 business vs technical run statuses.
+    const llmInterruptedCodes = new Set([
+        'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE', 'PROVIDER_REQUEST_FAILED',
+        'LLM_UNAVAILABLE_OR_INVALID', 'LLM_INVALID_RESPONSE', 'NO_TOOL_CALL_RETURNED',
+        'LLM_REFUSED', 'LLM_RESPONSE_TRUNCATED', 'INVENTORY_LLM_UNAVAILABLE',
+        'INVENTORY_LLM_SELECTION_UNVERIFIED'
+    ]);
+    const technicalFailureCodes = new Set([
+        'BACKEND_FAILURE', 'TIMEOUT', 'INVALID_OUTPUT', 'INVALID_GRAPH_CHECKPOINT',
+        'INVALID_INVENTORY_SCOPE', 'INGREDIENT_NOT_FOUND', 'UNSPECIFIED_REORDER_FAILURE',
+        'INSUFFICIENT_TRACE_EVIDENCE', 'TOOL_NOT_AVAILABLE', 'FORBIDDEN', 'UNVERIFIED_GRAPH_READ'
+    ]);
+    const missingSupplierCodes = new Set([
+        'SUPPLIER_NOT_FOUND', 'DRAFT_SUPPLIER_MISSING', 'PRODUCT_SUPPLIER_MISSING',
+        'NO_SUPPLIER', 'NO_SUPPLIERS_MAPPED', 'SUPPLIERS_INACTIVE'
+    ]);
+    const missingForecastCodes = new Set([
+        'SPARSE_HISTORY_FALLBACK', 'DEMAND_SOURCE_UNVERIFIED', 'DEMAND_RATE_UNCERTAIN',
+        'TRUSTED_PROVENANCE_MISSING_OR_STALE', 'PRODUCT_SPARSE_DEMAND', 'D4_CONTEXT_UNVERIFIED'
+    ]);
+    const existingPrCodes = new Set([
+        'EXISTING_PURCHASE_REQUEST', 'ACTIVE_REQUEST_EXISTS',
+        'AI_LN_DUPLICATE_VERIFIED_SHORTAGE', 'PRODUCT_OPEN_PURCHASE_REQUEST'
+    ]);
+    const computeBusinessStatus = (): BusinessRunStatus => {
+        if (graph.status === 'DEGRADED_LLM' || llmInterruptedCodes.has(resolvedStopCode ?? '')) {
+            return { code: 'LLM_INTERRUPTED', label: 'Phân tích bị gián đoạn', category: 'TECHNICAL' };
+        }
+        if (readOnlyCompleted) {
+            return { code: 'READONLY_COMPLETED', label: 'Đã hoàn thành kiểm tra tồn kho', category: 'BUSINESS' };
+        }
+        if (graph.d4Recommendation?.status === 'NO_PURCHASE_NEEDED' || resolvedStopCode === 'NO_SHORTAGE' || terminal?.status === 'PURCHASE_NOT_NEEDED') {
+            return { code: 'NO_PURCHASE_NEEDED', label: 'Không cần nhập hàng', category: 'BUSINESS' };
+        }
+        if (missingSupplierCodes.has(resolvedStopCode ?? '')) {
+            return { code: 'MISSING_SUPPLIER', label: 'Chưa thể đề xuất nhập hàng', category: 'BUSINESS' };
+        }
+        if ((verifiedReconciliation && ['INCREASE', 'DECREASE', 'ADMIN_REVIEW'].includes(verifiedReconciliation.decision)) ||
+            resolvedStopCode === 'PURCHASE_RECONCILIATION_ADMIN_REVIEW') {
+            return { code: 'EXISTING_PR_RECONCILE', label: 'Cần đối chiếu nhu cầu nhập', category: 'BUSINESS' };
+        }
+        if (verifiedReconciliation?.decision === 'KEEP' || graph.purchasePlan?.decision === 'EXISTING' || existingPrCodes.has(resolvedStopCode ?? '')) {
+            return { code: 'EXISTING_PR_SUFFICIENT', label: 'Đã có yêu cầu nhập hàng', category: 'BUSINESS' };
+        }
+        if (missingForecastCodes.has(resolvedStopCode ?? '')) {
+            return { code: 'MISSING_FORECAST_DATA', label: 'Cần bổ sung dữ liệu', category: 'BUSINESS' };
+        }
+        if (graph.status === 'FAILED' || graph.status === 'CANCELLED' || technicalFailureCodes.has(resolvedStopCode ?? '')) {
+            return { code: 'TECHNICAL_FAILURE', label: 'Không thể hoàn tất phân tích', category: 'TECHNICAL' };
+        }
+        if (graph.purchaseRequestId || graph.purchasePlan?.decision === 'READY' ||
+            graph.d4Recommendation?.status === 'REVIEW_CANDIDATE' || resolvedStopCode === 'PURCHASE_PLAN_READY_NO_WRITE') {
+            return { code: 'PROPOSAL_CREATED', label: 'Đã đề xuất nhập hàng', category: 'BUSINESS' };
+        }
+        if (graph.status === 'AWAITING_APPROVAL' || graph.status === 'HELD_POLICY' || graph.d4Recommendation?.status === 'HOLD') {
+            return { code: 'AWAITING_ADMIN_REVIEW', label: 'Chờ quản lý xem xét', category: 'BUSINESS' };
+        }
+        return graph.readOnly
+            ? { code: 'READONLY_COMPLETED', label: 'Đã hoàn thành kiểm tra tồn kho', category: 'BUSINESS' }
+            : { code: 'PROPOSAL_CREATED', label: 'Đã đề xuất nhập hàng', category: 'BUSINESS' };
+    };
+    const businessStatus = computeBusinessStatus();
+
     return { graphId: graph.graphId, scanSessionId: graph.scanSessionId, auditId: row.id,
         status: graph.status, recordedAt: row.triggered_at.toISOString(), readOnly: graph.readOnly,
         checkpointDurable: graph.checkpointDurable, replayCached: graph.replayCached === true,
         inventoryObservationOnly: graph.inventoryObservationOnly === true, inventoryVerified,
-        completion,
+        completion, businessStatus, toolSummaries,
         ingredientIds: graph.ingredientIds, productIds: graph.productIds,
         productEvidence: (graph.productEvidence ?? []).filter(row => graph.productIds.includes(row.productId)),
         perception: (graph.perception ?? []).filter(p => graph.ingredientIds.includes(p.ingredientId)).map(p => {
@@ -461,7 +758,7 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
             return { ...facts, batchCount: lotBreakdown?.length ?? null,
                 eligibleBatchCount: lotBreakdown?.filter(lot => lot.eligible && Number(lot.quantityRemaining) > 0).length ?? null };
         }),
-        reason: textFor(graphReasons, graph.reason) ?? (graph.reason ? 'Cần đối chiếu nguyên nhân trong nhật ký hệ thống.' : null),
+        reason: textFor(graphReasons, resolvedStopCode) ?? textFor(graphReasons, graph.reason) ?? (graph.reason ? 'Cần đối chiếu nguyên nhân trong nhật ký hệ thống.' : null),
         findings: reasons(graph.classifications ?? []), events,
         stockoutBeforeLeadTime: graph.ingredientIds.length === 1 &&
             (graph.classifications ?? []).includes('PROJECTED_STOCKOUT_BEFORE_LEAD_TIME'),

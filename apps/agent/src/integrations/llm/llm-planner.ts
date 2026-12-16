@@ -1,3 +1,4 @@
+import { providerFetch, providerJson } from './demo-trace';
 import '../../config/env';
 import { generateNativeToolPlan, normalizeBoundToolArguments, type NativePlannerDiagnostic } from './native-tool-planner';
 import { validateDynamicPlan, type DynamicToolName, type DynamicToolPlan, type ToolChoicePolicy } from '../../workflows/planning/dynamic-plan';
@@ -68,7 +69,7 @@ async function generateAnthropicPlan(prompt: string, tools: PlannerTool[], key: 
     if (!Number.isFinite(timeout) || timeout <= 0 || timeout > 120000) throw new Error('INVALID_LLM_TIMEOUT');
     let response: Response;
     try {
-        response = await fetch('https://api.anthropic.com/v1/messages', {
+        response = await providerFetch('anthropic', 'native', 'https://api.anthropic.com/v1/messages', {
             method: 'POST', signal: AbortSignal.timeout(timeout),
             headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01',
                 'content-type': 'application/json' },
@@ -82,7 +83,7 @@ async function generateAnthropicPlan(prompt: string, tools: PlannerTool[], key: 
     } catch { throw new Error('LLM_REQUEST_FAILED'); }
     if (!response.ok) throw new Error('LLM_REQUEST_FAILED');
     let body: unknown;
-    try { body = await response.json(); } catch { throw new Error('LLM_INVALID_RESPONSE'); }
+    try { body = await providerJson(response); } catch { throw new Error('LLM_INVALID_RESPONSE'); }
     const blocks = (body as { content?: unknown })?.content;
     if (!Array.isArray(blocks)) throw new Error('LLM_INVALID_RESPONSE');
     const calls = blocks.filter((block: unknown) => block && typeof block === 'object' &&
@@ -110,7 +111,7 @@ export async function generateConfiguredLlmPlan(prompt: string, tools: PlannerTo
     if (resolved.provider === 'anthropic') {
         return generateAnthropicPlan(prompt, tools, resolved.key, resolved.model, config, policy);
     }
-    return generateNativeToolPlan(prompt, tools, { ...config, LLM_API_KEY: resolved.key,
+    return generateNativeToolPlan(prompt, tools, { ...config, LLM_PROVIDER: resolved.provider, LLM_API_KEY: resolved.key,
         LLM_MODEL: resolved.model, LLM_BASE_URL: resolved.baseUrl }, { policy, onDiagnostic });
 }
 
@@ -138,7 +139,7 @@ export async function selectSupplierTermsCandidate(raw: unknown) {
     const timeout = Number.isFinite(configured) && configured > 0 ? Math.min(25000, configured) : 25000;
     const schema = z.strictObject({ candidateIndex: z.number().int().min(0).max(evidence.candidates.length - 1) });
     const name = 'selectSupplierTermsCandidate';
-    const response = await fetch(endpoint, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
+    const response = await providerFetch(config.provider, 'native', endpoint, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
         headers: { Authorization: `Bearer ${config.key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: config.model, tool_choice: 'required', parallel_tool_calls: false,
             tools: [{ type: 'function', function: { name, description: 'Select exactly one existing candidate index. Never invent terms.',
@@ -146,7 +147,7 @@ export async function selectSupplierTermsCandidate(raw: unknown) {
             messages: [{ role: 'system', content: 'Choose a recorded supplier purchase-terms candidate for ADMIN review. Prefer the current valid saved mapping; otherwise the most recent received order. Missing MOQ or lead time must remain missing. Return one function call only. No writes and no invented values.' },
                 { role: 'user', content: JSON.stringify(evidence) }] }) });
     if (!response.ok) throw new Error('SUPPLIER_TERMS_PROVIDER_UNAVAILABLE');
-    const body = await response.json() as { choices?: Array<{ finish_reason?: string; message?: {
+    const body = await providerJson(response) as { choices?: Array<{ finish_reason?: string; message?: {
         refusal?: unknown; tool_calls?: Array<{ type?: string; function?: { name?: string; arguments?: string } }> } }> };
     const choice = body.choices?.[0];
     const calls = choice?.message?.tool_calls;

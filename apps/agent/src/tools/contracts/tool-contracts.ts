@@ -99,10 +99,25 @@ export const purchaseDraftPlanSchema = purchaseDraftScopeSchema.extend({
         reconciliation: object({ plannedBase: z.string().nullable(), plannedBasis: z.enum(['CURRENT_PACK_ESTIMATE', 'INVENTORY_UNIT']),
             inboundBase: z.string().nullable(), inboundEvidence: z.enum(['NONE', 'CONFIRMATION_PRESENT', 'UNCONFIRMED']),
             timelyNeedBase: z.string().nullable(),
-            timely: object({ direction: z.enum(['INCREASE', 'DECREASE', 'KEEP', 'REVIEW']), deltaBase: z.string().nullable() }),
-            late: object({ direction: z.enum(['INCREASE', 'DECREASE', 'KEEP', 'REVIEW']), deltaBase: z.string().nullable() }),
+            timely: object({ direction: z.enum(['CANCEL', 'INCREASE', 'DECREASE', 'KEEP', 'REVIEW']), deltaBase: z.string().nullable() }),
+            late: object({ direction: z.enum(['CANCEL', 'INCREASE', 'DECREASE', 'KEEP', 'REVIEW']), deltaBase: z.string().nullable() }),
             suggestedTotalBase: z.string().optional(),
-            suggestedAdjustment: object({ direction: z.enum(['INCREASE', 'DECREASE', 'KEEP', 'REVIEW']), deltaBase: z.string().nullable() }).optional() }).optional() }).optional(),
+            suggestedAdjustment: object({ direction: z.enum(['CANCEL', 'INCREASE', 'DECREASE', 'KEEP', 'REVIEW']), deltaBase: z.string().nullable() }).optional(),
+            decision: z.enum(['CANCEL', 'DECREASE', 'KEEP', 'INCREASE', 'REVIEW']).optional(),
+            purchaseRequestId: id.optional(),
+            purchaseRequestNumber: z.string().nullable().optional(),
+            purchaseRequestStatus: z.enum(['PENDING', 'APPROVED', 'SENT']).optional(),
+            availableStock: z.string().nullable().optional(),
+            minThreshold: z.string().nullable().optional(),
+            recalculatedDemandBase: z.string().nullable().optional(),
+            currentPrQuantityBase: z.string().nullable().optional(),
+            recommendedQuantityBase: z.string().nullable().optional(),
+            canCancelEntirePr: z.boolean().optional(),
+            multiItemPr: z.boolean().optional(),
+            decisionReason: z.string().max(4000).optional(),
+            dataCompleteness: z.enum(['COMPLETE', 'PRELIMINARY_NO_SALES_HISTORY', 'PRELIMINARY_NO_SUPPLIER', 'PRELIMINARY_NO_HISTORY_AND_NO_SUPPLIER', 'INCOMPLETE']).optional(),
+            evaluatedAt: z.iso.datetime().optional(),
+            stateVersion: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional() }).optional() }).optional(),
     candidates: z.array(object({ supplierId: id, quantity: qty.int().positive(),
         unitPrice: z.string(), totalAmount: z.string(), planHash: z.string().regex(/^[a-f0-9]{64}$/), notes: z.string().max(4000) })).optional(),
     plan: object({ planHash: z.string().regex(/^[a-f0-9]{64}$/), supplierId: id, supplierName: z.string(), quantity: qty.int().positive(),
@@ -197,7 +212,10 @@ const definitions = {
         output: object({ requestId: id, status: z.literal('PENDING') }) },
 } as const;
 export const TOOL_POLICY = Object.freeze({ timeoutMs: 5000, attempts: 1, idempotency: 'READ/CALCULATION: no mutation; WRITE disabled' });
-export const TOOL_ERRORS = Object.freeze(['INVALID_INPUT', 'FORBIDDEN', 'NOT_FOUND', 'INVALID_OUTPUT', 'TIMEOUT', 'BACKEND_FAILURE', 'BLOCKED', 'UNKNOWN_TOOL', 'VERSION_MISMATCH'] as const);
+export const TOOL_ERRORS = Object.freeze([
+    'INVALID_INPUT', 'FORBIDDEN', 'NOT_FOUND', 'INGREDIENT_NOT_FOUND', 'SUPPLIER_NOT_FOUND',
+    'INVALID_OUTPUT', 'TIMEOUT', 'BACKEND_FAILURE', 'BLOCKED', 'UNKNOWN_TOOL', 'VERSION_MISMATCH'
+] as const);
 const bindings = {
     getPurchaseDraftPlan: 'purchaseDraftPlan',
     getProductInventoryEvidence: 'productInventory',

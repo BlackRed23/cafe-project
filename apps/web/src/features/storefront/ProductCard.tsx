@@ -104,6 +104,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }
             onClick={() => onAddToCart(product)}
             size="sm"
             disabled={!isActive || isOutOfStock}
+            title="Xem chi tiết để chọn số lượng và thêm vào giỏ"
             className="min-w-0 flex-1 flex items-center justify-center gap-1.5 bg-amber-850 hover:bg-amber-950 text-white border-none rounded-xl"
           >
             <ShoppingCart size={13} />

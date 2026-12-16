@@ -106,6 +106,12 @@ const normalizeAgentLog = (log: RawAgentLog): AgentLog => {
     firstString(log?.purchaseRequestId, log?.purchase_request_id, output.purchaseRequestId) ||
     ((referenceType === "PurchaseRequest" || referenceType === "purchase_request") ? referenceId : undefined);
 
+  const purchaseRequestCode = firstString(
+    log?.purchaseRequestCode,
+    output.requestNumber,
+    output.purchaseRequestCode
+  );
+
   return {
     ...log,
     id: String(log?.id || ""),
@@ -121,9 +127,10 @@ const normalizeAgentLog = (log: RawAgentLog): AgentLog => {
     sourceType: firstString(log?.sourceType, log?.source_type, input.sourceType, output.sourceType),
     sourceId: firstString(log?.sourceId, log?.source_id, input.sourceId, output.sourceId),
     productId: firstString(log?.productId, output.productId, input.productId, log?.product?.id),
-    productName: firstString(log?.productName, output.productName, input.productName, log?.product?.name),
+    productName: firstString(log?.productName, output.productName, output.itemName, input.productName, log?.product?.name),
     inventoryId: firstString(log?.inventoryId, output.inventoryId, input.inventoryId),
     purchaseRequestId,
+    purchaseRequestCode,
     purchase_request_id: purchaseRequestId,
     referenceType,
     referenceId,

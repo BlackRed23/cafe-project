@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { ALLOWED_SALE_UNITS, isAllowedSaleUnit } from "../../constants/units";
 
-const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
 export const AdminProductFormPage: React.FC = () => <LegacyAdminProductFormPage />;
 
 const LegacyAdminProductFormPage: React.FC = () => {
@@ -152,7 +152,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
     }
 
     if (file.size === 0 || file.size > MAX_IMAGE_SIZE) {
-      const message = "Ảnh phải có dung lượng lớn hơn 0 và không vượt quá 5 MB.";
+      const message = "Ảnh phải có dung lượng lớn hơn 0 và không vượt quá 10 MB.";
       setImageUploadError(message);
       addToast("error", message);
       return;
@@ -465,7 +465,7 @@ const LegacyAdminProductFormPage: React.FC = () => {
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-[var(--product-ink)]">{selectedImage ? "Ảnh mới · chưa lưu" : removeImage ? "Ảnh sẽ được xóa" : imageUrl ? "Ảnh hiện tại" : "Chưa có ảnh"}</p>
                       {selectedImage && <p className="break-all text-xs text-[var(--product-muted)]">{selectedImage.name}</p>}
-                      <p className="mt-1 text-xs leading-relaxed text-[var(--product-muted)]">JPG, PNG, WebP hoặc GIF · tối đa 5 MB.</p>
+                      <p className="mt-1 text-xs leading-relaxed text-[var(--product-muted)]">JPG, PNG, WebP hoặc GIF · tối đa 10 MB.</p>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">

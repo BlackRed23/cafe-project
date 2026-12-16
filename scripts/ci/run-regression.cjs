@@ -1,13 +1,13 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
+const registry = require('./regression-manifest.cjs');
 const {pathToFileURL} = require('node:url');
 const {spawnSync} = require('node:child_process');
 const source = path.resolve(__dirname,'../..');
 const root = path.resolve(process.env.CAFE_TEST_SOURCE_ROOT || source);
 const testAssets = process.env.CAFE_TEST_SOURCE_ROOT ? root : path.join(root,'testing');
-const manifest = JSON.parse(fs.readFileSync(path.join(testAssets,'manifests/regression.json'),'utf8'));
+const manifest = registry.load(root,path.join(testAssets,'manifests/regression.json'));
 const tier = process.argv[2] || 'full';
 if (!['smoke','core','module','pr','full','security','mock'].includes(tier)) throw Error('Unknown tier: '+tier);
 const known = new Set(manifest.suites.flatMap(s=>s.modules));
@@ -37,11 +37,6 @@ const selected = manifest.suites.filter(s => tier==='full' ||
   ((tier==='module'||tier==='pr') && s.modules.some(m=>modules.includes(m))) ||
   s.tiers.includes(tier==='pr'?'core':tier) && tier!=='module');
 if (!selected.length) throw Error('Empty selection');
-const current = ['api','agent','web'].flatMap(app=>fs.readdirSync(path.join(root,'apps',app,'tests')).filter(f=>f.endsWith('.test.cjs')).map(f=>`apps/${app}/tests/${f}`)).sort();
-if (JSON.stringify(current)!==JSON.stringify(manifest.suites.map(s=>s.file).sort())) throw Error('Suite inventory drift');
-for (const s of manifest.suites) {
-  if (crypto.createHash('sha256').update(fs.readFileSync(path.join(root,s.file))).digest('hex')!==s.sha256) throw Error('Test bytes changed: '+s.file);
-}
 console.log(JSON.stringify({tier, suites:selected.length, modules:[...new Set(modules)]}));
 if (process.argv.includes('--list')) {
   console.log(JSON.stringify(selected.map(s=>s.file)));
@@ -51,9 +46,8 @@ const started=Date.now();
 const reportDir=path.resolve(process.env.CAFE_TEST_REPORT_DIR || path.join(source,'../../cafe-project-artifacts/testing/reports/tier-runs'));
 fs.mkdirSync(reportDir,{recursive:true});
 const evidence=path.join(reportDir,`${tier}-${process.pid}.jsonl`);
-// Restart suites launch multiple TS-heavy processes inside their existing deadlines.
-// Run them exclusively, rather than weakening assertions or increasing test timeouts.
-const exclusive=s=>/\/(mock-recovery|mock-process)\.test\.cjs$/.test(s.file);
+// Isolate process restarts and Chromium teardown from competing builds.
+const exclusive=s=>s.postgres || /\/(mock-recovery|mock-process|design-system)\.test\.cjs$/.test(s.file);
 const batches=[selected.filter(s=>!exclusive(s)),...selected.filter(exclusive).map(s=>[s])].filter(s=>s.length);
 const summary={type:'test:summary',success:true,counts:{tests:0,failed:0,passed:0,cancelled:0,skipped:0,todo:0,topLevel:0,suites:0},duration_ms:0};
 fs.writeFileSync(evidence,'');
@@ -64,7 +58,8 @@ for(const [i,batch] of batches.entries()) {
     '--test-reporter='+pathToFileURL(path.join(testAssets,'ci/case-reporter.cjs')).href,'--test-reporter-destination='+part,
     '--test-concurrency=4','--test-timeout=180000',...batch.map(s=>path.join(root,s.file))],{
     cwd:source,stdio:'inherit',windowsHide:true,
-    env:{...process.env,CAFE_PROJECT_ROOT:source,NODE_ENV:'test',DATABASE_URL:'postgresql://ci_no_write:ci_no_write@127.0.0.1:1/ci_unreachable',AGENT_GRAPH_READONLY:'YES'},
+    env:{...process.env,CAFE_PROJECT_ROOT:source,NODE_ENV:'test',DATABASE_URL:batch[0].postgres && process.env.CAFE_REGRESSION_PG_URL
+      ? process.env.CAFE_REGRESSION_PG_URL : 'postgresql://ci_no_write:ci_no_write@127.0.0.1:1/ci_unreachable',AGENT_GRAPH_READONLY:'YES'},
   });
   const data=fs.existsSync(part)?fs.readFileSync(part,'utf8'):'';
   fs.appendFileSync(evidence,data);

@@ -16,7 +16,7 @@ const TITLE_MAP: Record<string, string> = {
   "/admin/inventory/transactions": "Lịch sử giao dịch kho nguyên liệu",
   "/admin/suppliers": "Nhà cung cấp nguyên liệu",
   "/admin/orders": "Quản lý đơn hàng",
-  "/admin/simulate-sale": "Mô phỏng bán hàng (Trừ kho nguyên liệu BOM)",
+  "/admin/simulate-sale": "Mô phỏng bán hàng",
   "/admin/purchase-requests": "Quản lý mua hàng",
   "/admin/purchasing": "Mua hàng & đối soát chứng từ",
   "/admin/agent-logs": "Nhật ký AI Agent",
@@ -33,10 +33,11 @@ function getTitle(pathname: string): string {
   return "Quản trị hệ thống";
 }
 
+import { ToastProvider } from "../contexts/ToastContext";
 import { useAuth } from "../contexts/AuthContext";
 
 export const AdminLayout: React.FC = () => {
-  const { isStaff } = useAuth();
+  const { user, isStaff } = useAuth();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const location = useLocation();
   const currentTitle = getTitle(location.pathname);
@@ -72,6 +73,7 @@ export const AdminLayout: React.FC = () => {
   }, [isStaff]);
 
   return (
+    <ToastProvider key={`${user?.role}:${user?.id}`}>
     <div className="admin-root flex h-screen overflow-hidden">
       <a className="admin-skip" href="#admin-content">Đến nội dung chính</a>
       {/* Mobile backdrop */}
@@ -109,5 +111,6 @@ export const AdminLayout: React.FC = () => {
         </footer>
       </div>
     </div>
+    </ToastProvider>
   );
 };

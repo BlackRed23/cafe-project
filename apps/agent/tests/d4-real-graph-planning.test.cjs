@@ -17,7 +17,7 @@ async function fixture({ stocktake = false, suppliers = true, inbound = false,
     deny = false, toolFailure = false, drift = false,
     supplierUnavailable = false, unverifiedForecast = false,
     supplierConfirmed = false, purchaseFlow = false, crashAfterPrCommit = false,
-    llmSelection = null } = {}) {
+    demandRisk, llmSelection = null } = {}) {
     const now = new Date().toISOString();
     const actor = 'admin-d4';
     const ingredientId = 'milk-d4';
@@ -123,7 +123,7 @@ async function fixture({ stocktake = false, suppliers = true, inbound = false,
     const repo = new MockAgentRepository();
     await repo.atomic(s => { s.permissions[actor] = ['agent.run', 'inventory.read']; });
     const business = {
-        toolRegistry: registry,
+        demandRisk, toolRegistry: registry,
         authorize: async (_who, permission) => {
             if (deny || _who !== actor ||
                 !['agent.run', 'inventory.read', 'supplier.read', 'purchase.plan'].includes(permission)) {
@@ -321,6 +321,28 @@ test('D4 verified supplier unavailable removes reorder step and requires replann
     assert.equal(result.d4Recommendation.supplier, null);
 });
 
+test('D4 risk failure ends in audit before registry or proposal creation', async () => {
+    const { f, result } = await run({ demandRisk: async () => { throw Error('UNAVAILABLE'); } });
+    assert.equal(result.status, 'HELD_POLICY');
+    assert.equal(result.trace.find(event => event.node === 'inventory_analysis').edge, 'backend_demand_risk');
+    assert.equal(result.trace.at(-2).edge, 'audit');
+    assert.equal(result.trace.at(-1).node, 'audit');
+    assert.equal(f.contextReads, 0);
+    assert.equal(f.writes, 0);
+});
+
+test('D4 resume preserves the exhausted retry budget', async () => {
+    const { f, result } = await run({ toolFailure: true });
+    const resumed = await f.agent.runLangGraph({ ...f.request, mode: 'RESUME' });
+    assert.equal(resumed.graphId, result.graphId);
+    assert.equal(resumed.status, 'HELD_POLICY');
+    assert.equal(resumed.trace.some(event => event.node === 'd4_replanning'), false);
+    const durable = f.repo.snapshot().graphRuns[result.graphId];
+    assert.equal(durable.trace.filter(event => event.node === 'd4_replanning').length, 1);
+    assert.equal(resumed.d4Plan.replanCount, 1);
+    assert.equal(f.writes, 0);
+});
+
 test('D4 tool failure rechecks/replans at most once then HOLD', async () => {
     const { f, result } = await run({toolFailure:true});
     assert.equal(result.status, 'HELD_POLICY');
@@ -396,6 +418,7 @@ test('Opt-in actual StateGraph owns draft, observes distinct ADMIN approval and 
         f.approve();
         const resumed=await f.agent.runLangGraph({...f.request,mode:'RESUME'});
         assert.equal(resumed.graphId,planned.graphId);
+        assert.equal(resumed.trace.findLast(event => event.node === 'intake').edge, 'd4_proposal_observe');
         assert.equal(resumed.status,'SUCCEEDED');
         assert.equal(f.prCount,1);
         assert.equal(f.prExecuteCalls,1);

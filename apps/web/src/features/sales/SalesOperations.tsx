@@ -30,6 +30,7 @@ type Intent = {
   expectedVersion: number;
   requestId: string;
   reason: string;
+  quantity?: number;
   originalItemId?: string;
   items: OrderItemPayload[];
 };
@@ -47,6 +48,7 @@ export function SalesOperations({
   const [mode, setMode] = useState<Mode | null>(null);
   const [target, setTarget] = useState("");
   const [reason, setReason] = useState("");
+  const [quantity, setQuantity] = useState(1);
   const [original, setOriginal] = useState("");
   const [items, setItems] = useState<OrderItemPayload[]>([
     { productId: "", quantity: 1 },
@@ -61,6 +63,7 @@ export function SalesOperations({
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const lock = useRef(false);
   const role = isAdmin || isStaff;
+  const canRemake = isStaff && order.canRemake;
   useEffect(() => {
     if (mode !== "EDIT" && mode !== "CORRECTION") return;
     let active = true;
@@ -90,6 +93,7 @@ export function SalesOperations({
     setTarget(id);
     setReason("");
     setOriginal("");
+    setQuantity(1);
     setError("");
     setConfirmed(false);
     setConflict(false);
@@ -147,6 +151,7 @@ export function SalesOperations({
       expectedVersion: order.version,
       requestId: crypto.randomUUID(),
       reason: reason.trim(),
+      quantity: mode === "REMAKE" ? quantity : undefined,
       originalItemId: original || undefined,
       items: structuredClone(items),
     };
@@ -183,6 +188,7 @@ export function SalesOperations({
           expectedVersion: command.expectedVersion,
           kind: command.mode as OrderOperationInput["kind"],
           reason: command.reason,
+          quantity: command.quantity,
           ...(command.originalItemId
             ? { originalItemId: command.originalItemId }
             : {}),
@@ -241,7 +247,7 @@ export function SalesOperations({
               </button>
             )}
             {consumed &&
-              (["CANCEL", "REMAKE", "CORRECTION"] as Mode[]).map((value) => (
+              (["CANCEL", "REMAKE", "CORRECTION"] as Mode[]).filter(value => value !== "REMAKE" || canRemake).map((value) => (
                 <button
                   key={value}
                   disabled={disabled || busy || !!intent || needsRefresh}
@@ -411,7 +417,7 @@ export function SalesOperations({
                 >
                   <option value="">Chọn món</option>
                   {order.items
-                    ?.filter((i) => i.consumptionStatus === "COMMITTED")
+                    ?.filter((i) => i.consumptionStatus === "COMMITTED" && (mode !== "REMAKE" || i.recipeId))
                     .map((i) => (
                       <option key={i.id} value={i.id}>
                         {i.productName || i.product?.name || i.productId} · #
@@ -419,6 +425,13 @@ export function SalesOperations({
                       </option>
                     ))}
                 </select>
+              </label>
+            )}
+            {mode === "REMAKE" && (
+              <label>Số lượng pha lại
+                <input required type="number" min={1} step={1}
+                  max={order.items?.find(i => i.id === original)?.quantity}
+                  value={quantity} onChange={e => setQuantity(e.target.valueAsNumber || 0)} />
               </label>
             )}
             {["EDIT", "CORRECTION"].includes(mode ?? "") && (
@@ -440,7 +453,7 @@ export function SalesOperations({
           </fieldset>
           <p>
             {mode === "REMAKE"
-              ? "ADMIN duyệt sẽ pha lại theo công thức gốc, không thu thêm tiền khách."
+              ? "Xác nhận khi thực hiện pha lại. Kho sẽ trừ nguyên liệu ngay, khách không trả thêm tiền."
               : mode === "CANCEL"
                 ? "Yêu cầu ADMIN duyệt hủy; nguyên liệu đã tiêu hao không được hoàn kho."
                 : mode === "APPROVE"

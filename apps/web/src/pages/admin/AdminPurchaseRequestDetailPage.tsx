@@ -118,6 +118,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
   const [isApproving, setIsApproving] = useState(false);
   const [showRejectModal, setShowRejectModal] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
+  const [rejectProposalRef, setRejectProposalRef] = useState<{ proposalId: string; expectedStateVersion: string } | null>(null);
   const [isRejecting, setIsRejecting] = useState(false);
   const [suggestedSuppliers, setSuggestedSuppliers] = useState<SuggestedSupplier[]>([]);
   const [supplierCheck, setSupplierCheck] = useState<"unchecked" | "checking" | "valid" | "invalid">("unchecked");
@@ -408,12 +409,28 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
     setIsRejecting(true);
 
     try {
-      const updated = await purchaseRequestsApi.rejectPurchaseRequest(id, { reason: rejectReason.trim() });
+      const updated = await purchaseRequestsApi.rejectPurchaseRequest(id, {
+        reason: rejectReason.trim(),
+        ...(rejectProposalRef ? {
+          proposalId: rejectProposalRef.proposalId,
+          expectedStateVersion: rejectProposalRef.expectedStateVersion
+        } : {})
+      });
       setPr(updated);
       setShowRejectModal(false);
       setRejectReason("");
-      globalToast.success(isPending ? "Từ chối yêu cầu thành công." : "Huỷ yêu cầu thành công.");
+      setRejectProposalRef(null);
+      window.dispatchEvent(new CustomEvent("admin:notifications-refresh"));
+      globalToast.success(rejectProposalRef
+        ? "Đã xác nhận hủy yêu cầu theo đề xuất đối soát AI Agent."
+        : isPending ? "Từ chối yêu cầu thành công." : "Huỷ yêu cầu thành công.");
     } catch (err) {
+      const code = (err as { response?: { data?: { code?: string } } })?.response?.data?.code;
+      if (code === "PR_RECONCILIATION_STALE") {
+        setShowRejectModal(false);
+        setRejectProposalRef(null);
+        void fetchPR();
+      }
       globalToast.error(getErrorMessage(err) || (isPending ? "Không thể từ chối yêu cầu, vui lòng thử lại." : "Không thể huỷ yêu cầu, vui lòng thử lại."));
     } finally {
       setIsRejecting(false);
@@ -543,6 +560,86 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {isAdmin && pr.reconciliationProposal && ["PENDING", "APPROVED", "SENT"].includes(pr.status) && (() => {
+        const proposal = pr.reconciliationProposal!;
+        const unit = proposal.baseUnit ? ` ${proposal.baseUnit}` : "";
+        const decisionLabel = proposal.decision === "CANCEL"
+          ? "Đề xuất hủy yêu cầu"
+          : proposal.decision === "DECREASE"
+            ? "Đề xuất giảm lượng nhập"
+            : proposal.decision === "INCREASE"
+              ? "Đề xuất tăng lượng nhập"
+              : proposal.decision === "KEEP"
+                ? "Giữ nguyên yêu cầu"
+                : "Cần đối soát yêu cầu";
+        const badgeCls = proposal.isStale
+          ? "border-amber-300 bg-amber-50 text-amber-800"
+          : proposal.decision === "CANCEL"
+            ? "border-rose-300 bg-rose-50 text-rose-700"
+            : proposal.decision === "KEEP"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+              : "border-amber-300 bg-amber-50 text-amber-800";
+        const canConfirmCancel = isPending && !proposal.isStale && proposal.decision === "CANCEL" && proposal.canCancelEntirePr && !createdPo;
+        return (
+          <section aria-label="Kết quả đối soát nhu cầu từ AI Agent" className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles size={16} className="text-[var(--admin-primary)]" />
+                <h3 className="text-base font-semibold text-[var(--admin-ink)]">Đối soát nhu cầu từ AI Agent</h3>
+              </div>
+              <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${badgeCls}`}>
+                {proposal.isStale ? "Đề xuất đã lỗi thời" : decisionLabel}
+              </span>
+            </div>
+            {proposal.isStale ? (
+              <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                Đề xuất đối soát trước đó đã lỗi thời do tồn kho, PR hoặc PO vừa thay đổi. Không thể xác nhận theo đề xuất cũ; cần đánh giá lại.
+              </p>
+            ) : (
+              <p className="text-sm text-[var(--admin-ink)] leading-relaxed">{proposal.reason}</p>
+            )}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 text-xs">
+              <div className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-2.5">
+                <p className="text-[var(--admin-muted)]">Tồn khả dụng</p>
+                <p className="mt-0.5 font-semibold text-[var(--admin-ink)]">{proposal.availableStock}{unit}</p>
+              </div>
+              <div className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-2.5">
+                <p className="text-[var(--admin-muted)]">Ngưỡng tối thiểu</p>
+                <p className="mt-0.5 font-semibold text-[var(--admin-ink)]">{proposal.minThreshold}{unit}</p>
+              </div>
+              <div className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-2.5">
+                <p className="text-[var(--admin-muted)]">Nhu cầu tính lại</p>
+                <p className="mt-0.5 font-semibold text-[var(--admin-ink)]">{proposal.recalculatedDemandBase !== null ? `${proposal.recalculatedDemandBase}${unit}` : "Chưa xác minh"}</p>
+              </div>
+              <div className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-2.5">
+                <p className="text-[var(--admin-muted)]">SL PR hiện tại</p>
+                <p className="mt-0.5 font-semibold text-[var(--admin-ink)]">{proposal.currentPrQuantityBase !== null ? `${proposal.currentPrQuantityBase}${unit}` : "Chưa xác minh"}</p>
+              </div>
+              <div className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-2.5">
+                <p className="text-[var(--admin-muted)]">SL đề xuất</p>
+                <p className="mt-0.5 font-semibold text-[var(--admin-ink)]">{proposal.recommendedQuantityBase !== null ? `${proposal.recommendedQuantityBase}${unit}` : "Cần đối soát"}</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-[var(--admin-muted)]">
+              <span>Đánh giá lúc: {formatDate(proposal.evaluatedAt)}</span>
+              {canConfirmCancel && (
+                <Button
+                  type="button"
+                  variant="danger"
+                  onClick={() => {
+                    setRejectProposalRef({ proposalId: proposal.proposalId, expectedStateVersion: proposal.stateVersion });
+                    setRejectReason(`Xác nhận hủy yêu cầu theo đề xuất đối soát AI Agent: tồn khả dụng ${proposal.availableStock}${unit}, ngưỡng ${proposal.minThreshold}${unit}, nhu cầu tính lại bằng 0${unit}.`);
+                    setShowRejectModal(true);
+                  }}
+                >
+                  <Ban size={14} className="mr-1.5" /> Xác nhận hủy yêu cầu theo đề xuất
+                </Button>
+              )}
+            </div>
+          </section>
+        );
+      })()}
 
       {isAdmin && !isPendingDelete && (pr.supplierHoldReason === 'NO_ELIGIBLE_SUPPLIER' && isPending && !pr.supplierId || isApproved && ordersChecked && !createdPo && latestOrder && ['CANCELLED','REJECTED'].includes(latestOrder.status)) && (
         <PurchaseSupplierSelection key={pr.id} request={pr} action={isPending?'assign-supplier':'select-supplier'} onSaved={async()=>{setSupplierCheck('unchecked');setSupplierConfirm(false);await fetchPR();}} />
@@ -855,7 +952,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
 
         {!isStaff && (isPending || isApproved || isSent) && (
           <div className="flex flex-col gap-3">
-            <Button onClick={() => setShowRejectModal(true)} variant="outline" className="w-full justify-center border-rose-200 text-rose-600 hover:bg-rose-50">
+            <Button onClick={() => { setRejectProposalRef(null); setShowRejectModal(true); }} variant="outline" className="w-full justify-center border-rose-200 text-rose-600 hover:bg-rose-50">
               <Ban size={14} className="mr-1.5" /> {isPending ? "Từ chối yêu cầu" : "Huỷ yêu cầu"}
             </Button>
           </div>

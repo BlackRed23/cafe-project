@@ -13,7 +13,8 @@ import { Button } from "../../components/common/Button";
 import { useAuth } from "../../contexts/AuthContext";
 import { AgentTechnicalPanel } from "../../features/agent/AgentTechnicalPanel";
 import { WorkflowEvidenceDetail } from "../../features/agent/WorkflowEvidenceDetail";
-import { agentTriggerLabel, knownAgentReasonText } from "../../features/agent/agentWorkspace.presentation";
+import { AgentLogDetailModal, RunEvidenceSections } from "../../features/agent/AgentLogDetailModal";
+import { knownAgentReasonText } from "../../features/agent/agentWorkspace.presentation";
 
 const STATUS_META: Record<AgentLogStatus, { label: string; className: string; icon: React.ReactNode }> = {
   SUCCESS: {
@@ -65,77 +66,7 @@ const scanFacts = (log: AgentLog) => {
       createdCount: typeof out.createdPurchaseRequestCount === "number" ? out.createdPurchaseRequestCount : null } : null;
 };
 
-// Keep audit activity separate from the purchasing advice shown in the inventory workspace.
-function WorkflowActivitySummary({ run }: { run: WorkflowRunEvidence }) {
-  const reads = run.events.filter(event => event.verifiedRead);
-  const failed = run.events.filter(event => event.title === "Thực thi công cụ" && event.state === "held");
-  const collected = run.events.some(event => event.title === "Thu thập dữ liệu" && event.state === "verified");
-  const recommendation = run.recommendation;
-  const toolEvents = run.events.filter(event => event.tool && (event.verifiedRead || event.title.startsWith('Mô hình AI chọn công cụ') || event.title.startsWith('Thực thi')));
-  const reconciliation = run.reconciliation;
-  const unit = run.perception[0]?.baseUnit ?? run.productEvidence?.[0]?.unit ?? '';
-  return <div className="space-y-3">
-    {run.inventoryObservationOnly && <div className="space-y-2">
-      <p>{run.inventoryVerified ? "Đã xác minh tồn kho" : "Chưa xác minh đầy đủ tồn kho"}</p>
-      {run.perception.map(p => <div key={p.ingredientId} className="space-y-1 py-2">
-        <p>Tồn thực tế: {p.physicalQuantity} {p.baseUnit} · Giữ chỗ: {p.reservedQuantity} {p.baseUnit}</p>
-        <p>Khả dụng: {p.availableQuantity} {p.baseUnit} · Ngưỡng: {p.thresholdQuantity} {p.baseUnit}</p>
-        {run.inventoryVerified && <p>{Number(p.availableQuantity) < Number(p.thresholdQuantity) ?
-          "Thiếu " + (Number(p.thresholdQuantity) - Number(p.availableQuantity)) + " " + p.baseUnit + " so với ngưỡng." : "Không thấp hơn ngưỡng tồn."}</p>}
-        {p.batchCount != null && <p>Số lô: {p.batchCount} · Lô còn hàng đủ điều kiện: {p.eligibleBatchCount ?? "Chưa ghi nhận"}</p>}
-      </div>)}
-      {(run.productEvidence ?? []).map(p => <div key={p.productId} className="space-y-1 py-2">
-        <p>Tồn thực tế: {p.physical} {p.unit} · Giữ chỗ: {p.reserved} {p.unit}</p>
-        <p>Khả dụng hợp lệ: {p.usable} {p.unit} · Ngưỡng: {p.minThreshold} {p.unit}</p>
-        <p>Số lô: {p.batchCount} · Hết hạn: {p.expired} {p.unit}</p>
-        {run.inventoryVerified && <p>{p.usable < p.minThreshold ? "Thiếu " + (p.minThreshold - p.usable) + " " + p.unit : "Không thấp hơn ngưỡng tồn."}</p>}
-      </div>)}
-      {run.findings.map((finding, index) => <p key={index}>{finding}</p>)}
-    </div>}
-    <ol className="space-y-2 list-decimal pl-5">
-      {collected && <li><b>Đọc dữ liệu tồn kho.</b> {run.perception.map(p =>
-        `${run.ingredients.find(item => item.id === p.ingredientId)?.name || "Nguyên liệu"}: tồn khả dụng ${p.availableQuantity} ${p.baseUnit}, đang giữ chỗ ${p.reservedQuantity} ${p.baseUnit}.`).join(" ")}</li>}
-      {reads.length > 0 && <li>Đã kiểm tra dữ liệu phục vụ phân tích ({reads.length} lượt).</li>}
-      {failed.length > 0 && <li>Một số dữ liệu chưa lấy được ({failed.length} lượt).</li>}
-      {run.evaluated && <li><b>Đánh giá dữ liệu nghiệp vụ.</b> {recommendation?.confirmed && run.perception.length === 1
-        ? `Thiếu ${recommendation.confirmed.shortageBase} ${run.perception[0].baseUnit} so với mức tồn mục tiêu trước đối chiếu hàng đang đặt.`
-        : "Đã lưu kết quả đánh giá."}</li>}
-      {run.decisionRecorded && <li><b>Ghi nhận quyết định.</b> {recommendation?.status === "HOLD"
-        ? "Chuyển người quản lý xem xét, chưa đủ căn cứ đặt hàng."
-        : recommendation?.status === "NO_PURCHASE_NEEDED" ? "Chưa cần bổ sung theo đánh giá."
-        : "Đã ghi nhận phương án cần xem xét."} {run.readOnly && "Phiên chỉ đọc, không tự tạo yêu cầu mua hàng."}</li>}
-    </ol>
-    <section className="space-y-2 border-t border-[var(--admin-line)] pt-3">
-      <h4 className="font-semibold">Công cụ AI Agent đã lựa chọn và thực hiện</h4>
-      {toolEvents.length === 0 && <p>Chưa ghi nhận lựa chọn hoặc thực thi công cụ trong phiên này.</p>}
-      {toolEvents.map(event => <div key={event.order} className="space-y-1 py-2 border-b border-[var(--admin-line)]">
-        <p className="font-medium">{event.tool}</p>
-        {event.toolName && <p className="text-xs break-all text-[var(--admin-muted)]">{event.toolName}</p>}
-        <p>{event.title.startsWith('Mô hình AI chọn công cụ') ? 'LLM đã lựa chọn công cụ; chưa phải kết quả thực thi.' : event.verifiedRead ? 'Đã nhận và kiểm tra kết quả.' : event.state === 'held' ? 'Chưa hoàn thành.' : event.description}</p>
-        {event.reason && <p>{event.reason}</p>}
-      </div>)}
-    </section>
-    <section className="space-y-2 border-t border-[var(--admin-line)] pt-3">
-      <h4 className="font-semibold">Căn cứ quyết định nhập hàng</h4>
-      {run.perception.map(p => <div key={p.ingredientId} className="space-y-1">
-        <p>Thời gian dự kiến còn hàng: {p.projectedDaysRemaining == null ? 'Chưa ghi nhận' : `${p.projectedDaysRemaining} ngày`}</p>
-        <p>Khoảng lịch sử tiêu thụ: {p.demandWindowDays == null ? 'Chưa ghi nhận' : `${p.demandWindowDays} ngày`}</p>
-        <p>Yêu cầu nhập đang xử lý: {p.outstandingPurchaseRequests == null ? 'Chưa ghi nhận' : p.outstandingPurchaseRequests.length}</p>
-      </div>)}
-      {run.productEvidence?.map(p => <p key={p.productId}>Yêu cầu nhập đang xử lý: {p.openPurchaseRequestCount}</p>)}
-      {recommendation?.confirmed && <><p>Tồn mục tiêu: {recommendation.confirmed.targetBase} {unit}</p><p>Nhu cầu bổ sung trước đối chiếu: {recommendation.confirmed.shortageBase} {unit}</p></>}
-      {reconciliation ? <><p>Nhu cầu nhập: {reconciliation.grossDemandBase ?? 'Chưa xác định'} {unit}</p><p>Lượng hàng đang xử lý đã đối chiếu: {reconciliation.outstandingBase ?? 'Chưa xác định'} {unit}</p><p>Chênh lệch: {reconciliation.deltaBase ?? 'Chưa xác định'} {unit}</p><p>{reconciliation.evidenceComplete ? 'Đã đủ dữ liệu đối chiếu.' : 'Chưa đủ dữ liệu đối chiếu.'}</p>{reconciliation.reasons.map((reason, i) => <p key={i}>{reason}</p>)}</> : <p>Chưa có kết quả đối chiếu số lượng hàng đang đặt được xác minh trong phiên này.</p>}
-      {recommendation?.supplier ? <><p>Quy cách đặt: {recommendation.supplier.packSizeBase} {unit}/{recommendation.supplier.purchaseUnit}</p><p>Đặt tối thiểu: {recommendation.supplier.minimumPacks} {recommendation.supplier.purchaseUnit}</p><p>Số lượng đề xuất: {recommendation.confirmed?.purchasePacks ?? 'Chưa xác định'} {recommendation.supplier.purchaseUnit}</p></> : <p>Chưa có quy cách đặt hàng được xác minh trong kết quả phân tích này.</p>}
-    </section>
-    {run.completion ? <div className="space-y-1.5 py-2">
-      <p className="font-semibold">{run.completion.state === "completed" ? "Kết thúc tại" : "Dừng tại"}: {run.completion.stage}</p>
-      <p><b>Lý do:</b> {run.completion.reason}</p>
-    </div> : !run.evaluated && <p>{run.reason || "Chưa có bằng chứng hoàn tất đánh giá nghiệp vụ."}</p>}
-    {recommendation?.status === "HOLD" && recommendation.reasons.length > 0 &&
-      <p><b>Lý do dừng:</b> {recommendation.reasons.join(" ")}</p>}
-    {run.replayCached && <p className="text-xs text-[var(--admin-muted)]">Kết quả từ lần phân tích đã lưu.</p>}
-  </div>;
-}
+// Log action/status/description helpers below; detail modal lives in AgentLogDetailModal.tsx.
 
 const getAgentActionLabel = (log: AgentLog) => {
   const action = log.action;
@@ -254,13 +185,21 @@ const getAgentStatusLabel = (log: AgentLog) => {
   if (log.action === 'BACKEND_LOW_STOCK_ALERT') return 'Đã phát cảnh báo tồn kho';
   if (log.action === 'BACKEND_INVENTORY_EVENT_QUALIFIED') return 'Kho đủ điều kiện kích hoạt Agent';
   if (log.action === 'AGENT_INVENTORY_EVENT_ACCEPTED') return 'Agent đã tiếp nhận biến động kho';
+  if (log.action === 'SIMULATION_RESTORE_STOCK_SUFFICIENT') return 'Tồn kho đủ sau hoàn trả';
+  if (log.action === 'SIMULATION_RESTORE_AGENT_SKIPPED') return 'Bỏ qua (sản phẩm ngừng bán)';
+  if (log.action === 'SIMULATION_RESTORE_AGENT_DISABLED') return 'AI Agent đang tắt';
+  if (log.action === 'SIMULATION_RESTORE_VERIFICATION_FAILED') return 'HOLD · Cần xác minh tồn kho';
   if (log.action === 'AGENT_PENDING_PR_HELD' && asRecord(log.output).state === 'EXISTS') return 'Đã đề xuất xem lại nhu cầu nhập';
   if (log.action.startsWith('AGENT_LANGGRAPH_') && (log.action.endsWith('_HELD') || asRecord(log.output).status === 'HELD_POLICY')) return 'Phân tích chưa hoàn thành';
   const facts = scanFacts(log);
   if (facts) return facts.failed > 0 ? "Chưa kiểm tra đầy đủ" :
     (facts.purchaseBlocked ?? 0) > 0 ? "Chưa hoàn tất lập yêu cầu" : "Đã kiểm tra tồn kho";
   if (log.action === "AGENT_PENDING_PR_HELD") return "Chưa tạo yêu cầu nhập";
-  if (log.action === "AGENT_PENDING_PR_CREATED" && log.status === "SUCCESS") return "Đã tạo yêu cầu nhập";
+  if (log.action === "AGENT_PENDING_PR_CREATED" && log.status === "SUCCESS") {
+    const out = asRecord(log.output);
+    const isPrelim = out.prType === "PR_CREATED_PRELIMINARY" || out.prMode === "PRELIMINARY" || Boolean(out.supplierHoldReason);
+    return isPrelim ? "Đã tạo yêu cầu nhập sơ bộ" : "Đã tạo yêu cầu nhập";
+  }
   if (log.reason === "INVENTORY_OBSERVATION_VERIFIED" && log.status === "SUCCESS") return "Đã xác minh tồn kho";
   if (log.reason === "AGENT_SERVICE_TIMEOUT") return "Chưa nhận được kết quả";
   if (log.reason === "AGENT_SERVICE_UNAVAILABLE") return "Chưa kết nối được";
@@ -343,6 +282,9 @@ const getAgentLogDisplayDescription = (log: AgentLog): string => {
   if (log.action === 'BACKEND_LOW_STOCK_ALERT') return log.message || 'Backend đã phát hiện tồn kho cần chú ý.';
   if (log.action === 'BACKEND_INVENTORY_EVENT_QUALIFIED') return log.reasoning || log.message || 'Backend đã ghi nhận sự kiện kho cần phân tích.';
   if (log.action === 'AGENT_INVENTORY_EVENT_ACCEPTED') return log.reasoning || log.message || 'AI Agent đã tiếp nhận biến động kho và đang phân tích.';
+  if (log.action === 'SIMULATION_RESTORE_STOCK_SUFFICIENT' || log.action === 'SIMULATION_RESTORE_AGENT_SKIPPED' || log.action === 'SIMULATION_RESTORE_AGENT_DISABLED' || log.action === 'SIMULATION_RESTORE_VERIFICATION_FAILED') {
+    return log.reasoning || log.message || 'Đã tổng hợp trạng thái kho sau hoàn trả mô phỏng.';
+  }
   const facts = scanFacts(log);
   if (facts) return `Đã kiểm tra ${facts.verified}/${facts.total} mặt hàng.` +
     (facts.createdCount !== null ? ` Đã tạo ${facts.createdCount} yêu cầu nhập.` : "") +
@@ -355,7 +297,12 @@ const getAgentLogDisplayDescription = (log: AgentLog): string => {
     }
     return log.reason === "AUTO_PENDING_PR_DISABLED" ? "Chưa bật quyền tạo yêu cầu nhập chờ duyệt cho AI Agent." : log.message;
   }
-  if (log.action === "AGENT_PENDING_PR_CREATED" && log.status === "SUCCESS") return "Đã tạo yêu cầu nhập hàng chờ quản lý phê duyệt.";
+  if (log.action === "AGENT_PENDING_PR_CREATED" && log.status === "SUCCESS") {
+    const isPrelim = output.prType === "PR_CREATED_PRELIMINARY" || output.prMode === "PRELIMINARY" || Boolean(output.supplierHoldReason);
+    return isPrelim
+      ? "AI Agent đã tạo yêu cầu nhập hàng sơ bộ chờ ADMIN xác minh và duyệt."
+      : "AI Agent đã tạo yêu cầu nhập hàng chờ quản lý phê duyệt.";
+  }
   if (log.reason === "INVENTORY_OBSERVATION_VERIFIED" && log.status === "SUCCESS") return log.message;
 
   if (log.action === "AGENT_SERVICE_UNAVAILABLE" || log.action.startsWith("AGENT_LANGGRAPH_")) {
@@ -706,6 +653,9 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
     };
 
     fetchLogs();
+    const handleLogsUpdated = () => { void fetchLogs(); };
+    window.addEventListener("agent-logs-updated", handleLogsUpdated);
+    return () => { window.removeEventListener("agent-logs-updated", handleLogsUpdated); };
   }, [page, statusFilter, triggerTypeFilter, productIdParam, showSessionLogs, scanSessionIdParam, sessionView]);
 
   const filteredLogs = useMemo(() => {
@@ -896,7 +846,7 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
       {run ? <section className="space-y-4 rounded-xl border border-[var(--admin-line)] p-5">
         <Button onClick={() => setSessionAuditId('')}>Quay lại danh sách mặt hàng</Button>
         <div className="agent-workspace"><WorkflowEvidenceDetail run={run} showAuditLink={false} /></div>
-        <details className="text-sm"><summary className="cursor-pointer font-semibold">Tóm tắt nhật ký hoạt động</summary><div className="mt-3"><WorkflowActivitySummary run={run}/></div></details>
+        <details className="text-sm"><summary className="cursor-pointer font-semibold">Tóm tắt nhật ký hoạt động</summary><div className="mt-3 space-y-4"><RunEvidenceSections run={run}/></div></details>
       </section> : <section className="space-y-3 rounded-xl border border-[var(--admin-line)] p-5">
         <h2 className="font-bold">Kết quả phân tích từng mặt hàng</h2>
         {!evidence ? <p>Đang tải kết quả phân tích...</p> : evidence.error ? <p>Không tải được dữ liệu phân tích của phiên này.</p> : !evidence.runs.length ? <p>Chưa có bằng chứng phân tích từng mặt hàng được lưu cho phiên này.</p> : evidence.runs.map(item => <div key={item.auditId} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--admin-line)] p-4"><div><p className="font-semibold">{[...item.ingredients, ...(item.products ?? [])].map(value => value.name || value.id).join(', ') || 'Chưa ghi nhận mặt hàng'}</p><p className="text-sm text-[var(--admin-muted)]">{item.completion?.reason || (item.evaluated ? 'Đã ghi nhận đánh giá' : 'Chưa hoàn tất đánh giá')}</p></div><Button onClick={() => setSessionAuditId(item.auditId)}>Xem phân tích</Button></div>)}
@@ -1257,63 +1207,26 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
 
       {detailError && <Modal isOpen={true} onClose={closeLog} title="Chi tiết thông báo" size="lg"><p>{detailError}</p><Button onClick={closeLog}>Đóng lại</Button></Modal>}
       {selectedLog && (
-        <Modal
-          isOpen={true}
+        <AgentLogDetailModal
+          log={selectedLog}
+          actionLabel={getAgentActionLabel(selectedLog)}
+          fallbackDescription={getAgentLogDisplayDescription(selectedLog)}
+          isAdmin={isAdmin}
+          hasEvidenceSource={Boolean(evidenceLog)}
+          evidenceLoading={Boolean(evidenceLog && selectedEvidence?.logId !== evidenceLog.id)}
+          evidenceError={Boolean(evidenceLog && selectedEvidence?.logId === evidenceLog.id && selectedEvidence.error)}
+          primaryRun={
+            evidenceLog && selectedEvidence?.logId === evidenceLog.id
+              ? selectedEvidence.run ?? selectedEvidence.runs[0] ?? null
+              : null
+          }
+          sessionRuns={
+            evidenceLog && selectedEvidence?.logId === evidenceLog.id
+              ? selectedEvidence.runs
+              : []
+          }
           onClose={closeLog}
-          title={selectedLog.action === "SCAN_INVENTORY_SESSION" ? "Nhật ký phiên quét AI Agent" : "Chi tiết xử lý của AI Agent"}
-          size="lg"
-        >
-          <div className="space-y-5 text-sm">
-            <div className="space-y-3 text-[var(--admin-ink)]">
-              <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--admin-ink)]">
-                <Info size={14} className="text-[var(--admin-accent)]" /> Thông tin xử lý
-              </h4>
-              {!(evidenceLog && selectedEvidence?.logId === evidenceLog.id && selectedEvidence.run) &&
-                <p className="font-semibold text-[var(--admin-ink)]">{getAgentLogDisplayDescription(selectedLog)}</p>}
-              <div className="grid gap-2 text-xs text-[var(--admin-muted)] sm:grid-cols-2">
-                <span>Trạng thái: <b>{getAgentStatusLabel(selectedLog)}</b></span>
-                {(selectedLog.ingredientName || selectedLog.productName) && <span>Mặt hàng: <b>{selectedLog.ingredientName || selectedLog.productName}</b></span>}
-                <span>Hoạt động: <b>{getAgentActionLabel(selectedLog)}</b></span>
-                <span>Nguồn kích hoạt: <b>{agentTriggerLabel(selectedLog.triggerType || String(asRecord(selectedLog.output).triggerType || asRecord(selectedLog.input).triggerType || ''))}</b></span>
-                <span>Thời gian: <b>{selectedLog.createdAt ? formatDate(selectedLog.createdAt) : "Chưa ghi nhận"}</b></span>
-              </div>
-            </div>
-
-            {evidenceLog && <section className="space-y-3 border-t border-[var(--admin-line)] pt-4">
-              <h4 className="font-semibold">Kết quả phân tích mặt hàng</h4>
-              {selectedEvidence?.logId !== evidenceLog.id ? <p>Đang tải bằng chứng đã lưu…</p> :
-                selectedEvidence.runs.length > 0 ? <div className="space-y-3">
-                  {selectedEvidence.runs.map(run => evidenceLog.action === "SCAN_INVENTORY_SESSION" ?
-                    <details key={run.auditId} className="border-b border-[var(--admin-line)] py-3">
-                      <summary className="cursor-pointer font-semibold">{[...run.ingredients, ...(run.products ?? [])].map(item => item.name || item.id).join(", ") || "Phiên phân tích"} · {run.inventoryVerified ? "Đã xác minh" : run.status === "SUCCEEDED" ? "Đã xử lý" : "Chưa xác minh"}</summary>
-                      <div className="mt-3"><WorkflowActivitySummary run={run} /></div>
-                    </details> : <WorkflowActivitySummary key={run.auditId} run={run} />)}
-                </div> :
-                <p>{selectedEvidence.error ? "Không tải được bằng chứng hoặc không có quyền truy cập." : "Chưa tìm thấy bằng chứng đã lưu cho đúng nhật ký này."} Không suy diễn dữ liệu từ nhật ký khác.</p>}
-            </section>}
-
-            {selectedLog.reason === "AGENT_SERVICE_TIMEOUT" && (
-              <div className="space-y-1.5">
-                <span className="text-xs font-bold text-[var(--admin-muted)] uppercase tracking-wider block">Hướng xử lý</span>
-                <p className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4 leading-relaxed text-[var(--admin-ink)]">
-                  Kiểm tra nhật ký mới nhất của nguyên liệu trước khi quét lại. Yêu cầu đã quá thời gian chờ nhưng phiên phân tích có thể vẫn đang xử lý hoặc đã hoàn tất.
-                </p>
-              </div>
-            )}
-
-
-
-
-            <div className="pt-3 border-t border-slate-100 flex flex-wrap justify-end gap-2">
-              {selectedLog.purchaseRequestId && (
-                <Link to={`/admin/purchase-requests/${selectedLog.purchaseRequestId}`}>
-                  <Button>Xem yêu cầu nhập hàng</Button>
-                </Link>
-              )}
-              <Button onClick={closeLog}>Đóng lại</Button>
-            </div>
-          </div>
-        </Modal>
+        />
       )}
         </>
       )}

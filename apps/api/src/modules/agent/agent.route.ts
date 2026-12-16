@@ -30,8 +30,18 @@ import { getOpenPurchaseRequests, reconcilePurchaseDemand } from '../purchase/pu
 import { authorizeRestrictedAgentRead } from './agent-read-attestation';
 import { authorizeRestrictedAgentProductRead } from './agent-read-attestation';
 import { createHash } from 'node:crypto';
-import { readAutomaticPurchasePlan } from '../purchase/automatic-purchase-draft.service';
-import { procurementBatchSchema, procurementCommitSchema, readProcurementBatch, commitProcurementBatch, reconcileProcurementCommit } from '../purchase/automatic-purchase-draft.service';
+import {
+    automaticDraftSchema,
+    createAutomaticPurchaseDraft, verifyAutomaticDraft,
+    readAutomaticPurchasePlan,
+    preliminaryPurchaseRequestSchema,
+    createPreliminaryPurchaseRequest
+} from '../purchase/automatic-purchase-draft.service';
+import {
+    createUnifiedPurchaseRequests,
+    planUnifiedPurchaseRequests,
+    purchaseItemRefSchema
+} from '../purchase/purchase-intelligence.service';
 import {
     aiPurchaseProposalStatusViaAgentService,
     proposePurchasesViaAgentService,
@@ -47,7 +57,6 @@ const router = Router();
 router.use(createAgentFrontendSummaryRouter());
 router.use(createPurchaseProposalRouter());
 router.use(createGraphPurchasingAdminRouter());
-const canView = [authenticate, requireRole(['ADMIN', 'STAFF'])];
 const adminOnly = [authenticate, requireRole(['ADMIN'])];
 const readActor = async (req: Request, actorId: string, ingredientId: string) => {
     if (actorId === 'SYSTEM_READ_ONLY') {
@@ -59,61 +68,86 @@ const readActor = async (req: Request, actorId: string, ingredientId: string) =>
     if (!actor?.isActive || actor.role !== 'ADMIN') throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
 };
 const agentReadQuery = z.strictObject({ actorId: z.string().trim().min(1).max(120) });
-// Every system item keeps its own narrowly scoped, signed inventory-alert claim.
-// Tokens are transport-only and are never persisted in the optimization audit.
-async function procurementAuthorities(req: Request, input: z.infer<typeof procurementBatchSchema>) {
-    if (input.actorId !== 'SYSTEM_READ_ONLY') {
-        if (input.attestations?.length) throw new HttpError(403, 'FORBIDDEN');
-        await readActor(req, input.actorId, input.sources[0]!.itemId);
-        return input.sources.map(() => ({}));
-    }
-    if (input.attestations?.length !== input.sources.length) throw new HttpError(403, 'FORBIDDEN');
-    const original = req.headers['x-agent-read-attestation'];
-    const authorities = [];
-    try {
-        for (const [i, source] of input.sources.entries()) {
-            req.headers['x-agent-read-attestation'] = input.attestations[i]!;
-            const claim = source.itemType === 'INGREDIENT'
-                ? await authorizeRestrictedAgentRead(req, source.itemId)
-                : await authorizeRestrictedAgentProductRead(req, source.itemId);
-            if (!claim.alertAttempt) throw new HttpError(403, 'FORBIDDEN');
-            authorities.push({ scanSessionId: claim.scanSessionId, system: { attempt: claim.alertAttempt,
-                event: claim.trigger === 'SCHEDULED' ? undefined : {
-                    triggerType: claim.trigger, sourceId: claim.sourceId, actorId: claim.businessActorId!
-                } } });
+const unifiedPlanBodySchema = z.strictObject({
+    actorId: z.string().trim().min(1).max(120),
+    items: z.array(purchaseItemRefSchema).min(1).max(100),
+    allowIncompleteSupplier: z.boolean().optional().default(true)
+});
+const unifiedCreateBodySchema = unifiedPlanBodySchema.extend({
+    proofs: z.array(automaticDraftSchema.omit({ actorId: true }).extend({
+        graphId: z.string().regex(/^[a-f0-9]{64}$/), attestation: z.string().max(2048).optional()
+    })).min(1).max(100),
+    demandSourceKey: z.string().trim().min(8).max(200).optional(),
+    scanSessionId: z.string().trim().min(1).max(120).optional(),
+    graphId: z.string().regex(/^[a-f0-9]{64}$/).optional()
+});
+
+router.post('/internal/unified-purchase-plan', requireProposalService,
+    asyncHandler(async (req, res) => {
+        const parsed = unifiedPlanBodySchema.safeParse(req.body);
+        if (!parsed.success) throw new HttpError(400, 'Dữ liệu lập kế hoạch nhập hàng tổng hợp không hợp lệ.');
+        if (parsed.data.actorId !== 'SYSTEM_READ_ONLY') {
+            const actor = await prisma.user.findUnique({ where: { id: parsed.data.actorId }, select: { role: true, isActive: true } });
+            if (!actor?.isActive || actor.role !== 'ADMIN') throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
         }
-    } finally {
-        if (original === undefined) delete req.headers['x-agent-read-attestation'];
-        else req.headers['x-agent-read-attestation'] = original;
-    }
-    return authorities;
-}
-router.post('/internal/procurement-milp/snapshot', requireProposalService,
-    asyncHandler(async (req, res) => {
-        const parsed = procurementBatchSchema.safeParse(req.body);
-        if (!parsed.success) throw new HttpError(400, 'Phạm vi tối ưu không hợp lệ.');
-        const authorities = await procurementAuthorities(req, parsed.data);
-        sendSuccess(res, 200, 'Đã đọc dữ liệu tối ưu.', await readProcurementBatch(parsed.data, authorities));
+        sendSuccess(res, 200, 'Đã đối chiếu nhu cầu và nhóm nhà cung cấp, chưa tạo chứng từ.',
+            await planUnifiedPurchaseRequests({
+                items: parsed.data.items,
+                allowIncompleteSupplier: parsed.data.allowIncompleteSupplier
+            }));
     }));
-router.get('/internal/procurement-milp/reconcile', requireProposalService,
+
+router.post('/internal/unified-purchase-requests', requireProposalService,
     asyncHandler(async (req, res) => {
-        const query = z.strictObject({
-            idempotencyKey: z.string().min(1).max(200).optional(),
-            scanSessionId: z.string().min(1).max(200).optional()
-        }).safeParse(req.query);
-        if (!query.success || (!query.data.idempotencyKey && !query.data.scanSessionId)) {
-            throw new HttpError(400, 'Tham số đối soát không hợp lệ.');
+        if (process.env.AGENT_AUTO_PENDING_PR !== 'YES') {
+            throw new HttpError(403, 'Chưa bật tự động tạo PR.');
         }
-        sendSuccess(res, 200, 'Kết quả đối soát PR.', await reconcileProcurementCommit(query.data));
+        const parsed = unifiedCreateBodySchema.safeParse(req.body);
+        if (!parsed.success) throw new HttpError(400, 'Dữ liệu lập yêu cầu nhập hàng tổng hợp không hợp lệ.');
+        const isSystem = parsed.data.actorId === 'SYSTEM_READ_ONLY';
+        if (!isSystem) {
+            const actor = await prisma.user.findUnique({ where: { id: parsed.data.actorId }, select: { role: true, isActive: true } });
+            if (!actor?.isActive || actor.role !== 'ADMIN') throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
+        }
+        const { actorId, items, proofs } = parsed.data;
+        const ordered = [...proofs].sort((a, b) => a.itemType.localeCompare(b.itemType) || a.itemId.localeCompare(b.itemId));
+        if (new Set(items.map(i => i.itemType + ':' + i.itemId)).size !== items.length ||
+            proofs.length !== items.length || !items.every(i => proofs.some(p => p.itemType === i.itemType && p.itemId === i.itemId)))
+            throw new HttpError(400, 'Bằng chứng không khớp phạm vi nhập hàng.');
+        const checked: { proof: Parameters<typeof verifyAutomaticDraft>[1];
+            authority: Parameters<typeof verifyAutomaticDraft>[2]; graphId: string }[] = [];
+        for (const { attestation, graphId, ...proof } of ordered) {
+            const signed = { headers: { 'x-agent-read-attestation': attestation } };
+            const claim = !isSystem ? undefined : proof.itemType === 'PRODUCT'
+                ? await authorizeRestrictedAgentProductRead(signed, proof.itemId)
+                : await authorizeRestrictedAgentRead(signed, proof.itemId);
+            if (isSystem && !claim?.alertAttempt) throw new HttpError(403, 'FORBIDDEN');
+            const authority = claim?.alertAttempt ? { scanSessionId: claim.scanSessionId, system: {
+                attempt: claim.alertAttempt, event: claim.trigger === 'SCHEDULED' ? undefined :
+                    { triggerType: claim.trigger, sourceId: claim.sourceId, actorId: claim.businessActorId! }
+            } } : {};
+            checked.push({ proof: { ...proof, actorId }, authority, graphId });
+        }
+        sendSuccess(res, 200, 'Đã xử lý lập yêu cầu nhập hàng tổng hợp chờ ADMIN duyệt.',
+            await createUnifiedPurchaseRequests({
+                actorId: isSystem ? null : parsed.data.actorId,
+                items: parsed.data.items,
+                demandSourceKey: parsed.data.demandSourceKey,
+                expectedPlans: proofs,
+                lineage: proofs.map(({ graphId, itemType, itemId, auditId, actionGraphId }) =>
+                    ({ graphId, itemType, itemId, auditId, actionGraphId })),
+                verify: async tx => {
+                    for (const entry of checked) {
+                        const graphId = await verifyAutomaticDraft(tx, entry.proof, entry.authority);
+                        if (graphId !== entry.graphId) throw new HttpError(403, 'GRAPH_EVIDENCE_UNVERIFIED');
+                    }
+                },
+                allowIncompleteSupplier: parsed.data.allowIncompleteSupplier,
+                scanSessionId: parsed.data.scanSessionId,
+                graphId: parsed.data.graphId
+            }));
     }));
-router.post('/internal/procurement-milp/commit', requireProposalService,
-    asyncHandler(async (req, res) => {
-        if (process.env.AGENT_AUTO_PENDING_PR !== 'YES') throw new HttpError(403, 'Chưa bật tự động tạo PR.');
-        const parsed = procurementCommitSchema.safeParse(req.body);
-        if (!parsed.success) throw new HttpError(400, 'Kế hoạch tối ưu không hợp lệ.');
-        const authorities = await procurementAuthorities(req, parsed.data);
-        sendSuccess(res, 200, 'Đã lập PR chờ ADMIN duyệt.', await commitProcurementBatch(parsed.data, authorities));
-    }));
+
 router.get('/internal/purchase-draft-plan/:itemType/:itemId', requireProposalService,
     asyncHandler(async (req, res) => {
         const query = agentReadQuery.safeParse(req.query);
@@ -130,9 +164,68 @@ router.get('/internal/purchase-draft-plan/:itemType/:itemId', requireProposalSer
             await readAutomaticPurchasePlan(scope.data.itemType, scope.data.itemId));
     }));
 router.post('/internal/pending-purchase-requests', requireProposalService,
-    asyncHandler(async () => {
-        // Legacy single-item dispatch must not bypass the confirmed MILP policy.
-        throw new HttpError(409, 'Cần lập kế hoạch MILP theo lô trước khi tạo PR.', 'PROCUREMENT_MILP_REQUIRED');
+    asyncHandler(async (req, res) => {
+        if (process.env.AGENT_AUTO_PENDING_PR !== 'YES') {
+            throw new HttpError(403, 'Chưa bật tự động tạo PR.');
+        }
+        const draftParsed = automaticDraftSchema.safeParse(req.body);
+        if (draftParsed.success) {
+            let authority: {
+                scanSessionId?: string;
+                system?: { attempt: string; event?: { triggerType: 'ORDER_STOCK_CONSUMED' | 'STOCKTAKE_APPROVED' | 'INGREDIENT_IMPORTED' | 'INGREDIENT_WASTE' | 'INVENTORY_IMPORTED' | 'INVENTORY_ADJUSTED' | 'PURCHASE_RECEIVED' | 'SIMULATION_CHANGED'; sourceId: string; actorId: string } };
+            } = {};
+            if (draftParsed.data.actorId === 'SYSTEM_READ_ONLY') {
+                const claim = draftParsed.data.itemType === 'PRODUCT'
+                    ? await authorizeRestrictedAgentProductRead(req, draftParsed.data.itemId)
+                    : await authorizeRestrictedAgentRead(req, draftParsed.data.itemId);
+                if (!claim.alertAttempt) throw new HttpError(403, 'FORBIDDEN');
+                authority = {
+                    scanSessionId: claim.scanSessionId,
+                    system: {
+                        attempt: claim.alertAttempt,
+                        event: claim.trigger === 'SCHEDULED' ? undefined : {
+                            triggerType: claim.trigger,
+                            sourceId: claim.sourceId,
+                            actorId: claim.businessActorId!
+                        }
+                    }
+                };
+            } else {
+                await readActor(req, draftParsed.data.actorId, draftParsed.data.itemId);
+            }
+            sendSuccess(res, 200, 'Đã lập PR chờ ADMIN duyệt.',
+                await createAutomaticPurchaseDraft(draftParsed.data, authority));
+            return;
+        }
+        const parsed = preliminaryPurchaseRequestSchema.safeParse(req.body);
+        if (!parsed.success) {
+            throw new HttpError(400, 'Dữ liệu lập yêu cầu nhập hàng không hợp lệ.');
+        }
+        let authority: {
+            scanSessionId?: string;
+            system?: { attempt: string; event?: { triggerType: 'ORDER_STOCK_CONSUMED' | 'STOCKTAKE_APPROVED' | 'INGREDIENT_IMPORTED' | 'INGREDIENT_WASTE' | 'INVENTORY_IMPORTED' | 'INVENTORY_ADJUSTED' | 'PURCHASE_RECEIVED' | 'SIMULATION_CHANGED'; sourceId: string; actorId: string } };
+        } = {};
+        if (parsed.data.actorId === 'SYSTEM_READ_ONLY') {
+            const claim = parsed.data.itemType === 'PRODUCT'
+                ? await authorizeRestrictedAgentProductRead(req, parsed.data.itemId)
+                : await authorizeRestrictedAgentRead(req, parsed.data.itemId);
+            if (!claim.alertAttempt) throw new HttpError(403, 'FORBIDDEN');
+            authority = {
+                scanSessionId: claim.scanSessionId,
+                system: {
+                    attempt: claim.alertAttempt,
+                    event: claim.trigger === 'SCHEDULED' ? undefined : {
+                        triggerType: claim.trigger,
+                        sourceId: claim.sourceId,
+                        actorId: claim.businessActorId!
+                    }
+                }
+            };
+        } else {
+            await readActor(req, parsed.data.actorId, parsed.data.itemId);
+        }
+        sendSuccess(res, 200, 'Đã lập PR sơ bộ chờ ADMIN xác minh và duyệt.',
+            await createPreliminaryPurchaseRequest(parsed.data, authority));
     }));
 router.get('/internal/products/:productId/inventory-evidence', requireProposalService,
     asyncHandler(async (req, res) => {
@@ -284,7 +377,7 @@ router.post('/inventory-analysis/:sessionId/retry-failed', ...adminOnly,
             await retryFailedInventoryAnalysisViaAgentService(req.params.sessionId, req.user!.id));
     }));
 
-router.get('/logs', ...canView, asyncHandler(getLogs));
+router.get('/logs', ...adminOnly, asyncHandler(getLogs));
 router.get('/ai-purchase-proposal', ...adminOnly, asyncHandler(async (req: AuthenticatedRequest, res) => {
     sendSuccess(res, 200, 'Trạng thái đề xuất nhập hàng từ AI.', await aiPurchaseProposalStatusViaAgentService(req.user!.id, typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined));
 }));

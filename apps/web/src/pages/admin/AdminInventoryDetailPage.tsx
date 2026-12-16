@@ -56,7 +56,14 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
         inventoryApi.getInventories(),
         !isStaff ? suppliersApi.getSupplierProducts() : Promise.resolve([]),
       ]);
-      const found = inventories.find((i) => i.id === inventoryId || i.inventoryId === inventoryId || i.productId === inventoryId);
+      let found = inventories.find((i) => i.id === inventoryId || i.inventoryId === inventoryId || i.productId === inventoryId);
+      if (!found) {
+        try {
+          found = await inventoryApi.getInventoryById(inventoryId);
+        } catch {
+          found = undefined;
+        }
+      }
       if (!found) {
         setError("Không tìm thấy tồn kho.");
       } else {
@@ -76,8 +83,18 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
 
 
 
+  const isDiscontinued = (inv: Inventory) =>
+    inv.replenishmentEligible === false || inv.businessStatus === "DISCONTINUED" ||
+    inv.productIsActive === false || inv.product?.isActive === false;
+
   const getInventoryStatusView = (inv: Inventory) => {
     const availableStock = Number(inv.availableStock ?? inv.quantity ?? 0);
+    if (isDiscontinued(inv)) {
+      if (availableStock <= 0) {
+        return { label: "Hết tồn khả dụng", className: "border-slate-300 bg-slate-100 text-slate-600" };
+      }
+      return { label: "Còn tồn kho", className: "border-slate-300 bg-slate-50 text-slate-700" };
+    }
     const minThreshold = Number(inv.minThreshold ?? inv.min_threshold ?? 0);
     if (availableStock <= 0) {
       return { label: "Hết hàng", className: "border-red-200 bg-red-50 text-red-700" };
@@ -262,11 +279,12 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
     );
   }
 
+  const discontinued = isDiscontinued(inventory);
   const threshold = inventory.minThreshold ?? inventory.min_threshold ?? 0;
   const available = inventory.availableStock ?? inventory.quantity;
   const safetyStock = inventory.safetyStock ?? 0;
   const warningThreshold = threshold + safetyStock;
-  const shouldShowPRBtn = available <= warningThreshold;
+  const shouldShowPRBtn = !discontinued && available <= warningThreshold;
 
   const actionButtonClass = "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50";
   const primaryButtonClass = "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-amber-600 bg-amber-600 px-3 text-xs font-semibold text-white transition hover:bg-amber-700";
@@ -286,15 +304,23 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
           <button onClick={() => navigate("/admin/inventory")} className="flex items-center gap-1.5 text-sm font-medium text-slate-500 hover:text-slate-800 transition-colors">
             <ArrowLeft size={16} /> Quay lại danh sách tồn kho
           </button>
-          <div className="mt-2 flex items-center gap-3">
+          <div className="mt-2 flex flex-wrap items-center gap-3">
             <h1 className="text-2xl font-bold text-slate-900">{inventory.product?.name || "Sản phẩm không tên"}</h1>
+            {discontinued && (
+              <span className="inline-flex h-7 items-center rounded-full border border-slate-300 bg-slate-100 px-3 text-xs font-semibold text-slate-700">
+                Ngừng bán
+              </span>
+            )}
             <span className={`inline-flex h-7 items-center rounded-full border px-3 text-xs font-semibold ${getInventoryStatusView(inventory).className}`}>
               {getInventoryStatusView(inventory).label}
             </span>
           </div>
-          <p className="mt-1 text-sm text-slate-500">Chi tiết tồn kho và cảnh báo nhập hàng</p>
+          <p className="mt-1 text-sm text-slate-500">
+            SKU: {inventory.product?.sku || inventory.sku || "—"} · {discontinued ? "Sản phẩm ngừng bán — chỉ xem chi tiết và đối soát tồn kho vật lý" : "Chi tiết tồn kho và cảnh báo nhập hàng"}
+          </p>
         </div>
 
+        {!isStaff && !discontinued && (
         <div className="flex flex-wrap gap-2">
           {shouldShowPRBtn && !inventory.hasOpenPurchaseRequest && (
             supplierProducts.length > 0 ? (
@@ -317,6 +343,7 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
             <Settings size={15} /> Cập nhật ngưỡng
           </button>
         </div>
+        )}
       </div>
 
       {/* Tổng quan tồn kho */}
@@ -467,6 +494,10 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
               ) : (
                 <p className="text-sm font-medium text-rose-600">Sản phẩm chưa có nhà cung cấp, không thể tạo yêu cầu.</p>
               )}
+            </div>
+          ) : discontinued ? (
+            <div className="flex min-h-[120px] flex-col items-center justify-center rounded-xl bg-slate-50 px-4 py-6 text-center">
+              <p className="text-sm text-slate-500">Sản phẩm đã ngừng bán. Không tạo yêu cầu nhập hàng mới.</p>
             </div>
           ) : (
             <div className="flex min-h-[120px] flex-col items-center justify-center rounded-xl bg-slate-50 px-4 py-6 text-center">

@@ -99,7 +99,16 @@ const LegacyAdminInventoryPage: React.FC = () => {
   }, [isStaff]);
 
   useEffect(() => {
-    return schedulePageLoad(fetchInventories);
+    const cleanup = schedulePageLoad(fetchInventories);
+    const handleInventoryUpdated = () => {
+      void fetchInventories();
+      setPreparedRefreshKey((prev) => prev + 1);
+    };
+    window.addEventListener("inventory-updated", handleInventoryUpdated);
+    return () => {
+      cleanup?.();
+      window.removeEventListener("inventory-updated", handleInventoryUpdated);
+    };
   }, []);
 
   useEffect(() => {
@@ -124,10 +133,27 @@ const LegacyAdminInventoryPage: React.FC = () => {
     return "IN_STOCK";
   };
 
+  const isDiscontinued = (inv: Inventory) =>
+    inv.replenishmentEligible === false || inv.businessStatus === "DISCONTINUED" ||
+    inv.productIsActive === false || inv.product?.isActive === false;
+
   const getInventoryStatusView = (inventory: Inventory) => {
     const availableStock = Number(
       inventory.availableStock ?? inventory.quantity ?? 0
     );
+
+    if (isDiscontinued(inventory)) {
+      if (availableStock <= 0) {
+        return {
+          label: "Hết tồn khả dụng",
+          className: "border-slate-300 bg-slate-100 text-slate-600",
+        };
+      }
+      return {
+        label: "Còn tồn kho",
+        className: "border-slate-300 bg-slate-50 text-slate-700",
+      };
+    }
 
     const minThreshold = inventory.minThreshold ?? inventory.min_threshold;
 
@@ -416,16 +442,20 @@ const LegacyAdminInventoryPage: React.FC = () => {
   };
 
   const filteredInventories = inventories.filter((inv) => {
-    const matchesSearch = (inv.product?.name || "").toLowerCase().includes(search.toLowerCase());
+    const query = search.toLowerCase();
+    const matchesSearch =
+      (inv.product?.name || "").toLowerCase().includes(query) ||
+      (inv.product?.sku || inv.sku || "").toLowerCase().includes(query);
+    const discontinued = isDiscontinued(inv);
     const threshold = inv.minThreshold ?? inv.min_threshold;
     const available = inv.availableStock ?? inv.quantity;
     const status = getInventoryStatus(available, threshold);
 
     if (activeInventoryTab === "LOW_STOCK") {
-      return matchesSearch && (status === "OUT_OF_STOCK" || status === "LOW_STOCK");
+      return matchesSearch && !discontinued && (status === "OUT_OF_STOCK" || status === "LOW_STOCK");
     }
     if (activeInventoryTab === "WARNING") {
-      return matchesSearch && status === "WARNING";
+      return matchesSearch && !discontinued && status === "WARNING";
     }
     if (activeInventoryTab === "EXPIRING_SOON") {
       const hasExpiringBatch = inv.batches?.some((b) => {
@@ -440,8 +470,9 @@ const LegacyAdminInventoryPage: React.FC = () => {
     return matchesSearch;
   });
 
-  // Count stats
+  // Count stats (exclude discontinued products from automatic replenishment alerts)
   const lowCount = inventories.filter((inv) => {
+    if (isDiscontinued(inv)) return false;
     const threshold = inv.minThreshold ?? inv.min_threshold;
     const available = inv.availableStock ?? inv.quantity;
     const status = getInventoryStatus(available, threshold);
@@ -449,13 +480,14 @@ const LegacyAdminInventoryPage: React.FC = () => {
   }).length;
   
   const warnCount = inventories.filter((inv) => {
+    if (isDiscontinued(inv)) return false;
     const threshold = inv.minThreshold ?? inv.min_threshold;
     const available = inv.availableStock ?? inv.quantity;
     const status = getInventoryStatus(available, threshold);
     return status === "WARNING";
   }).length;
 
-  const missingThresholdCount = inventories.filter(inv => inv.minThreshold == null && inv.min_threshold == null).length;
+  const missingThresholdCount = inventories.filter(inv => !isDiscontinued(inv) && inv.minThreshold == null && inv.min_threshold == null).length;
 
   const expiringCount = inventories.filter((inv) => {
     return inv.batches?.some((b) => {
@@ -471,10 +503,11 @@ const LegacyAdminInventoryPage: React.FC = () => {
     {
       header: "Sản phẩm",
       render: (inv: Inventory) => {
+        const discontinued = isDiscontinued(inv);
         const threshold = inv.minThreshold ?? inv.min_threshold;
         const available = inv.availableStock ?? inv.quantity;
         const status = getInventoryStatus(available, threshold);
-        const isLow = status === "OUT_OF_STOCK" || status === "LOW_STOCK";
+        const isLow = !discontinued && (status === "OUT_OF_STOCK" || status === "LOW_STOCK");
         
         const expiringBatches = (inv.batches || []).filter((b) => {
             const startOfToday = new Date();
@@ -486,12 +519,17 @@ const LegacyAdminInventoryPage: React.FC = () => {
 
         return (
           <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               {isLow && <AlertCircle className="text-rose-500 flex-shrink-0 animate-pulse" size={15} />}
               <span className={`font-semibold ${isLow ? "text-rose-700" : "text-slate-800"}`}>
                 {inv.product?.name || "Sản phẩm không tên"}
               </span>
               <span className="text-xs text-slate-500">{inv.product?.sku || inv.sku}</span>
+              {discontinued && (
+                <span className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                  Ngừng bán
+                </span>
+              )}
             </div>
             {expiringBatches.length > 0 && (
               <span className="bg-orange-100 text-orange-700 text-[10px] font-bold px-1.5 py-0.5 rounded w-fit">
@@ -505,13 +543,14 @@ const LegacyAdminInventoryPage: React.FC = () => {
     {
       header: "Tồn kho",
       render: (inv: Inventory) => {
+        const discontinued = isDiscontinued(inv);
         const threshold = inv.minThreshold ?? inv.min_threshold;
         const available = inv.availableStock ?? inv.quantity;
         const reserved = inv.reservedStock ?? 0;
-        const isLow = threshold !== null && threshold !== undefined && available < threshold;
+        const isLow = !discontinued && threshold !== null && threshold !== undefined && available < threshold;
         return (
           <div className="flex flex-col">
-            <span className={`font-bold ${isLow ? "text-rose-600" : "text-emerald-700"} text-[15px]`}>
+            <span className={`font-bold ${isLow ? "text-rose-600" : discontinued ? "text-slate-700" : "text-emerald-700"} text-[15px]`}>
               {available}{" "}
               <span className="text-xs text-slate-500 font-normal">
                 khả dụng ({inv.product?.unit || inv.unit || "đơn vị"})
@@ -560,12 +599,13 @@ const LegacyAdminInventoryPage: React.FC = () => {
       header: "Thao tác",
       className: "text-right",
       render: (inv: Inventory) => {
+        const discontinued = isDiscontinued(inv);
         const threshold = inv.minThreshold ?? inv.min_threshold;
         const available = inv.availableStock ?? inv.quantity;
         const safetyStock = inv.safetyStock ?? 0;
         const warningThreshold = threshold === null || threshold === undefined ? null : threshold + safetyStock;
         
-        const shouldShowPRBtn = warningThreshold !== null && available <= warningThreshold;
+        const shouldShowPRBtn = !discontinued && warningThreshold !== null && available <= warningThreshold;
         const hasSupplier = supplierProducts.some(sp => sp.productId === inv.productId);
 
         const actionBtnClass = "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap";
@@ -597,32 +637,53 @@ const LegacyAdminInventoryPage: React.FC = () => {
                     </span>
                   )
                 )}
-                {inv.hasOpenPurchaseRequest && (
-                  <Link
-                    to={`/admin/purchase-requests/${inv.openPurchaseRequestId}`}
-                    className={`${actionBtnClass} border-amber-200 bg-amber-50 text-amber-700`}
-                  >
-                    Đã có yêu cầu
-                  </Link>
+                {inv.hasOpenPurchaseRequest && (() => {
+                  const state = inv.openPurchaseRequestReconciliationState;
+                  const meta = state === "ANALYZING"
+                    ? { label: "Đang đánh giá nhu cầu", cls: "border-sky-200 bg-sky-50 text-sky-700" }
+                    : state === "CANCEL"
+                      ? { label: "Đề xuất hủy yêu cầu", cls: "border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100" }
+                      : state === "DECREASE"
+                        ? { label: "Đề xuất giảm lượng nhập", cls: "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100" }
+                        : state === "INCREASE"
+                          ? { label: "Đề xuất tăng lượng nhập", cls: "border-orange-300 bg-orange-50 text-orange-800 hover:bg-orange-100" }
+                          : state === "KEEP"
+                            ? { label: "Giữ nguyên yêu cầu", cls: "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100" }
+                            : state === "REVIEW"
+                              ? { label: "Cần đối soát yêu cầu", cls: "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100" }
+                              : { label: "Đã có yêu cầu", cls: "border-amber-200 bg-amber-50 text-amber-700" };
+                  return (
+                    <Link
+                      to={`/admin/purchase-requests/${inv.openPurchaseRequestId}`}
+                      title={inv.openPurchaseRequestProposal?.reason || meta.label}
+                      className={`${actionBtnClass} ${meta.cls}`}
+                    >
+                      {meta.label}
+                    </Link>
+                  );
+                })()}
+                {!discontinued && (
+                  <>
+                    <button
+                      onClick={() => handleOpenModal(inv, "import")}
+                      className={`${actionBtnClass} border-slate-200 bg-white text-slate-700 hover:bg-slate-50`}
+                    >
+                      <PlusCircle size={13} /> Nhập kho
+                    </button>
+                    <button
+                      onClick={() => handleOpenModal(inv, "adjust")}
+                      className={`${actionBtnClass} border-slate-200 bg-white text-slate-700 hover:bg-slate-50`}
+                    >
+                      <Sliders size={13} /> Điều chỉnh
+                    </button>
+                    <button
+                      onClick={() => handleOpenModal(inv, "threshold")}
+                      className={`${actionBtnClass} border-slate-200 bg-white text-slate-700 hover:bg-slate-50`}
+                    >
+                      <Settings size={13} /> Ngưỡng
+                    </button>
+                  </>
                 )}
-                <button
-                  onClick={() => handleOpenModal(inv, "import")}
-                  className={`${actionBtnClass} border-slate-200 bg-white text-slate-700 hover:bg-slate-50`}
-                >
-                  <PlusCircle size={13} /> Nhập kho
-                </button>
-                <button
-                  onClick={() => handleOpenModal(inv, "adjust")}
-                  className={`${actionBtnClass} border-slate-200 bg-white text-slate-700 hover:bg-slate-50`}
-                >
-                  <Sliders size={13} /> Điều chỉnh
-                </button>
-                <button
-                  onClick={() => handleOpenModal(inv, "threshold")}
-                  className={`${actionBtnClass} border-slate-200 bg-white text-slate-700 hover:bg-slate-50`}
-                >
-                  <Settings size={13} /> Ngưỡng
-                </button>
               </>
             )}
           </div>

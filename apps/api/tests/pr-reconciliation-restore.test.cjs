@@ -1,0 +1,471 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const path = require('node:path');
+const fs = require('node:fs');
+
+// Load .env if DATABASE_URL not set
+if (!process.env.DATABASE_URL) {
+    const envPath = path.resolve(__dirname, '../.env');
+    if (fs.existsSync(envPath)) {
+        for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+            const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+            if (m && !process.env[m[1]]) {
+                process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+            }
+        }
+    }
+}
+
+const {
+    prisma,
+    Prisma,
+    savePurchaseReconciliationProposal,
+    loadVerifiedReconciliationProposals,
+    clearPurchaseReconciliationProposal
+} = require('@cafe-project/database');
+const { readAutomaticPurchasePlan } = require('../dist/modules/purchase/automatic-purchase-draft.service');
+const { purchaseService } = require('../dist/modules/purchase/purchase.service');
+const { getInventories } = require('../dist/modules/inventory/inventory.service');
+const { simulateSaleService } = require('../dist/modules/simulate-sale/simulate-sale.service');
+const { TOOL_CONTRACTS } = require('../../agent/dist/tools/contracts/tool-contracts');
+
+const prefix = `recon_t_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+
+async function findAdminUser() {
+    const admin = await prisma.user.findFirst({ where: { role: 'ADMIN', isActive: true }, select: { id: true, email: true } });
+    assert.ok(admin, 'Expected an active ADMIN user in PostgreSQL');
+    return admin;
+}
+
+test('TC01-TC12 Purchase Request Reconciliation & Cancel Proposal on real PostgreSQL', async () => {
+    const admin = await findAdminUser();
+    const created = {
+        categoryIds: [],
+        supplierIds: [],
+        productIds: [],
+        inventoryIds: [],
+        prIds: [],
+        poIds: [],
+        orderIds: [],
+        alertKeys: []
+    };
+
+    const futureExpiry = new Date(Date.now() + 180 * 86400000);
+
+    try {
+        const category = await prisma.category.create({
+            data: { name: `${prefix}_cat` }
+        });
+        created.categoryIds.push(category.id);
+
+        const supplier = await prisma.supplier.create({
+            data: { name: `${prefix}_sup`, email: `${prefix}@supplier.local`, status: 'ACTIVE' }
+        });
+        created.supplierIds.push(supplier.id);
+
+        const createPackagedProduct = async (suffix, qty, minThreshold, withSupplier = true) => {
+            const product = await prisma.product.create({
+                data: {
+                    name: `${prefix}_${suffix}`,
+                    sku: `${prefix.toUpperCase()}_${suffix.toUpperCase()}`,
+                    price: new Prisma.Decimal('25000'),
+                    categoryId: category.id,
+                    requiresRecipe: false,
+                    isActive: true,
+                    servingUnit: 'gói'
+                }
+            });
+            created.productIds.push(product.id);
+            const inventory = await prisma.inventory.create({
+                data: {
+                    productId: product.id,
+                    quantity: qty,
+                    reservedStock: 0,
+                    minThreshold,
+                    unit: 'gói'
+                }
+            });
+            created.inventoryIds.push(inventory.id);
+            const batch = await prisma.inventoryBatch.create({
+                data: {
+                    inventoryId: inventory.id,
+                    batchCode: `${prefix}_B_${suffix}`,
+                    quantity: qty,
+                    expirationDate: futureExpiry
+                }
+            });
+            if (withSupplier) {
+                await prisma.supplierProduct.create({
+                    data: {
+                        supplierId: supplier.id,
+                        productId: product.id,
+                        price: new Prisma.Decimal('15000'),
+                        minOrderQuantity: 10,
+                        leadTimeDays: 2,
+                        isPreferred: true,
+                        purchaseUnit: 'thùng',
+                        conversionQuantity: 10,
+                        conversionTargetUnit: 'gói'
+                    }
+                });
+            }
+            created.alertKeys.push(`agent.inventory-alert.v1.PRODUCT.${product.id}`);
+            created.alertKeys.push(`agent.inventory-alert.v1.PRODUCT.${product.id}.warning`);
+            return { product, inventory, batch };
+        };
+
+        const createPr = async ({ supplierId, status = 'PENDING', items }) => {
+            const pr = await prisma.purchaseRequest.create({
+                data: {
+                    requestNumber: `PR-${prefix}-${randomUUID().slice(0, 8)}`,
+                    status,
+                    supplierId: supplierId ?? null,
+                    aiGenerated: true,
+                    totalAmount: new Prisma.Decimal('150000'),
+                    items: {
+                        create: items.map(item => ({
+                            productId: item.productId,
+                            inventoryId: item.inventoryId,
+                            quantity: item.quantity,
+                            unitPrice: new Prisma.Decimal('15000')
+                        }))
+                    }
+                },
+                include: { items: true }
+            });
+            created.prIds.push(pr.id);
+            return pr;
+        };
+
+        // --- TC01: Restore when stock sufficient and NO PR -> STOCK_SUFFICIENT, no unnecessary Agent dispatch ---
+        {
+            const { product } = await createPackagedProduct('tc01', 100, 20, true);
+            const sim = await simulateSaleService.run({ productId: product.id, quantity: 10 }, admin.id);
+            assert.ok(sim.transactionId, 'TC01: expected simulation transactionId');
+            const restored = await simulateSaleService.restoreBatch({ transactionIds: [sim.transactionId] }, admin.id);
+            assert.equal(restored.succeededCount, 1);
+            assert.equal(restored.agentEvaluation.status, 'STOCK_SUFFICIENT', 'TC01: stock sufficient without PR must not dispatch Agent');
+        }
+
+        // --- TC02 + TC08 + TC09 + TC11: Restore -> stock sufficient (140 > 30), PENDING PR -> CANCEL -> ADMIN confirm -> REJECTED + UI sync ---
+        {
+            const { product, inventory } = await createPackagedProduct('tc02', 140, 30, true);
+            const pr = await createPr({
+                supplierId: supplier.id,
+                status: 'PENDING',
+                items: [{ productId: product.id, inventoryId: inventory.id, quantity: 40 }]
+            });
+            const plan = await readAutomaticPurchasePlan('PRODUCT', product.id);
+            // Validate Agent tool contract
+            const parsedPlan = TOOL_CONTRACTS.getPurchaseDraftPlan.output.parse(plan);
+            assert.equal(parsedPlan.decision, 'EXISTING');
+            const recon = parsedPlan.review?.reconciliation;
+            assert.ok(recon, 'TC02: expected structured reconciliation');
+            assert.equal(recon.decision, 'CANCEL');
+            assert.equal(recon.canCancelEntirePr, true);
+            assert.equal(recon.recalculatedDemandBase, '0');
+            assert.equal(recon.recommendedQuantityBase, '0');
+            assert.equal(recon.currentPrQuantityBase, '40');
+            assert.equal(recon.availableStock, '140');
+            assert.equal(recon.minThreshold, '30');
+            assert.equal(recon.dataCompleteness, 'PRELIMINARY_NO_SALES_HISTORY');
+            assert.ok(recon.stateVersion && /^[a-f0-9]{64}$/.test(recon.stateVersion));
+
+            // Persist proposal (as restricted-analysis does)
+            const proposal = {
+                proposalId: `recon_${randomUUID().replace(/-/g, '')}`,
+                itemType: 'PRODUCT',
+                itemId: product.id,
+                purchaseRequestId: pr.id,
+                purchaseRequestNumber: pr.requestNumber,
+                purchaseRequestStatus: 'PENDING',
+                availableStock: recon.availableStock,
+                minThreshold: recon.minThreshold,
+                recalculatedDemandBase: recon.recalculatedDemandBase,
+                currentPrQuantityBase: recon.currentPrQuantityBase,
+                recommendedQuantityBase: recon.recommendedQuantityBase,
+                baseUnit: parsedPlan.review.baseUnit,
+                inboundQuantityBase: recon.inboundBase,
+                inboundEvidence: recon.inboundEvidence,
+                decision: recon.decision,
+                canCancelEntirePr: recon.canCancelEntirePr,
+                multiItemPr: recon.multiItemPr,
+                reason: recon.decisionReason,
+                dataCompleteness: recon.dataCompleteness,
+                evaluatedAt: recon.evaluatedAt,
+                graphId: null,
+                batchId: 'simrb_test_tc02',
+                scanSessionId: 'event_test_tc02',
+                stateVersion: recon.stateVersion
+            };
+            const save1 = await savePurchaseReconciliationProposal(prisma, proposal);
+            assert.equal(save1.deduplicated, false);
+            // TC11: deduplication when identical stateVersion & decision saved repeatedly (e.g. 30 restores)
+            const save2 = await savePurchaseReconciliationProposal(prisma, { ...proposal, proposalId: `recon_${randomUUID().replace(/-/g, '')}` });
+            assert.equal(save2.deduplicated, true, 'TC11: duplicate proposal for same PR + stateVersion must be deduplicated');
+
+            // Verify Inventory API reflects CANCEL proposal while keeping hasOpenPurchaseRequest = true
+            const invListBefore = await getInventories();
+            const invRowBefore = invListBefore.find(row => row.productId === product.id);
+            assert.ok(invRowBefore);
+            assert.equal(invRowBefore.hasOpenPurchaseRequest, true, 'TC02: hasOpenPurchaseRequest must stay true until ADMIN confirms');
+            assert.equal(invRowBefore.openPurchaseRequestReconciliationState, 'CANCEL');
+            assert.equal(invRowBefore.openPurchaseRequestProposal?.decision, 'CANCEL');
+
+            // Verify PR Detail API reflects non-stale CANCEL proposal
+            const prBefore = await purchaseService.get(pr.id);
+            assert.equal(prBefore.reconciliationProposal?.decision, 'CANCEL');
+            assert.equal(prBefore.reconciliationProposal?.isStale, false);
+
+            // TC08: ADMIN confirms cancel via reject()
+            const rejectedPr = await purchaseService.reject(pr.id, {
+                reason: 'ADMIN xác nhận hủy theo đề xuất AI Agent',
+                proposalId: proposal.proposalId,
+                expectedStateVersion: proposal.stateVersion
+            }, admin.id);
+            assert.equal(rejectedPr.status, 'REJECTED');
+            assert.equal(rejectedPr.reconciliationProposal, null, 'TC09: REJECTED PR must not show active proposal');
+
+            // Verify PR still exists in DB (not deleted) and PR_CANCEL_CONFIRMED logged
+            const dbPr = await prisma.purchaseRequest.findUnique({ where: { id: pr.id } });
+            assert.ok(dbPr && dbPr.status === 'REJECTED');
+            const confirmLog = await prisma.agentLog.findFirst({
+                where: { action: 'PR_CANCEL_CONFIRMED', reference_id: pr.id },
+                orderBy: { triggered_at: 'desc' }
+            });
+            assert.ok(confirmLog, 'TC08: expected PR_CANCEL_CONFIRMED audit log');
+
+            // TC09: Inventory UI API now shows hasOpenPurchaseRequest = false
+            const invListAfter = await getInventories();
+            const invRowAfter = invListAfter.find(row => row.productId === product.id);
+            assert.ok(invRowAfter);
+            assert.equal(invRowAfter.hasOpenPurchaseRequest, false, 'TC09: Inventory must clear open PR after cancel');
+        }
+
+        // --- TC03: Partial restore -> still short, PR is higher than new demand -> DECREASE ---
+        {
+            const { product, inventory } = await createPackagedProduct('tc03', 20, 30, true);
+            await createPr({
+                supplierId: supplier.id,
+                status: 'PENDING',
+                items: [{ productId: product.id, inventoryId: inventory.id, quantity: 50 }]
+            });
+            const plan = await readAutomaticPurchasePlan('PRODUCT', product.id);
+            const recon = plan.review?.reconciliation;
+            assert.equal(recon.decision, 'DECREASE', 'TC03: expected DECREASE when new demand (10) < PR qty (50)');
+            assert.equal(recon.recommendedQuantityBase, '10');
+            assert.equal(recon.canCancelEntirePr, false);
+        }
+
+        // --- TC04: Stock above threshold (50 > 30) BUT real sales forecast > 20 -> NOT CANCEL ---
+        {
+            const { product, inventory, batch } = await createPackagedProduct('tc04', 50, 30, true);
+            await createPr({
+                supplierId: supplier.id,
+                status: 'PENDING',
+                items: [{ productId: product.id, inventoryId: inventory.id, quantity: 40 }]
+            });
+            // Insert real paid completed Order + OrderItem + ORDER ledger transaction 2 days ago (qty -70 -> 7d avg = 10/day -> horizon >= 50)
+            const twoDaysAgo = new Date(Date.now() - 2 * 86400000);
+            const order = await prisma.order.create({
+                data: {
+                    userId: admin.id,
+                    status: 'COMPLETED',
+                    paymentStatus: 'PAID',
+                    totalAmount: new Prisma.Decimal('1750000'),
+                    stockDeductedAt: twoDaysAgo,
+                    createdAt: twoDaysAgo,
+                    items: {
+                        create: [{
+                            productId: product.id,
+                            quantity: 70,
+                            price: new Prisma.Decimal('25000'),
+                            consumptionStatus: 'COMMITTED',
+                            committedAt: twoDaysAgo
+                        }]
+                    }
+                },
+                include: { items: true }
+            });
+            created.orderIds.push(order.id);
+            await prisma.inventoryTransaction.create({
+                data: {
+                    productId: product.id,
+                    legacyBatchId: batch.id,
+                    type: 'ORDER',
+                    quantity: new Prisma.Decimal('-70'),
+                    referenceType: 'Order',
+                    referenceId: order.id,
+                    orderItemId: order.items[0].id,
+                    performedBy: admin.id,
+                    createdAt: twoDaysAgo
+                }
+            });
+            const plan = await readAutomaticPurchasePlan('PRODUCT', product.id);
+            const recon = plan.review?.reconciliation;
+            assert.notEqual(recon.decision, 'CANCEL', 'TC04: must NOT recommend CANCEL when forecast demand > 0');
+            assert.ok(Number(recon.recalculatedDemandBase) > 0, 'TC04: recalculated demand must be > 0');
+        }
+
+        // --- TC05: Preliminary PR without supplier -> still reconciles base demand ---
+        {
+            const { product, inventory } = await createPackagedProduct('tc05', 80, 20, false);
+            await createPr({
+                supplierId: null,
+                status: 'PENDING',
+                items: [{ productId: product.id, inventoryId: inventory.id, quantity: 20 }]
+            });
+            const plan = await readAutomaticPurchasePlan('PRODUCT', product.id);
+            const recon = plan.review?.reconciliation;
+            assert.equal(recon.decision, 'CANCEL', 'TC05: missing supplier must not block base demand reconciliation');
+            assert.equal(recon.dataCompleteness, 'PRELIMINARY_NO_HISTORY_AND_NO_SUPPLIER');
+        }
+
+        // --- TC06: APPROVED PR or active PO -> REVIEW only, reject blocked ---
+        {
+            const { product, inventory } = await createPackagedProduct('tc06', 100, 20, true);
+            const approvedPr = await createPr({
+                supplierId: supplier.id,
+                status: 'APPROVED',
+                items: [{ productId: product.id, inventoryId: inventory.id, quantity: 30 }]
+            });
+            const plan = await readAutomaticPurchasePlan('PRODUCT', product.id);
+            assert.equal(plan.review?.reconciliation?.decision, 'REVIEW', 'TC06: APPROVED PR must only propose REVIEW');
+            assert.equal(plan.review?.reconciliation?.canCancelEntirePr, false);
+            await assert.rejects(
+                () => purchaseService.reject(approvedPr.id, { reason: 'Try reject approved' }, admin.id),
+                (err) => err.statusCode === 409
+            );
+        }
+
+        // --- TC07: Multi-item PR where another item still has shortage -> DECREASE (not CANCEL entire PR) ---
+        {
+            const itemA = await createPackagedProduct('tc07a', 120, 20, true); // sufficient
+            const itemB = await createPackagedProduct('tc07b', 5, 30, true);   // still short!
+            await createPr({
+                supplierId: supplier.id,
+                status: 'PENDING',
+                items: [
+                    { productId: itemA.product.id, inventoryId: itemA.inventory.id, quantity: 20 },
+                    { productId: itemB.product.id, inventoryId: itemB.inventory.id, quantity: 30 }
+                ]
+            });
+            const plan = await readAutomaticPurchasePlan('PRODUCT', itemA.product.id);
+            const recon = plan.review?.reconciliation;
+            assert.equal(recon.multiItemPr, true);
+            assert.equal(recon.canCancelEntirePr, false, 'TC07: must not cancel entire PR when itemB still needs restock');
+            assert.equal(recon.decision, 'DECREASE');
+        }
+
+        // --- TC10: Stock changes BEFORE ADMIN confirms cancel -> STALE detected & blocked ---
+        {
+            const { product, inventory, batch } = await createPackagedProduct('tc10', 100, 20, true);
+            const pr = await createPr({
+                supplierId: supplier.id,
+                status: 'PENDING',
+                items: [{ productId: product.id, inventoryId: inventory.id, quantity: 30 }]
+            });
+            const plan = await readAutomaticPurchasePlan('PRODUCT', product.id);
+            const recon = plan.review.reconciliation;
+            assert.equal(recon.decision, 'CANCEL');
+            const proposalId = `recon_${randomUUID().replace(/-/g, '')}`;
+            await savePurchaseReconciliationProposal(prisma, {
+                proposalId,
+                itemType: 'PRODUCT',
+                itemId: product.id,
+                purchaseRequestId: pr.id,
+                purchaseRequestNumber: pr.requestNumber,
+                purchaseRequestStatus: 'PENDING',
+                availableStock: recon.availableStock,
+                minThreshold: recon.minThreshold,
+                recalculatedDemandBase: recon.recalculatedDemandBase,
+                currentPrQuantityBase: recon.currentPrQuantityBase,
+                recommendedQuantityBase: recon.recommendedQuantityBase,
+                baseUnit: plan.review.baseUnit,
+                inboundQuantityBase: recon.inboundBase,
+                inboundEvidence: recon.inboundEvidence,
+                decision: 'CANCEL',
+                canCancelEntirePr: true,
+                multiItemPr: false,
+                reason: recon.decisionReason,
+                dataCompleteness: recon.dataCompleteness,
+                evaluatedAt: recon.evaluatedAt,
+                graphId: null,
+                batchId: null,
+                scanSessionId: null,
+                stateVersion: recon.stateVersion
+            });
+
+            // Now mutate stock BEFORE admin confirms!
+            await prisma.inventory.update({ where: { id: inventory.id }, data: { quantity: 10 } });
+            await prisma.inventoryBatch.update({ where: { id: batch.id }, data: { quantity: 10 } });
+
+            // PR detail API must mark proposal as stale
+            const verifiedMap = await loadVerifiedReconciliationProposals(prisma, [pr.id]);
+            assert.equal(verifiedMap.get(pr.id)?.isStale, true, 'TC10: proposal must be marked stale after stock mutation');
+
+            // Confirming stale proposal via reject() must fail with 409 PR_RECONCILIATION_STALE
+            await assert.rejects(
+                () => purchaseService.reject(pr.id, {
+                    reason: 'Confirm stale cancel',
+                    proposalId,
+                    expectedStateVersion: recon.stateVersion
+                }, admin.id),
+                (err) => err.statusCode === 409 && err.code === 'PR_RECONCILIATION_STALE'
+            );
+            const staleLog = await prisma.agentLog.findFirst({
+                where: { action: 'PR_RECONCILIATION_STALE', reference_id: pr.id }
+            });
+            assert.ok(staleLog, 'TC10: expected PR_RECONCILIATION_STALE audit log');
+            const stillPending = await prisma.purchaseRequest.findUnique({ where: { id: pr.id } });
+            assert.equal(stillPending.status, 'PENDING', 'TC10: PR must remain PENDING when stale cancel is blocked');
+        }
+
+        // --- TC12: Regression - low stock with NO open PR -> READY with purchase plan candidates ---
+        {
+            const { product } = await createPackagedProduct('tc12', 10, 30, true);
+            const plan = await readAutomaticPurchasePlan('PRODUCT', product.id);
+            const parsed = TOOL_CONTRACTS.getPurchaseDraftPlan.output.parse(plan);
+            assert.equal(parsed.decision, 'READY', 'TC12: low stock without PR must remain READY');
+            assert.ok(parsed.plan && parsed.plan.quantity >= 20);
+            assert.ok(Array.isArray(parsed.candidates) && parsed.candidates.length >= 1);
+        }
+    } finally {
+        // Clean up only our isolated test fixtures
+        for (const prId of created.prIds) {
+            await clearPurchaseReconciliationProposal(prisma, prId).catch(() => {});
+        }
+        if (created.alertKeys.length) {
+            await prisma.systemSetting.deleteMany({ where: { key: { in: created.alertKeys } } }).catch(() => {});
+        }
+        if (created.prIds.length) {
+            await prisma.agentLog.deleteMany({ where: { reference_id: { in: created.prIds } } }).catch(() => {});
+            await prisma.purchaseRequestItem.deleteMany({ where: { purchaseRequestId: { in: created.prIds } } }).catch(() => {});
+            await prisma.purchaseRequest.deleteMany({ where: { id: { in: created.prIds } } }).catch(() => {});
+        }
+        if (created.productIds.length) {
+            await prisma.agentLog.deleteMany({ where: { reference_id: { in: created.productIds } } }).catch(() => {});
+            await prisma.inventoryTransaction.deleteMany({ where: { productId: { in: created.productIds } } }).catch(() => {});
+            await prisma.supplierProduct.deleteMany({ where: { productId: { in: created.productIds } } }).catch(() => {});
+        }
+        if (created.orderIds.length) {
+            await prisma.orderItem.deleteMany({ where: { orderId: { in: created.orderIds } } }).catch(() => {});
+            await prisma.order.deleteMany({ where: { id: { in: created.orderIds } } }).catch(() => {});
+        }
+        if (created.inventoryIds.length) {
+            await prisma.inventoryBatch.deleteMany({ where: { inventoryId: { in: created.inventoryIds } } }).catch(() => {});
+            await prisma.inventory.deleteMany({ where: { id: { in: created.inventoryIds } } }).catch(() => {});
+        }
+        if (created.productIds.length) {
+            await prisma.product.deleteMany({ where: { id: { in: created.productIds } } }).catch(() => {});
+        }
+        if (created.supplierIds.length) {
+            await prisma.supplier.deleteMany({ where: { id: { in: created.supplierIds } } }).catch(() => {});
+        }
+        if (created.categoryIds.length) {
+            await prisma.category.deleteMany({ where: { id: { in: created.categoryIds } } }).catch(() => {});
+        }
+        await prisma.$disconnect();
+    }
+});

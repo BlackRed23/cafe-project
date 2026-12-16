@@ -259,7 +259,10 @@ test('inventory listing never provisions missing inventory or emits Agent writes
     const effects = [];
     const service = evaluate('modules/inventory/inventory.service.ts', {
         'node:crypto': require('node:crypto'),
-        '@cafe-project/database': { prisma: {
+        '@cafe-project/database': {
+            loadVerifiedReconciliationProposals: async () => new Map(),
+            loadActiveInventoryAlertStatuses: async () => new Map(),
+            prisma: {
             purchaseRequestItem: { findMany: async () => [] },
             $transaction: async callback => callback({}),
             supplierProduct: { findMany: async () => [] }

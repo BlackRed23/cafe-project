@@ -17,8 +17,10 @@ export const authApi = {
     return unwrapApiData<AuthResponse>(response.data);
   },
 
-  getMe: async (): Promise<AuthResponse> => {
-    const response = await apiClient.get<AuthResponse["user"]>("/auth/me");
+  getMe: async (signal?: AbortSignal): Promise<AuthResponse> => {
+    const response = await apiClient.get<AuthResponse["user"]>("/auth/me", { signal, timeout: 10000 });
+    if (response.status !== 200 || (response.data && typeof response.data === "object" &&
+        "success" in response.data && response.data.success !== true)) throw new Error("INVALID_ME");
     return { user: unwrapApiData<AuthResponse["user"]>(response.data) };
   },
 

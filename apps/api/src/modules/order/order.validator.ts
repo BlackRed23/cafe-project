@@ -13,10 +13,32 @@ export const createOrderSchema = z.object({
         quantity: z.coerce.number().int('Quantity must be an integer.').positive('Quantity must be greater than 0.'),
         toppings: z.array(orderItemToppingInputSchema).optional().default([])
     })).min(1, 'Order items cannot be empty.'),
-    shippingName: z.string().trim().optional(),
-    shippingAddress: z.string().trim().optional(),
-    shippingPhone: z.string().trim().optional(),
-    note: z.string().trim().optional().nullable(),
+    shippingName: z
+        .string()
+        .trim()
+        .refine(
+            (v) => v === '' || (v.length >= 2 && v.length <= 100 && /\p{L}/u.test(v)),
+            'Họ tên người nhận phải từ 2 đến 100 ký tự và chứa chữ cái hợp lệ.'
+        )
+        .optional(),
+    shippingAddress: z
+        .string()
+        .trim()
+        .refine(
+            (v) => v === '' || (v.length >= 5 && v.length <= 400),
+            'Địa chỉ giao hàng phải từ 5 đến 400 ký tự.'
+        )
+        .optional(),
+    shippingPhone: z
+        .string()
+        .trim()
+        .transform((v) => v.replace(/[\s.-]+/g, ''))
+        .refine(
+            (v) => v === '' || /^(0|\+84)(3|5|7|8|9)\d{8}$/.test(v),
+            'Số điện thoại không hợp lệ (định dạng Việt Nam).'
+        )
+        .optional(),
+    note: z.string().trim().max(500, 'Ghi chú tối đa 500 ký tự.').optional().nullable(),
     paymentMethod: z.enum([PaymentMethod.CASH, PaymentMethod.VNPAY]).default(PaymentMethod.CASH)
 });
 
@@ -45,8 +67,8 @@ const item = z.object({ productId: z.string().min(1), quantity: z.number().int()
 export const orderOperationSchema = z.object({
     requestId: z.string().trim().min(1).max(128), expectedVersion: z.number().int().nonnegative(),
     kind: z.enum(['CANCEL', 'REMAKE', 'CORRECTION']), reason: z.string().trim().min(1).max(1000),
-    originalItemId: z.string().min(1).optional(), replacement: item.optional()
-});
+    originalItemId: z.string().min(1).optional(), quantity: z.number().int().positive().optional(), replacement: item.optional()
+}).refine(v => v.kind !== 'REMAKE' || (v.quantity && v.originalItemId && !v.replacement), 'Chọn món và số lượng pha lại.');
 export const approveOperationSchema = z.object({ expectedVersion: z.number().int().nonnegative() });
 export const editItemsSchema = z.object({ requestId: z.string().trim().min(1).max(128),
     expectedVersion: z.number().int().nonnegative(), reason: z.string().trim().min(1).max(1000),
