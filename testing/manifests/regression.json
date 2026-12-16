@@ -10037,7 +10037,7 @@
     },
     {
       "file": "apps/web/tests/home.test.cjs",
-      "sha256": "14d243bd09653ea57dd7af12cbe2e5e1a8b34c0ab7740cabd503d30a44a1c404",
+      "sha256": "17efbac0dc2161e15984d3c941771853bd1cb33c7ad1e843cb9a4e258ca30eb4",
       "tiers": [
         "module",
         "full"
@@ -10064,28 +10064,28 @@
         },
         {
           "id": "4ebb2292a3ea3070",
-          "title": "Home redirects unauthenticated cart actions with existing return URL and feedback",
+          "title": "Home navigates to product detail from cart action even when unauthenticated",
           "line": 106
         },
         {
           "id": "23aaa615783d2c78",
-          "title": "Home blocks absent/zero stock and quantities already held in cart",
-          "line": 116
+          "title": "Home blocks absent/zero stock before navigating to product detail",
+          "line": 114
         },
         {
           "id": "ce5c035d212b874b",
-          "title": "Home delegates one-unit addition and preserves cart rejection feedback",
-          "line": 129
+          "title": "Home navigates to product detail instead of directly adding to cart",
+          "line": 123
         },
         {
           "id": "feba3f29cb05e3fc",
           "title": "Editorial sections use existing local coffee images and real menu navigation",
-          "line": 143
+          "line": 132
         },
         {
           "id": "62181aae9347df54",
           "title": "Home distinguishes failed menu API from a genuinely empty list",
-          "line": 165
+          "line": 154
         }
       ],
       "declarations": [
@@ -10106,26 +10106,26 @@
         },
         {
           "line": 106,
-          "title": "Home redirects unauthenticated cart actions with existing return URL and feedback",
+          "title": "Home navigates to product detail from cart action even when unauthenticated",
           "dynamic": false
         },
         {
-          "line": 116,
-          "title": "Home blocks absent/zero stock and quantities already held in cart",
+          "line": 114,
+          "title": "Home blocks absent/zero stock before navigating to product detail",
           "dynamic": false
         },
         {
-          "line": 129,
-          "title": "Home delegates one-unit addition and preserves cart rejection feedback",
+          "line": 123,
+          "title": "Home navigates to product detail instead of directly adding to cart",
           "dynamic": false
         },
         {
-          "line": 143,
+          "line": 132,
           "title": "Editorial sections use existing local coffee images and real menu navigation",
           "dynamic": false
         },
         {
-          "line": 165,
+          "line": 154,
           "title": "Home distinguishes failed menu API from a genuinely empty list",
           "dynamic": false
         }

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Prisma, PaymentMethod } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
-import { getMoMoConfig, getVNPayConfig } from './payment-gateway.config';
+import { getVNPayConfig } from './payment-gateway.config';
 import { formatVNPayDateGMT7 } from './vnpay.gateway';
 
 export type ProviderOutcome = 'PAID' | 'FAILED' | 'UNKNOWN';
@@ -41,9 +41,9 @@ const integerEqual = (received: unknown, expected: Prisma.Decimal) =>
     /^\d+$/.test(String(received ?? '')) && new Prisma.Decimal(String(received)).eq(expected);
 
 const vnpayResponseChecksum = (response: Record<string, unknown>, hashSecret: string): string => {
-    const fields = ['vnp_ResponseId','vnp_Command','vnp_ResponseCode','vnp_Message','vnp_TmnCode',
-        'vnp_TxnRef','vnp_Amount','vnp_BankCode','vnp_PayDate','vnp_TransactionNo',
-        'vnp_TransactionType','vnp_TransactionStatus','vnp_OrderInfo','vnp_PromotionCode','vnp_PromotionAmount'];
+    const fields = ['vnp_ResponseId', 'vnp_Command', 'vnp_ResponseCode', 'vnp_Message', 'vnp_TmnCode',
+        'vnp_TxnRef', 'vnp_Amount', 'vnp_BankCode', 'vnp_PayDate', 'vnp_TransactionNo',
+        'vnp_TransactionType', 'vnp_TransactionStatus', 'vnp_OrderInfo', 'vnp_PromotionCode', 'vnp_PromotionAmount'];
     return hmac('sha512', hashSecret, fields.map(field => stringField(response, field)).join('|'));
 };
 
@@ -56,30 +56,7 @@ export const queryProviderPayment = async (input: {
     requestPayload: Prisma.JsonValue | null;
     providerTxnId: string | null;
 }): Promise<ProviderQueryResult> => {
-    if (input.method === PaymentMethod.MOMO) {
-        const config = getMoMoConfig();
-        const requestId = `Q${crypto.randomBytes(12).toString('hex')}`;
-        const orderId = input.merchantRef;
-        const signature = hmac('sha256', config.secretKey,
-            `accessKey=${config.accessKey}&orderId=${orderId}&partnerCode=${config.partnerCode}&requestId=${requestId}`);
-        const endpoint = new URL(config.endpoint);
-        endpoint.pathname = '/v2/gateway/api/query';
-        const response = await postProvider(endpoint.toString(), { partnerCode: config.partnerCode, orderId, requestId, lang: 'vi', signature });
-        const code = stringField(response, 'resultCode');
-        const transId = stringField(response, 'transId');
-        const identityMatches = stringField(response, 'partnerCode') === config.partnerCode &&
-            stringField(response, 'orderId') === orderId && stringField(response, 'requestId') === requestId;
-        const amountMatches = integerEqual(response.amount, input.amount);
-        const paid = identityMatches && amountMatches && code === '0' && /^\d+$/.test(transId) && transId !== '0';
-        const failed = identityMatches && new Set(['1001','1002','1003','1004','1005','1006','1007','1017','1026']).has(code);
-        return {
-            outcome: paid ? 'PAID' : failed ? 'FAILED' : 'UNKNOWN', code,
-            providerTxnId: paid ? `MOMO:${transId}` : null,
-            evidence: { provider: 'MOMO', merchantRef: orderId, requestId, code, amountVerified: amountMatches ? 1 : 0,
-                identityVerified: identityMatches ? 1 : 0, transId: paid ? transId : null }
-        };
-    }
-    if (input.method !== PaymentMethod.VNPAY) throw new HttpError(409, 'Chỉ hỗ trợ đối soát thanh toán online.');
+    if (input.method !== PaymentMethod.VNPAY) throw new HttpError(409, 'Chỉ hỗ trợ đối soát thanh toán VNPay.');
     const config = getVNPayConfig();
     const source = input.requestPayload && typeof input.requestPayload === 'object' && !Array.isArray(input.requestPayload)
         ? input.requestPayload as Record<string, unknown> : {};
@@ -92,8 +69,8 @@ export const queryProviderPayment = async (input: {
         vnp_CreateDate: now, vnp_IpAddr: '127.0.0.1', vnp_OrderInfo: 'Payment reconciliation'
     };
     request.vnp_SecureHash = hmac('sha512', config.hashSecret,
-        ['vnp_RequestId','vnp_Version','vnp_Command','vnp_TmnCode','vnp_TxnRef','vnp_TransactionDate',
-            'vnp_CreateDate','vnp_IpAddr','vnp_OrderInfo'].map(f => request[f]).join('|'));
+        ['vnp_RequestId', 'vnp_Version', 'vnp_Command', 'vnp_TmnCode', 'vnp_TxnRef', 'vnp_TransactionDate',
+            'vnp_CreateDate', 'vnp_IpAddr', 'vnp_OrderInfo'].map(f => request[f]).join('|'));
     const response = await postProvider(vnpayEndpoint(), request);
     const code = stringField(response, 'vnp_ResponseCode');
     const status = stringField(response, 'vnp_TransactionStatus');
@@ -107,9 +84,11 @@ export const queryProviderPayment = async (input: {
     return {
         outcome: paid ? 'PAID' : failed ? 'FAILED' : 'UNKNOWN', code: `${code}:${status}`,
         providerTxnId: paid ? `VNPAY:${transactionNo}` : null,
-        evidence: { provider: 'VNPAY', merchantRef: input.merchantRef, requestId: request.vnp_RequestId,
+        evidence: {
+            provider: 'VNPAY', merchantRef: input.merchantRef, requestId: request.vnp_RequestId,
             code, status, signatureVerified: signatureVerified ? 1 : 0, identityVerified: identityVerified ? 1 : 0,
-            amountVerified: amountMatches ? 1 : 0, transId: paid ? transactionNo : null }
+            amountVerified: amountMatches ? 1 : 0, transId: paid ? transactionNo : null
+        }
     };
 };
 
@@ -129,32 +108,6 @@ export const submitProviderRefund = async (input: {
     originalAmount: Prisma.Decimal;
     requestPayload: Prisma.JsonValue | null;
 }): Promise<ProviderRefundResult> => {
-    if (input.method === PaymentMethod.MOMO) {
-        const config = getMoMoConfig();
-        const transId = input.providerTxnId.replace(/^MOMO:/, '');
-        if (!/^\d+$/.test(transId)) throw new HttpError(409, 'Thiếu mã giao dịch MoMo đã xác thực.');
-        const orderId = input.refundId; const requestId = input.refundId;
-        const amount = input.amount.toFixed(0);
-        const description = 'Refund approved';
-        const signature = hmac('sha256', config.secretKey,
-            `accessKey=${config.accessKey}&amount=${amount}&description=${description}&orderId=${orderId}` +
-            `&partnerCode=${config.partnerCode}&requestId=${requestId}&transId=${transId}`);
-        const endpoint = new URL(config.endpoint); endpoint.pathname = '/v2/gateway/api/refund';
-        const response = await postProvider(endpoint.toString(), {
-            partnerCode: config.partnerCode, orderId, requestId, amount: Number(amount),
-            transId: Number(transId), lang: 'vi', description, signature
-        });
-        const code = stringField(response, 'resultCode');
-        const match = stringField(response, 'partnerCode') === config.partnerCode &&
-            stringField(response, 'orderId') === orderId && stringField(response, 'requestId') === requestId &&
-            integerEqual(response.amount, input.amount);
-        const refundTxnId = stringField(response, 'transId');
-        const success = match && code === '0' && /^\d+$/.test(refundTxnId) && refundTxnId !== '0';
-        const terminalFailed = match && new Set(['1080','1081','1088']).has(code);
-        return { outcome: success ? 'SUCCEEDED' : terminalFailed ? 'FAILED' : 'UNKNOWN',
-            code, providerRefundId: match && code === '0' && /^\d+$/.test(refundTxnId) ? `MOMO:${refundTxnId}` : null,
-            evidence: { provider: 'MOMO', refundId: orderId, code, identityVerified: match ? 1 : 0 } };
-    }
     if (input.method !== PaymentMethod.VNPAY) throw new HttpError(409, 'Phương thức chưa hỗ trợ hoàn tiền tự động.');
     const config = getVNPayConfig();
     const source = input.requestPayload && typeof input.requestPayload === 'object' && !Array.isArray(input.requestPayload)
@@ -170,9 +123,9 @@ export const submitProviderRefund = async (input: {
         vnp_CreateDate: formatVNPayDateGMT7(new Date()), vnp_IpAddr: '127.0.0.1', vnp_OrderInfo: 'Approved refund'
     };
     request.vnp_SecureHash = hmac('sha512', config.hashSecret,
-        ['vnp_RequestId','vnp_Version','vnp_Command','vnp_TmnCode','vnp_TransactionType','vnp_TxnRef',
-            'vnp_Amount','vnp_TransactionNo','vnp_TransactionDate','vnp_CreateBy','vnp_CreateDate',
-            'vnp_IpAddr','vnp_OrderInfo'].map(f => request[f]).join('|'));
+        ['vnp_RequestId', 'vnp_Version', 'vnp_Command', 'vnp_TmnCode', 'vnp_TransactionType', 'vnp_TxnRef',
+            'vnp_Amount', 'vnp_TransactionNo', 'vnp_TransactionDate', 'vnp_CreateBy', 'vnp_CreateDate',
+            'vnp_IpAddr', 'vnp_OrderInfo'].map(f => request[f]).join('|'));
     const response = await postProvider(vnpayEndpoint(), request);
     const code = stringField(response, 'vnp_ResponseCode');
     const trusted = safeHashEquals(response.vnp_SecureHash, vnpayResponseChecksum(response, config.hashSecret)) &&
@@ -180,40 +133,16 @@ export const submitProviderRefund = async (input: {
         stringField(response, 'vnp_Command') === 'refund' && integerEqual(response.vnp_Amount, input.amount.mul(100));
     const status = stringField(response, 'vnp_TransactionStatus');
     const outcome = trusted && code === '00' && status === '00' ? 'SUCCEEDED' : trusted && code !== '00' ? 'FAILED' : 'UNKNOWN';
-    return { outcome, code: `${code}:${status}`, providerRefundId: outcome === 'SUCCEEDED' ? `VNPAY:${stringField(response, 'vnp_TransactionNo')}` : null,
-        evidence: { provider: 'VNPAY', refundId: input.refundId, code, status, signatureVerified: trusted ? 1 : 0 } };
+    return {
+        outcome, code: `${code}:${status}`, providerRefundId: outcome === 'SUCCEEDED' ? `VNPAY:${stringField(response, 'vnp_TransactionNo')}` : null,
+        evidence: { provider: 'VNPAY', refundId: input.refundId, code, status, signatureVerified: trusted ? 1 : 0 }
+    };
 };
 
 /** A missing response is never evidence that a refund failed. Query before retry. */
 export const queryProviderRefund = async (input: {
     method: PaymentMethod; refundId: string; amount: Prisma.Decimal;
 }): Promise<ProviderRefundResult> => {
-    if (input.method !== PaymentMethod.MOMO) {
-        throw new HttpError(409, 'VNPay không hỗ trợ xác định refundId qua QueryDR; cần bằng chứng từ phía nhà cung cấp.');
-    }
-    const config = getMoMoConfig();
-    const requestId = `RQ${crypto.randomBytes(12).toString('hex')}`;
-    const signature = hmac('sha256', config.secretKey,
-        `accessKey=${config.accessKey}&orderId=${input.refundId}&partnerCode=${config.partnerCode}&requestId=${requestId}`);
-    const endpoint = new URL(config.endpoint);
-    endpoint.pathname = '/v2/gateway/api/refund/query';
-    const response = await postProvider(endpoint.toString(), {
-        partnerCode: config.partnerCode, requestId, orderId: input.refundId, lang: 'vi', signature
-    });
-    const identity = stringField(response, 'partnerCode') === config.partnerCode &&
-        stringField(response, 'requestId') === requestId;
-    const code = stringField(response, 'resultCode');
-    const transactions = Array.isArray(response.refundTrans) ? response.refundTrans : [];
-    const match = transactions.find(item => item && typeof item === 'object' &&
-        (item as Record<string, unknown>).orderId === input.refundId) as Record<string, unknown> | undefined;
-    const amountVerified = !!match && integerEqual(match.amount, input.amount);
-    const txnId = match ? stringField(match, 'transId') : '';
-    const success = identity && code === '0' && amountVerified && stringField(match!, 'resultCode') === '0' &&
-        /^\d+$/.test(txnId) && txnId !== '0';
-    return {
-        outcome: success ? 'SUCCEEDED' : 'UNKNOWN', code: `${code}:${match ? stringField(match, 'resultCode') : 'NO_MATCH'}`,
-        providerRefundId: success ? `MOMO:${txnId}` : null,
-        evidence: { provider: 'MOMO', refundId: input.refundId, requestId, code, identityVerified: identity ? 1 : 0,
-            amountVerified: amountVerified ? 1 : 0, matched: match ? 1 : 0 }
-    };
+    void input;
+    throw new HttpError(409, 'VNPay không hỗ trợ xác định refundId qua QueryDR; cần bằng chứng từ phía nhà cung cấp.');
 };

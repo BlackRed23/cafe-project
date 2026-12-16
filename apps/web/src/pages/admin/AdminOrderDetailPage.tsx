@@ -133,7 +133,7 @@ function SalesDetailContent({ id }: { id?: string }) {
     role &&
     state !== "CANCELLED" &&
     order.paymentStatus === "PENDING" &&
-    ["CASH", "BANK_TRANSFER", "VIET_QR"].includes(order.paymentMethod);
+    order.paymentMethod === "CASH";
   const refund =
     isAdmin &&
     order.payment?.method === "CASH" &&

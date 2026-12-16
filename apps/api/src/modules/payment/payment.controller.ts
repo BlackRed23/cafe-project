@@ -1,7 +1,6 @@
 import type { Request, Response } from 'express';
 import { sendError, sendSuccess } from '../../common/response';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
-import type { MoMoIpnPayload } from './momo.gateway';
 import type { VNPayIpnQuery } from './vnpay.gateway';
 import { reconcileProviderPayment } from './payment-reconciliation.service';
 import { attestCashPaymentRefund, executePaymentRefund, getPaymentRefund, reconcilePaymentRefund, requestPaymentRefund } from './payment-refund.service';
@@ -9,7 +8,6 @@ import {
     createPaymentUrl,
     getPaymentByOrderId,
     markPaymentRefunded,
-    processMoMoWebhook,
     processVNPayIpn,
     updatePaymentStatus
 } from './payment.service';
@@ -20,15 +18,21 @@ import type {
 } from './payment.validator';
 import type { AttestCashRefundInput, RequestRefundInput } from './payment.validator';
 
+const normalizeIpv4 = (raw: string | undefined): string => {
+    const ip = (raw ?? '').trim().replace(/^::ffff:/i, '');
+    if (!ip || ip === '::1') return '127.0.0.1';
+    return /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? ip : '127.0.0.1';
+};
+
 const resolveClientIp = (req: Request): string => {
     const forwarded = req.headers['x-forwarded-for'];
     if (typeof forwarded === 'string' && forwarded.trim()) {
-        return forwarded.split(',')[0]!.trim();
+        return normalizeIpv4(forwarded.split(',')[0]);
     }
     if (Array.isArray(forwarded) && forwarded[0]) {
-        return forwarded[0].trim();
+        return normalizeIpv4(forwarded[0]);
     }
-    return req.socket?.remoteAddress || req.ip || '127.0.0.1';
+    return normalizeIpv4(req.socket?.remoteAddress || req.ip);
 };
 
 export const findPaymentByOrder = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
@@ -56,11 +60,6 @@ export const createPaymentUrlHandler = async (req: AuthenticatedRequest, res: Re
     const clientIp = resolveClientIp(req);
     const result = await createPaymentUrl(req.user, input, clientIp);
     sendSuccess(res, 200, 'Create payment URL successfully.', result);
-};
-
-export const momoWebhookHandler = async (req: Request, res: Response): Promise<void> => {
-    await processMoMoWebhook(req.body as MoMoIpnPayload, req.headers as Record<string, unknown>);
-    res.status(204).send();
 };
 
 export const vnpayIpnHandler = async (req: Request, res: Response): Promise<void> => {

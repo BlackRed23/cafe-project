@@ -52,14 +52,11 @@ export const paymentRefundRepository = {
             }
             const payment = await tx.payment.findUniqueOrThrow({ where: { id: input.paymentId } });
             if (payment.status !== TransactionStatus.PAID) throw new HttpError(409, 'Chỉ cho phép tạo hoàn tiền cho payment đã nhận tiền.');
-            if (payment.method !== PaymentMethod.CASH && payment.method !== PaymentMethod.MOMO && payment.method !== PaymentMethod.VNPAY) {
+            if (payment.method !== PaymentMethod.CASH && payment.method !== PaymentMethod.VNPAY) {
                 throw new HttpError(409, 'Phương thức thanh toán chưa được hỗ trợ hoàn tiền.');
             }
             if (payment.method !== PaymentMethod.CASH && !payment.providerTxnId) {
                 throw new HttpError(409, 'Thiếu bằng chứng giao dịch online đã nhận tiền.');
-            }
-            if (payment.method === PaymentMethod.MOMO && amount.lessThan(1000)) {
-                throw new HttpError(422, 'MoMo yêu cầu số tiền hoàn tối thiểu 1.000 VND.');
             }
             if ((await totalReserved(tx, payment.id)).plus(amount).greaterThan(payment.amount)) {
                 throw new HttpError(409, 'Tổng số tiền hoàn và đang chờ hoàn vượt số tiền đã thanh toán.');

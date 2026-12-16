@@ -595,7 +595,7 @@ export const paymentRepository = {
                 // Expired pay URL does not prove the provider did not charge.
                 // Only attempts never dispatched to a provider can expire automatically.
                 status: TransactionStatus.INITIATED,
-                method: { in: [PaymentMethod.MOMO, PaymentMethod.VNPAY] },
+                method: { in: [PaymentMethod.VNPAY] },
                 expiresAt: { lt: now },
                 requestPayload: { equals: Prisma.DbNull }
             },

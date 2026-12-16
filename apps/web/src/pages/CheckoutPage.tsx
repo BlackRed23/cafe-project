@@ -7,7 +7,6 @@ import type { PaymentMethod } from "../types/order.types";
 import type { Product } from "../types/product.types";
 import { formatCurrency } from "../utils/formatCurrency";
 import { detectShippingZone, calculateShippingFee, getZoneLabel, FREE_SHIPPING_THRESHOLD } from "../utils/shipping";
-import { STORE_BANK_INFO } from "../utils/payment";
 import { Button } from "../components/common/Button";
 import { ArrowLeft, ShoppingBag, Sparkles, AlertCircle, User, Phone, MapPin, MessageSquare, CreditCard, Truck, Gift } from "lucide-react";
 import { useToast } from "../contexts/ToastContext";
@@ -25,12 +24,6 @@ const PAYMENT_OPTIONS: Array<{
     badge: "COD",
   },
   {
-    method: "BANK_TRANSFER",
-    title: "Chuyển khoản ngân hàng",
-    desc: `Chuyển khoản tới ${STORE_BANK_INFO.bankName} - STK ${STORE_BANK_INFO.accountNo} (${STORE_BANK_INFO.accountName}).`,
-    badge: "24/7",
-  },
-  {
     method: "VNPAY",
     title: "Cổng thanh toán VNPay",
     desc: "Thanh toán qua thẻ ATM nội địa, tài khoản ngân hàng hoặc VNPay QR.",
@@ -39,6 +32,19 @@ const PAYMENT_OPTIONS: Array<{
 ];
 
 type AdministrativeArea = { code: number; name: string };
+type CheckoutField =
+  | "shippingName"
+  | "shippingPhone"
+  | "province"
+  | "district"
+  | "ward"
+  | "address"
+  | "note";
+type FieldErrors = Partial<Record<CheckoutField, string>>;
+
+const VN_PHONE_REGEX = /^(0|\+84)(3|5|7|8|9)\d{8}$/;
+const HAS_LETTER_REGEX = /\p{L}/u;
+const normalizePhone = (value: string) => value.replace(/[\s.-]+/g, "").trim();
 
 export const CheckoutPage: React.FC = () => {
   const { items, totalAmount: subtotal, clearCart } = useCart();
@@ -59,41 +65,81 @@ export const CheckoutPage: React.FC = () => {
   const [selectedProvinceCode, setSelectedProvinceCode] = useState<number | "">("");
   const [selectedDistrictCode, setSelectedDistrictCode] = useState<number | "">("");
   const [selectedWardCode, setSelectedWardCode] = useState<number | "">("");
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [locationReloadKey, setLocationReloadKey] = useState(0);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+
+  const clearFieldError = (field: CheckoutField) => {
+    setFieldErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev));
+  };
 
   useEffect(() => {
-    fetch("https://provinces.open-api.vn/api/p/")
-      .then((res) => res.json())
-      .then((data) => setProvinces(data))
-      .catch(console.error);
-  }, []);
+    const request = new AbortController();
+    fetch("https://provinces.open-api.vn/api/p/", { signal: request.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data: AdministrativeArea[]) => {
+        if (!request.signal.aborted) {
+          setProvinces(Array.isArray(data) ? data : []);
+          setLocationError(null);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!request.signal.aborted) {
+          console.error(error);
+          setLocationError("Không thể tải danh sách Tỉnh / Thành phố. Vui lòng thử lại.");
+        }
+      });
+    return () => request.abort();
+  }, [locationReloadKey]);
 
   useEffect(() => {
     if (!selectedProvinceCode) return;
     const request = new AbortController();
     fetch(`https://provinces.open-api.vn/api/p/${selectedProvinceCode}?depth=2`, { signal: request.signal })
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then((data: { districts?: AdministrativeArea[] }) => {
-        if (!request.signal.aborted) setDistricts(data.districts || []);
+        if (!request.signal.aborted) {
+          setDistricts(data.districts || []);
+          setLocationError(null);
+        }
       })
       .catch((error: unknown) => {
-        if (!request.signal.aborted) console.error(error);
+        if (!request.signal.aborted) {
+          console.error(error);
+          setLocationError("Không thể tải danh sách Quận / Huyện. Vui lòng thử lại.");
+        }
       });
     return () => request.abort();
-  }, [selectedProvinceCode]);
+  }, [selectedProvinceCode, locationReloadKey]);
 
   useEffect(() => {
     if (!selectedDistrictCode) return;
     const request = new AbortController();
     fetch(`https://provinces.open-api.vn/api/d/${selectedDistrictCode}?depth=2`, { signal: request.signal })
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then((data: { wards?: AdministrativeArea[] }) => {
-        if (!request.signal.aborted) setWards(data.wards || []);
+        if (!request.signal.aborted) {
+          setWards(data.wards || []);
+          setLocationError(null);
+        }
       })
       .catch((error: unknown) => {
-        if (!request.signal.aborted) console.error(error);
+        if (!request.signal.aborted) {
+          console.error(error);
+          setLocationError("Không thể tải danh sách Phường / Xã. Vui lòng thử lại.");
+        }
       });
     return () => request.abort();
-  }, [selectedDistrictCode]);
+  }, [selectedDistrictCode, locationReloadKey]);
 
   const provinceName = useMemo(
     () => provinces.find((p) => p.code === selectedProvinceCode)?.name || "",
@@ -134,20 +180,51 @@ export const CheckoutPage: React.FC = () => {
       return;
     }
 
-    if (!shippingName.trim()) {
-      toast.warning("Vui lòng nhập họ tên người nhận.");
+    const trimmedName = shippingName.trim();
+    const cleanedPhone = normalizePhone(shippingPhone);
+    const trimmedAddress = address.trim();
+    const trimmedNote = note.trim();
+    const nextErrors: FieldErrors = {};
+
+    if (!trimmedName) {
+      nextErrors.shippingName = "Vui lòng nhập họ tên người nhận.";
+    } else if (trimmedName.length < 2 || trimmedName.length > 100 || !HAS_LETTER_REGEX.test(trimmedName)) {
+      nextErrors.shippingName = "Họ tên phải từ 2 đến 100 ký tự và chứa chữ cái hợp lệ.";
+    }
+
+    if (!cleanedPhone) {
+      nextErrors.shippingPhone = "Vui lòng nhập số điện thoại người nhận.";
+    } else if (!VN_PHONE_REGEX.test(cleanedPhone)) {
+      nextErrors.shippingPhone = "Số điện thoại không hợp lệ (ví dụ: 0901234567 hoặc +84901234567).";
+    }
+
+    if (!selectedProvinceCode || !provinceName) {
+      nextErrors.province = "Vui lòng chọn Tỉnh / Thành phố.";
+    }
+    if (!selectedDistrictCode || !districtName) {
+      nextErrors.district = "Vui lòng chọn Quận / Huyện.";
+    }
+    if (!selectedWardCode || !wardName) {
+      nextErrors.ward = "Vui lòng chọn Phường / Xã.";
+    }
+    if (!trimmedAddress) {
+      nextErrors.address = "Vui lòng nhập địa chỉ cụ thể (số nhà, tên đường...).";
+    } else if (trimmedAddress.length < 3 || trimmedAddress.length > 250) {
+      nextErrors.address = "Địa chỉ cụ thể phải từ 3 đến 250 ký tự.";
+    }
+
+    if (trimmedNote.length > 500) {
+      nextErrors.note = "Ghi chú tối đa 500 ký tự.";
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      const firstError = Object.values(nextErrors).find(Boolean);
+      if (firstError) toast.warning(firstError);
       return;
     }
 
-    if (!shippingPhone.trim()) {
-      toast.warning("Vui lòng nhập số điện thoại người nhận.");
-      return;
-    }
-
-    if (!shippingAddress.trim()) {
-      toast.warning("Vui lòng nhập địa chỉ giao hàng.");
-      return;
-    }
+    setFieldErrors({});
 
     if (items.some((item) => !getCartProductId(item))) {
       toast.warning("Sản phẩm trong giỏ hàng không hợp lệ.");
@@ -167,11 +244,11 @@ export const CheckoutPage: React.FC = () => {
         productId: getCartProductId(item),
         quantity: Number(item.quantity),
       })),
-      shippingName: shippingName.trim(),
-      shippingPhone: shippingPhone.trim(),
-      shippingAddress: shippingAddress.trim(),
+      shippingName: trimmedName,
+      shippingPhone: cleanedPhone,
+      shippingAddress: [trimmedAddress, wardName, districtName, provinceName].filter(Boolean).join(", "),
       paymentMethod,
-      note: note.trim() || undefined,
+      note: trimmedNote || undefined,
     };
 
     try {
@@ -253,6 +330,7 @@ export const CheckoutPage: React.FC = () => {
           {/* Left Form */}
           <form
             onSubmit={handleSubmit}
+            noValidate
             className="lg:col-span-2 bg-white border border-amber-900/5 rounded-3xl p-6 sm:p-10 shadow-xl space-y-8"
           >
             {apiError && (
@@ -277,11 +355,23 @@ export const CheckoutPage: React.FC = () => {
                 <input
                   type="text"
                   required
+                  maxLength={100}
+                  aria-invalid={Boolean(fieldErrors.shippingName)}
                   placeholder="Nguyễn Văn A"
                   value={shippingName}
-                  onChange={(e) => setShippingName(e.target.value)}
-                  className="block w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-50 placeholder-slate-400 text-slate-900"
+                  onChange={(e) => {
+                    setShippingName(e.target.value);
+                    clearFieldError("shippingName");
+                  }}
+                  className={`block w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none transition placeholder-slate-400 text-slate-900 ${
+                    fieldErrors.shippingName
+                      ? "border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-50"
+                      : "border-slate-200 focus:border-amber-700 focus:ring-2 focus:ring-amber-50"
+                  }`}
                 />
+                {fieldErrors.shippingName && (
+                  <p role="alert" className="mt-1 text-xs text-rose-600">{fieldErrors.shippingName}</p>
+                )}
               </div>
 
               {/* Phone */}
@@ -293,11 +383,23 @@ export const CheckoutPage: React.FC = () => {
                 <input
                   type="tel"
                   required
+                  maxLength={20}
+                  aria-invalid={Boolean(fieldErrors.shippingPhone)}
                   placeholder="0901 234 567"
                   value={shippingPhone}
-                  onChange={(e) => setShippingPhone(e.target.value)}
-                  className="block w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-50 placeholder-slate-400 text-slate-900"
+                  onChange={(e) => {
+                    setShippingPhone(e.target.value);
+                    clearFieldError("shippingPhone");
+                  }}
+                  className={`block w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none transition placeholder-slate-400 text-slate-900 ${
+                    fieldErrors.shippingPhone
+                      ? "border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-50"
+                      : "border-slate-200 focus:border-amber-700 focus:ring-2 focus:ring-amber-50"
+                  }`}
                 />
+                {fieldErrors.shippingPhone && (
+                  <p role="alert" className="mt-1 text-xs text-rose-600">{fieldErrors.shippingPhone}</p>
+                )}
               </div>
 
               {/* Address */}
@@ -306,69 +408,133 @@ export const CheckoutPage: React.FC = () => {
                   <MapPin size={14} className="text-amber-700" />
                   Địa chỉ giao hàng <span className="text-rose-500">*</span>
                 </label>
+                {locationError && (
+                  <div role="alert" className="p-3 bg-amber-50 border border-amber-200 text-amber-900 text-xs rounded-xl flex items-center justify-between gap-2">
+                    <span>{locationError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setLocationReloadKey((k) => k + 1)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-700 text-white font-semibold hover:bg-amber-800 shrink-0"
+                    >
+                      Thử lại
+                    </button>
+                  </div>
+                )}
                 <div className="grid gap-3">
-                  <select
-                    required
-                    value={selectedProvinceCode}
-                    onChange={(e) => {
-                      setSelectedProvinceCode(Number(e.target.value) || "");
-                      setSelectedDistrictCode("");
-                      setSelectedWardCode("");
-                      setDistricts([]);
-                      setWards([]);
-                    }}
-                    className="block w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-50 text-slate-900 bg-white disabled:opacity-50"
-                  >
-                    <option value="">Chọn Tỉnh / Thành phố</option>
-                    {provinces.map((p) => (
-                      <option key={p.code} value={p.code}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div>
+                    <select
+                      required
+                      aria-invalid={Boolean(fieldErrors.province)}
+                      value={selectedProvinceCode}
+                      onChange={(e) => {
+                        setSelectedProvinceCode(Number(e.target.value) || "");
+                        setSelectedDistrictCode("");
+                        setSelectedWardCode("");
+                        setDistricts([]);
+                        setWards([]);
+                        clearFieldError("province");
+                        clearFieldError("district");
+                        clearFieldError("ward");
+                      }}
+                      className={`block w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none transition text-slate-900 bg-white disabled:opacity-50 ${
+                        fieldErrors.province
+                          ? "border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-50"
+                          : "border-slate-200 focus:border-amber-700 focus:ring-2 focus:ring-amber-50"
+                      }`}
+                    >
+                      <option value="">Chọn Tỉnh / Thành phố</option>
+                      {provinces.map((p) => (
+                        <option key={p.code} value={p.code}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                    {fieldErrors.province && (
+                      <p role="alert" className="mt-1 text-xs text-rose-600">{fieldErrors.province}</p>
+                    )}
+                  </div>
 
-                  <select
-                    required
-                    value={selectedDistrictCode}
-                    onChange={(e) => {
-                      setSelectedDistrictCode(Number(e.target.value) || "");
-                      setSelectedWardCode("");
-                      setWards([]);
-                    }}
-                    disabled={!selectedProvinceCode || districts.length === 0}
-                    className="block w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-50 text-slate-900 bg-white disabled:opacity-50"
-                  >
-                    <option value="">Chọn Quận / Huyện</option>
-                    {districts.map((d) => (
-                      <option key={d.code} value={d.code}>
-                        {d.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div>
+                    <select
+                      required
+                      aria-invalid={Boolean(fieldErrors.district)}
+                      value={selectedDistrictCode}
+                      onChange={(e) => {
+                        setSelectedDistrictCode(Number(e.target.value) || "");
+                        setSelectedWardCode("");
+                        setWards([]);
+                        clearFieldError("district");
+                        clearFieldError("ward");
+                      }}
+                      disabled={!selectedProvinceCode || districts.length === 0}
+                      className={`block w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none transition text-slate-900 bg-white disabled:opacity-50 ${
+                        fieldErrors.district
+                          ? "border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-50"
+                          : "border-slate-200 focus:border-amber-700 focus:ring-2 focus:ring-amber-50"
+                      }`}
+                    >
+                      <option value="">Chọn Quận / Huyện</option>
+                      {districts.map((d) => (
+                        <option key={d.code} value={d.code}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                    {fieldErrors.district && (
+                      <p role="alert" className="mt-1 text-xs text-rose-600">{fieldErrors.district}</p>
+                    )}
+                  </div>
 
-                  <select
-                    required
-                    value={selectedWardCode}
-                    onChange={(e) => setSelectedWardCode(Number(e.target.value) || "")}
-                    disabled={!selectedDistrictCode || wards.length === 0}
-                    className="block w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-50 text-slate-900 bg-white disabled:opacity-50"
-                  >
-                    <option value="">Chọn Phường / Xã</option>
-                    {wards.map((w) => (
-                      <option key={w.code} value={w.code}>
-                        {w.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div>
+                    <select
+                      required
+                      aria-invalid={Boolean(fieldErrors.ward)}
+                      value={selectedWardCode}
+                      onChange={(e) => {
+                        setSelectedWardCode(Number(e.target.value) || "");
+                        clearFieldError("ward");
+                      }}
+                      disabled={!selectedDistrictCode || wards.length === 0}
+                      className={`block w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none transition text-slate-900 bg-white disabled:opacity-50 ${
+                        fieldErrors.ward
+                          ? "border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-50"
+                          : "border-slate-200 focus:border-amber-700 focus:ring-2 focus:ring-amber-50"
+                      }`}
+                    >
+                      <option value="">Chọn Phường / Xã</option>
+                      {wards.map((w) => (
+                        <option key={w.code} value={w.code}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
+                    {fieldErrors.ward && (
+                      <p role="alert" className="mt-1 text-xs text-rose-600">{fieldErrors.ward}</p>
+                    )}
+                  </div>
 
-                  <input
-                    type="text"
-                    required
-                    placeholder="Địa chỉ cụ thể (Số nhà, tên đường...)"
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
-                    className="block w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-50 placeholder-slate-400 text-slate-900"
-                  />
+                  <div>
+                    <input
+                      type="text"
+                      required
+                      maxLength={250}
+                      aria-invalid={Boolean(fieldErrors.address)}
+                      placeholder="Địa chỉ cụ thể (Số nhà, tên đường...)"
+                      value={address}
+                      onChange={(e) => {
+                        setAddress(e.target.value);
+                        clearFieldError("address");
+                      }}
+                      className={`block w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none transition placeholder-slate-400 text-slate-900 ${
+                        fieldErrors.address
+                          ? "border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-50"
+                          : "border-slate-200 focus:border-amber-700 focus:ring-2 focus:ring-amber-50"
+                      }`}
+                    />
+                    {fieldErrors.address && (
+                      <p role="alert" className="mt-1 text-xs text-rose-600">{fieldErrors.address}</p>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -380,11 +546,23 @@ export const CheckoutPage: React.FC = () => {
                 </label>
                 <textarea
                   rows={2}
+                  maxLength={500}
+                  aria-invalid={Boolean(fieldErrors.note)}
                   placeholder="Giao giờ hành chính, gọi điện trước khi giao..."
                   value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  className="block w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none transition focus:border-amber-700 focus:ring-2 focus:ring-amber-50 placeholder-slate-400 text-slate-900"
+                  onChange={(e) => {
+                    setNote(e.target.value);
+                    clearFieldError("note");
+                  }}
+                  className={`block w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none transition placeholder-slate-400 text-slate-900 ${
+                    fieldErrors.note
+                      ? "border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-50"
+                      : "border-slate-200 focus:border-amber-700 focus:ring-2 focus:ring-amber-50"
+                  }`}
                 />
+                {fieldErrors.note && (
+                  <p role="alert" className="mt-1 text-xs text-rose-600">{fieldErrors.note}</p>
+                )}
               </div>
             </div>
 
