@@ -1,13 +1,13 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
+const registry = require('./regression-manifest.cjs');
 const {pathToFileURL} = require('node:url');
 const {spawnSync} = require('node:child_process');
 const source = path.resolve(__dirname,'../..');
 const root = path.resolve(process.env.CAFE_TEST_SOURCE_ROOT || source);
 const testAssets = process.env.CAFE_TEST_SOURCE_ROOT ? root : path.join(root,'testing');
-const manifest = JSON.parse(fs.readFileSync(path.join(testAssets,'manifests/regression.json'),'utf8'));
+const manifest = registry.load(root,path.join(testAssets,'manifests/regression.json'));
 const tier = process.argv[2] || 'full';
 if (!['smoke','core','module','pr','full','security','mock'].includes(tier)) throw Error('Unknown tier: '+tier);
 const known = new Set(manifest.suites.flatMap(s=>s.modules));
@@ -37,11 +37,6 @@ const selected = manifest.suites.filter(s => tier==='full' ||
   ((tier==='module'||tier==='pr') && s.modules.some(m=>modules.includes(m))) ||
   s.tiers.includes(tier==='pr'?'core':tier) && tier!=='module');
 if (!selected.length) throw Error('Empty selection');
-const current = ['api','agent','web'].flatMap(app=>fs.readdirSync(path.join(root,'apps',app,'tests')).filter(f=>f.endsWith('.test.cjs')).map(f=>`apps/${app}/tests/${f}`)).sort();
-if (JSON.stringify(current)!==JSON.stringify(manifest.suites.map(s=>s.file).sort())) throw Error('Suite inventory drift');
-for (const s of manifest.suites) {
-  if (crypto.createHash('sha256').update(fs.readFileSync(path.join(root,s.file))).digest('hex')!==s.sha256) throw Error('Test bytes changed: '+s.file);
-}
 console.log(JSON.stringify({tier, suites:selected.length, modules:[...new Set(modules)]}));
 if (process.argv.includes('--list')) {
   console.log(JSON.stringify(selected.map(s=>s.file)));

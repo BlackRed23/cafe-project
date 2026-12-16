@@ -4,6 +4,8 @@
   "scripts": {
     "verify": "node scripts/ci/local-quality.cjs verify",
     "test": "node scripts/ci/run-regression.cjs full",
+    "test:manifest:check": "node scripts/ci/regression-manifest.cjs check",
+    "test:manifest:sync": "node scripts/ci/regression-manifest.cjs sync",
     "test:mock": "node scripts/ci/run-regression.cjs mock",
     "test:smoke": "node scripts/ci/run-regression.cjs smoke",
     "test:core": "node scripts/ci/run-regression.cjs core",

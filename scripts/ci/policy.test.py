@@ -32,6 +32,10 @@ class CIPolicyTests(unittest.TestCase):
                          {"CI_ENABLE_AZURE_DEPLOY", "CI_PUBLIC_API_URL"})
 
     def test_full_regression_and_security_gate(self):
+        steps = job("test", "security")
+        self.assertLess(steps.index("actions/checkout"), steps.index("npm run test:manifest:check"))
+        self.assertLess(steps.index("npm run test:manifest:check"), steps.index("npm ci"))
+        self.assertNotIn("test:manifest:sync", WORKFLOW)
         regression = job("test", "security")
         security = job("security", "docker")
         evidence = job("main-release-evidence", "production-release-gate")

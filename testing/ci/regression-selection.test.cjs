@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {createHash} = require('node:crypto');
+const {hash} = require('../../scripts/ci/regression-manifest.cjs');
 const {spawnSync} = require('node:child_process');
 const source = process.env.CAFE_PROJECT_ROOT || path.resolve(__dirname,'../..');
 function fixture(t) {
@@ -14,10 +14,11 @@ function fixture(t) {
     const file=`apps/${app}/tests/${app}.test.cjs`;
     fs.mkdirSync(path.dirname(path.join(root,file)),{recursive:true});
     fs.writeFileSync(path.join(root,file),'// unchanged assertions');
-    return {file,sha256:createHash('sha256').update('// unchanged assertions').digest('hex'),tiers:i===0?['smoke','core','module','full']:['module','full'],modules:[i===0?'auth':i===1?'agent':'ui']};
+    return {file,sha256:hash('// unchanged assertions'),tiers:i===0?['smoke','core','module','full']:['module','full'],modules:[i===0?'auth':i===1?'agent':'ui'],
+      runtimeCaseCount:1,reason:'fixture',cases:[{id:app,title:app,line:1}],declarations:[{line:1,title:app,dynamic:false}]};
   });
   fs.mkdirSync(path.join(root,'manifests'));
-  fs.writeFileSync(path.join(root,'manifests/regression.json'),JSON.stringify({suites}));
+  fs.writeFileSync(path.join(root,'manifests/regression.json'),JSON.stringify({suites,runtimeCaseCount:suites.length}));
   return {root,suites,run:(tier,env={})=>spawnSync(process.execPath,[path.join(source,'scripts/ci/run-regression.cjs'),tier,'--list'],{encoding:'utf8',env:{...process.env,CAFE_TEST_SOURCE_ROOT:root,...env}})};
 }
 test('smoke selects designated suite; full preserves every suite',t=>{
@@ -55,9 +56,9 @@ function execute(t,{skip=false,wrongCount=false}={}) {
   for(const [i,s] of f.suites.entries()) {
     const code=`require('node:test')('case ${i}',{skip:${skip&&i===1}},()=>require('node:assert/strict').equal(2+2,4));`;
     fs.writeFileSync(path.join(f.root,s.file),code);
-    s.sha256=createHash('sha256').update(code).digest('hex');s.runtimeCaseCount=wrongCount?2:1;
+    s.sha256=hash(code);s.runtimeCaseCount=wrongCount?2:1;
   }
-  fs.writeFileSync(path.join(f.root,'manifests/regression.json'),JSON.stringify({suites:f.suites}));
+  fs.writeFileSync(path.join(f.root,'manifests/regression.json'),JSON.stringify({suites:f.suites,runtimeCaseCount:wrongCount?6:3}));
   fs.mkdirSync(path.join(f.root,'ci'));
   fs.copyFileSync(path.join(__dirname,'case-reporter.cjs'),path.join(f.root,'ci/case-reporter.cjs'));
   const env={...process.env,CAFE_TEST_SOURCE_ROOT:f.root};
@@ -71,3 +72,77 @@ test('exclusive restart batch and normal batch both contribute every case',t=>{
 });
 test('skipped assertion fails the aggregate gate despite Node exit zero',t=>{const r=execute(t,{skip:true});assert.notEqual(r.status,0);const summary=JSON.parse(r.stdout.trim().split('\n').at(-1)).summary;assert.equal(summary.counts.skipped,1);assert.equal(summary.success,false);});
 test('runtime case count drift fails the aggregate gate',t=>{const r=execute(t,{wrongCount:true});assert.notEqual(r.status,0);assert.equal(JSON.parse(r.stdout.trim().split('\n').at(-1)).summary.counts.tests,3);});
+
+function isolatedRegistry(t) {
+  const {root,suites} = fixture(t);
+  const file = path.join(root,'testing/manifests/regression.json');
+  const script = path.join(root,'scripts/ci/regression-manifest.cjs');
+  fs.mkdirSync(path.dirname(script),{recursive:true});
+  fs.copyFileSync(path.join(source,'scripts/ci/regression-manifest.cjs'),script);
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  const save = () => fs.writeFileSync(file,JSON.stringify({suites,runtimeCaseCount:suites.length},null,2)+'\n');
+  save();
+  const env = {...process.env};
+  for (const key of Object.keys(env)) if (key.startsWith('GIT_') || key==='CI') delete env[key];
+  const run = (...args) => spawnSync(process.execPath,[script,...args],{cwd:root,encoding:'utf8',env});
+  const git = (...args) => {
+    const r = spawnSync('git',args,{cwd:root,encoding:'utf8',env});
+    assert.equal(r.status,0,r.stderr);
+  };
+  return {root,suites,file,save,run,git,env};
+}
+
+test('registry reports all drift without repair and limits approval to named suites',t=>{
+  const {root,suites,file,run,env} = isolatedRegistry(t);
+  const original = fs.readFileSync(file);
+  const [a,b] = suites;
+  fs.appendFileSync(path.join(root,a.file),'\r\n');
+  assert.match(run('sync','--approve',a.file).stderr,/CRLF/);
+  for (const s of [a,b]) fs.writeFileSync(path.join(root,s.file),'// reviewed\n');
+  const check = run('check');
+  assert.notEqual(check.status,0);
+  for (const s of [a,b]) assert.ok(check.stderr.includes(s.file+' expected '+s.sha256+' actual '));
+  assert.equal(run('sync','--dry-run',a.file).status,0);
+  assert.notEqual(run('sync','--approve').status,0);
+  env.CI='true';
+  assert.notEqual(run('sync','--approve',a.file).status,0);
+  assert.deepEqual(fs.readFileSync(file),original);
+  delete env.CI;
+  assert.equal(run('sync','--approve',a.file).status,0);
+  a.sha256=hash(fs.readFileSync(path.join(root,a.file)));
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)).suites,suites);
+  assert.notEqual(run('check').status,0);
+  assert.equal(run('sync','--approve',b.file).status,0);
+  assert.equal(run('check').status,0);
+});
+
+test('inventory and metadata defects block even targeted approval',t=>{
+  const {root,suites,save,run} = isolatedRegistry(t);
+  fs.unlinkSync(path.join(root,suites[0].file));
+  fs.appendFileSync(path.join(root,suites[1].file),'changed');
+  suites[2].tiers=[];
+  suites.push(suites[2]);
+  save();
+  const r=run('sync','--approve',suites[1].file);
+  assert.notEqual(r.status,0);
+  for (const message of ['missing','Invalid metadata','Duplicate suite']) assert.ok(r.stderr.includes(message));
+});
+
+test('index check reads staged blobs even when working tree is consistent',t=>{
+  const {git,root,suites,run} = isolatedRegistry(t);
+  git('init','--quiet');
+  git('config','core.autocrlf','false');
+  git('add','apps','testing');
+  assert.equal(run('check','--index').status,0);
+  const a=suites[0].file;
+  fs.appendFileSync(path.join(root,a),'changed');
+  git('add',a);
+  assert.equal(run('sync','--approve',a).status,0);
+  assert.match(run('check','--index').stderr,/Test bytes changed/);
+  git('add','testing');
+  assert.equal(run('check','--index').status,0);
+  fs.appendFileSync(path.join(root,a),'again');
+  assert.equal(run('sync','--approve',a).status,0);
+  git('add','testing');
+  assert.match(run('check','--index').stderr,/Test bytes changed/);
+});
