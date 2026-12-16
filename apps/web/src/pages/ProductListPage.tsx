@@ -1,12 +1,10 @@
 import { schedulePageLoad } from "../utils/schedulePageLoad";
 import React, { useState, useEffect } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { productsApi } from "../api/products.api";
 import type { Product } from "../types/product.types";
-import { useCart } from "../contexts/CartContext";
 import { ProductCard } from "../features/storefront/ProductCard";
 import { Loading } from "../components/common/Loading";
-import { useAuth } from "../contexts/AuthContext";
 import { EmptyState } from "../components/common/EmptyState";
 import { Search, Sparkles, ChevronLeft, ChevronRight, SlidersHorizontal } from "lucide-react";
 
@@ -39,11 +37,8 @@ export const ProductListPage: React.FC = () => {
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const { addToCart, items } = useCart();
   const toast = useToast();
-  const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
 
   const fetchData = async () => {
     try {
@@ -75,27 +70,14 @@ export const ProductListPage: React.FC = () => {
   }, []);
 
   const handleAddToCart = (product: Product) => {
-    if (!isAuthenticated) {
-      toast.warning("Vui lòng đăng nhập để thêm sản phẩm vào giỏ hàng!");
-      navigate("/login", { state: { returnUrl: location.pathname } });
-      return;
-    }
-
     const stockQuantity = product.inventory?.quantity ?? 0;
-    const cartQuantity = items.find(item => item.product.id === product.id)?.quantity || 0;
-    const availableQuantity = stockQuantity - cartQuantity;
 
-    if (availableQuantity <= 0) {
-      toast.warning(
-        `Chỉ còn lại ${availableQuantity} ${product.unit || "hộp"} (bạn đã có ${cartQuantity} trong giỏ).`
-      );
+    if (stockQuantity <= 0) {
+      toast.warning("Sản phẩm hiện đã hết hàng.");
       return;
     }
 
-    const didAdd = addToCart(product, 1);
-    if (!didAdd) {
-      toast.warning(`Chỉ còn ${availableQuantity} ${product.unit || "hộp"} có thể thêm vào giỏ.`);
-    }
+    navigate(`/products/${product.id}`);
   };
 
   // Filter and Sort Logic
