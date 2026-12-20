@@ -10,6 +10,7 @@ import { ArrowLeft, ShoppingCart, AlertCircle, Sparkles, BookOpen, Clock, Globe,
 import { useToast } from "../contexts/ToastContext";
 import { useAuth } from "../contexts/AuthContext";
 import { isProductOutOfStock } from "../utils/productStock";
+import { ProductReviewsSection } from "../features/review/ProductReviewsSection";
 
 export const ProductDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -48,7 +49,7 @@ export const ProductDetailPage: React.FC = () => {
     if (isNaN(num) || num < 1) {
       num = 1;
     }
-    
+
     // Check inventory stock if available
     const maxQty = product?.inventory?.quantity;
     const cartQuantity = items.find(item => item.product.id === product?.id)?.quantity || 0;
@@ -63,7 +64,7 @@ export const ProductDetailPage: React.FC = () => {
         toast.warning(`Chỉ còn lại ${availableQuantity} ${product?.unit || "hộp"} có thể thêm (đã có ${cartQuantity} trong giỏ).`);
       }
     }
-    
+
     setQuantity(num);
   };
 
@@ -283,11 +284,10 @@ export const ProductDetailPage: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-2 py-2 font-semibold text-sm transition-colors whitespace-nowrap ${
-                    isActive
-                      ? "text-[var(--sf-ink)] underline underline-offset-8 decoration-[var(--sf-green)]"
-                      : "text-[var(--sf-muted)] hover:text-[var(--sf-ink)]"
-                  }`}
+                  className={`inline-flex items-center gap-2 py-2 font-semibold text-sm transition-colors whitespace-nowrap ${isActive
+                    ? "text-[var(--sf-ink)] underline underline-offset-8 decoration-[var(--sf-green)]"
+                    : "text-[var(--sf-muted)] hover:text-[var(--sf-ink)]"
+                    }`}
                 >
                   {tab.icon}
                   <span>{tab.label}</span>
@@ -378,6 +378,9 @@ export const ProductDetailPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Product Reviews */}
+      <ProductReviewsSection productId={product.id} />
     </div>
   );
 };
