@@ -54,7 +54,6 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }
           )}
           <div className="mt-3 flex items-baseline gap-1">
             <span className="text-sm font-black text-amber-300">{formatCurrency(product.price)}</span>
-            <span className="text-[10px] text-white/70">/ {product.unit || "hộp"}</span>
           </div>
           <span className="mt-3 text-[10px] font-bold uppercase tracking-widest text-amber-300 flex items-center gap-1.5">
             <Eye size={12} />
@@ -75,9 +74,6 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }
           <div className="flex flex-wrap items-baseline gap-x-1.5 mt-1 min-w-0">
             <span className="text-lg font-black text-amber-850">
               {formatCurrency(product.price)}
-            </span>
-            <span className="text-xs text-[var(--sf-muted)] font-light">
-              / {product.unit || "hộp"}
             </span>
           </div>
         </div>
