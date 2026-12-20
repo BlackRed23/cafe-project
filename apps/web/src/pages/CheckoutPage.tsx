@@ -8,28 +8,30 @@ import type { Product } from "../types/product.types";
 import { formatCurrency } from "../utils/formatCurrency";
 import { detectShippingZone, calculateShippingFee, getZoneLabel, FREE_SHIPPING_THRESHOLD } from "../utils/shipping";
 import { Button } from "../components/common/Button";
+import { VietQrPaymentPanel } from "../features/payment/VietQrPaymentPanel";
 import { ArrowLeft, ShoppingBag, Sparkles, AlertCircle, User, Phone, MapPin, MessageSquare, CreditCard, Truck, Gift } from "lucide-react";
 import { useToast } from "../contexts/ToastContext";
 
-const PAYMENT_OPTIONS: Array<{
+type PaymentOption = {
   method: PaymentMethod;
   title: string;
   desc: string;
   badge: string;
-}> = [
-  {
-    method: "CASH",
-    title: "Tiền mặt khi nhận hàng (CASH)",
-    desc: "Thanh toán trực tiếp cho nhân viên giao hàng khi nhận được sản phẩm.",
-    badge: "COD",
-  },
-  {
-    method: "VNPAY",
-    title: "Cổng thanh toán VNPay",
-    desc: "Thanh toán qua thẻ ATM nội địa, tài khoản ngân hàng hoặc VNPay QR.",
-    badge: "Online",
-  },
-];
+};
+
+const CASH_PAYMENT_OPTION: PaymentOption = {
+  method: "CASH",
+  title: "Tiền mặt khi nhận hàng (CASH)",
+  desc: "Thanh toán trực tiếp cho nhân viên giao hàng khi nhận được sản phẩm.",
+  badge: "COD",
+};
+
+const VIETQR_PAYMENT_OPTION: PaymentOption = {
+  method: "VIET_QR",
+  title: "Chuyển khoản VietQR",
+  desc: "Quét mã QR ngân hàng ngay trong trang, hệ thống tự động xác nhận thanh toán.",
+  badge: "Tự động",
+};
 
 type AdministrativeArea = { code: number; name: string };
 type CheckoutField =
@@ -56,6 +58,34 @@ export const CheckoutPage: React.FC = () => {
   const [address, setAddress] = useState("");
   const [note, setNote] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
+  const [vietqrEnabled, setVietqrEnabled] = useState(false);
+  const [vietQrOrderId, setVietQrOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    paymentsApi
+      .getVietQrConfig()
+      .then((cfg) => {
+        if (!active) return;
+        const ready =
+          Boolean(cfg.enabled) &&
+          Boolean(cfg.bankName?.trim()) &&
+          Boolean(cfg.accountNumber?.trim()) &&
+          Boolean(cfg.accountName?.trim());
+        setVietqrEnabled(ready);
+      })
+      .catch(() => {
+        if (active) setVietqrEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const paymentOptions = useMemo(
+    () => (vietqrEnabled ? [CASH_PAYMENT_OPTION, VIETQR_PAYMENT_OPTION] : [CASH_PAYMENT_OPTION]),
+    [vietqrEnabled]
+  );
 
   // Location states
   const [provinces, setProvinces] = useState<AdministrativeArea[]>([]);
@@ -255,21 +285,10 @@ export const CheckoutPage: React.FC = () => {
       const createdOrder = await ordersApi.createOrder(payload);
       clearCart();
 
-      if (paymentMethod === "VNPAY") {
-        try {
-          toast.info(`Đang chuyển hướng sang cổng thanh toán ${paymentMethod}...`);
-          const paymentRes = await paymentsApi.createPaymentUrl(createdOrder.id, paymentMethod);
-          window.location.assign(paymentRes.payUrl);
-          return;
-        } catch (payErr) {
-          const payMsg = getOrderErrorMessage(
-            payErr,
-            "Đã tạo đơn hàng nhưng chưa thể kết nối cổng thanh toán. Bạn có thể bấm Thanh toán lại trong Đơn hàng của tôi."
-          );
-          toast.error(payMsg);
-          navigate("/my-orders");
-          return;
-        }
+      if (paymentMethod === "VIET_QR") {
+        setVietQrOrderId(createdOrder.id);
+        toast.success("Tạo đơn hàng thành công. Vui lòng quét mã VietQR để hoàn tất thanh toán.");
+        return;
       }
 
       toast.success("Tạo đơn hàng thành công.");
@@ -282,6 +301,37 @@ export const CheckoutPage: React.FC = () => {
       setIsLoading(false);
     }
   };
+
+  if (vietQrOrderId) {
+    return (
+      <div className="flex flex-col gap-10 pb-24">
+        <section className="relative bg-[#1e130e] text-white py-14 px-4 text-center overflow-hidden">
+          <div
+            className="absolute inset-0 opacity-10 mix-blend-overlay bg-cover bg-center"
+            style={{ backgroundImage: "url('/images/page-header-bg.jpg')" }}
+          ></div>
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full relative z-10 flex flex-col items-center gap-2">
+            <span className="text-[#c49b76] text-xs font-bold uppercase tracking-widest flex items-center gap-1">
+              <Sparkles size={12} /> Chuyển khoản ngân hàng
+            </span>
+            <h1 className="text-3xl sm:text-4xl font-extrabold font-serif">
+              Thanh Toán VietQR
+            </h1>
+            <p className="text-sm text-amber-200/60 font-light max-w-md">
+              Quét mã QR ngay tại đây, hệ thống sẽ tự động xác nhận ngay khi nhận được tiền
+            </p>
+          </div>
+        </section>
+
+        <div className="max-w-3xl w-full mx-auto px-4 sm:px-6 lg:px-8">
+          <VietQrPaymentPanel
+            orderId={vietQrOrderId}
+            onViewOrders={() => navigate("/my-orders")}
+          />
+        </div>
+      </div>
+    );
+  }
 
   if (items.length === 0) {
     return (
@@ -572,7 +622,7 @@ export const CheckoutPage: React.FC = () => {
                 <CreditCard size={20} className="text-amber-800" /> Phương thức thanh toán
               </h3>
               <div className="grid sm:grid-cols-2 gap-3.5">
-                {PAYMENT_OPTIONS.map((opt) => {
+                {paymentOptions.map((opt) => {
                   const selected = paymentMethod === opt.method;
                   return (
                     <label
@@ -613,8 +663,8 @@ export const CheckoutPage: React.FC = () => {
                 isLoading={isLoading}
                 className="px-8 py-3.5 bg-amber-800 hover:bg-amber-900 border-none text-white font-bold shadow-lg shadow-amber-900/15"
               >
-                {paymentMethod === "VNPAY"
-                  ? `Đặt hàng & Thanh toán ${paymentMethod}`
+                {paymentMethod === "VIET_QR"
+                  ? "Đặt hàng & Hiện mã VietQR"
                   : "Đặt hàng ngay"}
               </Button>
             </div>

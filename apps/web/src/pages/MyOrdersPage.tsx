@@ -13,9 +13,11 @@ import { Badge } from "../components/common/Badge";
 import { Loading } from "../components/common/Loading";
 import { EmptyState } from "../components/common/EmptyState";
 import { Button } from "../components/common/Button";
+import { Modal } from "../components/common/Modal";
 import { useToast } from "../contexts/ToastContext";
 import { CustomerOrderTracking } from "../features/shipment/CustomerOrderTracking";
 import { ReviewModal, type ReviewModalTarget } from "../features/review/ReviewModal";
+import { VietQrPaymentPanel } from "../features/payment/VietQrPaymentPanel";
 import {
   CheckCircle2,
   ChevronDown,
@@ -24,6 +26,7 @@ import {
   Calendar,
   CreditCard,
   DollarSign,
+  QrCode,
   Sparkles,
   User,
   Phone,
@@ -47,6 +50,7 @@ export const MyOrdersPage: React.FC = () => {
   const [reviewableLoaded, setReviewableLoaded] = useState(false);
   const [reviewsByItemId, setReviewsByItemId] = useState<Record<string, ProductReview>>({});
   const [reviewModalTarget, setReviewModalTarget] = useState<ReviewModalTarget | null>(null);
+  const [vietQrModalOrderId, setVietQrModalOrderId] = useState<string | null>(null);
 
   useEffect(() => {
     const fetchOrders = async () => {
@@ -191,6 +195,10 @@ export const MyOrdersPage: React.FC = () => {
                 method === "VNPAY" &&
                 order.paymentStatus === "PENDING" &&
                 order.status !== "CANCELLED";
+              const canPayVietQr =
+                method === "VIET_QR" &&
+                order.paymentStatus === "PENDING" &&
+                order.status !== "CANCELLED";
 
               return (
                 <div
@@ -246,6 +254,19 @@ export const MyOrdersPage: React.FC = () => {
 
                     {/* Badges & Retry Button & Arrow */}
                     <div className="flex items-center gap-2.5 justify-between md:justify-end border-t border-slate-100 pt-3 md:border-t-0 md:pt-0">
+                      {canPayVietQr && (
+                        <Button
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setVietQrModalOrderId(order.id);
+                          }}
+                          className="gap-1.5 bg-amber-800 hover:bg-amber-900 text-white border-none text-xs px-3 py-1.5"
+                        >
+                          <QrCode size={14} />
+                          Thanh toán / Xem mã QR
+                        </Button>
+                      )}
                       {canRetryOnline && (
                         <Button
                           size="sm"
@@ -469,6 +490,30 @@ export const MyOrdersPage: React.FC = () => {
         onClose={() => setReviewModalTarget(null)}
         onSaved={handleReviewSaved}
       />
+
+      <Modal
+        isOpen={Boolean(vietQrModalOrderId)}
+        onClose={() => setVietQrModalOrderId(null)}
+        title="Thanh toán chuyển khoản VietQR"
+        size="lg"
+      >
+        {vietQrModalOrderId && (
+          <VietQrPaymentPanel
+            orderId={vietQrModalOrderId}
+            compact
+            onPaid={(paidData) => {
+              setOrders((prev) =>
+                prev.map((o) =>
+                  o.id === paidData.orderId
+                    ? { ...o, paymentStatus: "PAID", status: paidData.orderStatus }
+                    : o
+                )
+              );
+            }}
+            onViewOrders={() => setVietQrModalOrderId(null)}
+          />
+        )}
+      </Modal>
     </div>
   );
 };
