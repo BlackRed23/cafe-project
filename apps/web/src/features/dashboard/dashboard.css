@@ -30,7 +30,7 @@
 }
 
 .dashboard-analytics .dash-heading {
-  font-family: "Playfair Display", Georgia, serif;
+  font-family: "Roboto", ui-sans-serif, system-ui, sans-serif;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--admin-ink);
@@ -141,7 +141,7 @@
 }
 
 .dashboard-analytics .dash-kpi-value {
-  font-family: "Playfair Display", Georgia, serif;
+  font-family: "Roboto", ui-sans-serif, system-ui, sans-serif;
   font-size: 1.5rem;
   font-weight: 600;
   line-height: 1.2;

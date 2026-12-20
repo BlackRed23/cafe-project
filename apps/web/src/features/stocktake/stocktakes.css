@@ -1,11 +1,11 @@
-.stocktake-workspace{display:grid;grid-template-columns:minmax(0,1fr);width:100%;max-width:100%;gap:1.15rem;min-width:0;color:var(--admin-ink);font:400 .9rem/1.6 "Be Vietnam Pro",sans-serif;container-type:inline-size}
+.stocktake-workspace{display:grid;grid-template-columns:minmax(0,1fr);width:100%;max-width:100%;gap:1.15rem;min-width:0;color:var(--admin-ink);font:400 .9rem/1.6 "Roboto",sans-serif;container-type:inline-size}
 .stocktake-workspace *{box-sizing:border-box;min-width:0}
 .stk-heading,.stk-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.8rem}
 .stk-eyebrow{letter-spacing:.12em;color:var(--admin-accent);font-size:.75rem;font-weight:700}
-.stk-heading h1{font:600 clamp(1.7rem,2.8vw,2.4rem) "Playfair Display",Georgia,serif;margin:.25rem 0}
+.stk-heading h1{font:600 clamp(1.7rem,2.8vw,2.4rem) "Roboto",sans-serif;margin:.25rem 0}
 .stk-heading p,.stk-panel p{color:var(--admin-muted);margin:.4rem 0}
 .stk-panel{background:var(--admin-panel);border:1px solid var(--admin-line);border-radius:.55rem;padding:clamp(.85rem,2vw,1.4rem)}
-.stk-panel h2{font:600 1.3rem "Playfair Display",Georgia,serif;margin:0 0 .45rem}
+.stk-panel h2{font:600 1.3rem "Roboto",sans-serif;margin:0 0 .45rem}
 .stk-panel h3{font-size:1rem;margin:1rem 0 .5rem}
 .stk-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:1.25rem;align-items:start}
 .stk-section-label{font-size:.7rem;font-weight:700;letter-spacing:.12em;color:var(--admin-accent);margin-bottom:.65rem}

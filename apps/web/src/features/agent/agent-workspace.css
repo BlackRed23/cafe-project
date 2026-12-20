@@ -10,7 +10,7 @@
 .agent-hero-links a { display: inline-flex; align-items: center; gap: .5rem; color: #fff6da; font-size: .8rem; padding-bottom: .3rem; border-bottom: 1px solid #b7a57b; }
 .agent-hero-links a:hover { color: white; border-bottom-color: white; }
 .agent-hero-mark { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.2rem; color: #d4bf91; min-width: 10rem; border-left: 1px solid #ffffff36; }
-.agent-hero-mark span { font-size: 1rem; font-style: italic; font-family: Georgia, serif; letter-spacing: .03em; }
+.agent-hero-mark span { font-size: 1rem; font-style: italic; font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif; letter-spacing: .03em; }
 .agent-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; }
 .agent-stat { background: var(--admin-panel, #fffdfa); border: 1px solid var(--admin-line, #d1c6b8); padding: 1.15rem; border-radius: .5rem; display: flex; flex-direction: column; gap: .45rem; }
 .agent-stat > span { font-size: .68rem; letter-spacing: .09em; font-weight: 800; color: var(--admin-muted, #79695d); }
@@ -54,7 +54,7 @@
 .agent-intro { font-size: .8rem; color: var(--admin-muted, #736051); line-height: 1.75; }
 .agent-timeline { list-style: none; padding: 0; margin: 1rem 0; }
 .agent-timeline li { position: relative; display: grid; grid-template-columns: 2.1rem minmax(0, 1fr) auto; align-items: start; gap: .8rem; padding: .75rem .2rem; border-bottom: 1px solid var(--admin-line, #d0c5b7); }
-.agent-phase-index { font-family: Georgia, serif; font-size: 1.1rem; color: var(--admin-accent, #8b5a30); }
+.agent-phase-index { font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif; font-size: 1.1rem; color: var(--admin-accent, #8b5a30); }
 .agent-phase-title { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; font-size: .8rem; }
 .agent-phase-title strong { color: var(--admin-primary, #244c3b); letter-spacing: .05em; }
 .agent-timeline li p { font-size: .75rem; line-height: 1.6; color: var(--admin-muted, #736051); margin: .35rem 0 0; }

@@ -36,7 +36,7 @@ export function HomeHero() {
           </p>
           <h1
             id="home-title"
-            className="my-5 font-['Playfair_Display',Georgia,serif] text-[clamp(2.5rem,5.2vw,4.5rem)] leading-[1.08] font-normal tracking-tight text-pretty text-[#f7f2e9]"
+            className="my-5 font-['Roboto',sans-serif] text-[clamp(2.5rem,5.2vw,4.5rem)] leading-[1.08] font-normal tracking-tight text-pretty text-[#f7f2e9]"
           >
             Một tách cà phê.<br />
             <em className="font-normal text-[#c5d8c4]">Một khoảng riêng.</em>
@@ -71,7 +71,7 @@ export function BrandStory() {
       <div className={`${container} grid min-w-0 items-center gap-9 py-14 md:grid-cols-2 md:gap-12 lg:gap-20 lg:py-24`}>
         <div className="min-w-0">
           <p className="text-xs font-bold uppercase tracking-widest text-[#e3ceb1]">LỜI MỜI</p>
-          <h2 id="home-story-title" className="mb-6 font-['Playfair_Display',Georgia,serif] text-[clamp(2.1rem,4vw,3.6rem)] leading-tight font-normal tracking-tight">
+          <h2 id="home-story-title" className="mb-6 font-['Roboto',sans-serif] text-[clamp(2.1rem,4vw,3.6rem)] leading-tight font-normal tracking-tight">
             Cà phê không cần<br />một dịp <em className="font-normal text-[#e3ceb1]">đặc biệt.</em>
           </h2>
           <p className="mb-4 max-w-md text-base leading-8 text-[#e8e8df]">
@@ -117,7 +117,7 @@ export function HomeGallery() {
         <div className="mb-9 flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
           <div>
             <p className={eyebrow}>KHOẢNH KHẮC THƯỜNG NGÀY</p>
-            <h2 id="home-craft-title" className="font-['Playfair_Display',Georgia,serif] text-[clamp(2rem,4vw,3.6rem)] leading-tight font-normal tracking-tight">
+            <h2 id="home-craft-title" className="font-['Roboto',sans-serif] text-[clamp(2rem,4vw,3.6rem)] leading-tight font-normal tracking-tight">
               Một chút thời gian<br /><em className="font-normal text-[var(--sf-green)]">cho hương vị.</em>
             </h2>
           </div>

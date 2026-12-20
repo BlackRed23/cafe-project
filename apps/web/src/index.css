@@ -1,10 +1,15 @@
 @import "tailwindcss";
 @import "./design-system.css";
 
+@theme {
+  --font-sans: 'Roboto', ui-sans-serif, system-ui, sans-serif;
+  --font-serif: 'Roboto', ui-sans-serif, system-ui, sans-serif;
+}
+
 body {
   background-color: var(--color-slate-50);
   color: var(--color-slate-900);
-  font-family: 'Outfit', ui-sans-serif, system-ui, sans-serif;
+  font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-size: 15px;
@@ -12,7 +17,7 @@ body {
 }
 
 .font-serif {
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif;
 }
 
 /* Admin area: slightly larger base text for readability */

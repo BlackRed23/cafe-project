@@ -24,7 +24,7 @@
   --color-cafe-brand-hover: var(--admin-hover);
   background: var(--admin-paper);
   color: var(--admin-ink);
-  font-family: 'Be Vietnam Pro', ui-sans-serif, system-ui, sans-serif;
+  font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif;
   height: 100dvh;
 }
 @media (prefers-color-scheme: dark) { .admin-root { color-scheme: dark; } }
@@ -33,7 +33,7 @@
 .admin-column { min-width: 0; scrollbar-gutter: stable; }
 .admin-main { min-width: 0; }
 .admin-content { width: 100%; padding: clamp(1rem, 2.3vw, 2rem); }
-.admin-root :is(h1, h2) { font-family: 'Playfair Display', Georgia, serif; font-weight: 500; line-height: 1.3; text-wrap: balance; }
+.admin-root :is(h1, h2) { font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif; font-weight: 500; line-height: 1.3; text-wrap: balance; }
 .admin-root h1 { font-size: clamp(1.65rem, 2.5vw, 2.35rem); }
 .admin-root .admin-sidebar { flex-shrink: 0; background: var(--admin-sidebar); color: var(--admin-nav-text); height: 100dvh; width: min(272px, calc(100vw - 48px)); }
 .admin-brand { min-height: 92px; padding: 1rem; border-color: var(--admin-nav-hover); }

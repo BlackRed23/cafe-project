@@ -4,7 +4,7 @@ import type { Product } from "../../types/product.types";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { isProductOutOfStock } from "../../utils/productStock";
 import { Button } from "../../components/common/Button";
-import { ShoppingCart, Eye, ImageIcon } from "lucide-react";
+import { ShoppingCart, Eye, ImageIcon, Star } from "lucide-react";
 
 interface ProductCardProps {
   product: Product;
@@ -16,6 +16,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }
   const [failedImage, setFailedImage] = useState<string | undefined>();
   const isActive = product.isActive !== false && product.is_active !== false;
   const isOutOfStock = isProductOutOfStock(product);
+  const averageRating = product.reviewSummary?.averageRating ?? product.averageRating ?? null;
+  const totalReviews = product.reviewSummary?.totalReviews ?? product.reviewCount ?? 0;
+  const hasRating = typeof averageRating === "number" && averageRating > 0 && totalReviews > 0;
 
   return (
     <div className="bg-[var(--sf-soft)] rounded-3xl border border-[var(--sf-line)] hover:shadow-lg hover:shadow-black/15 transition-all duration-300 overflow-hidden flex flex-col group h-full">
@@ -71,10 +74,20 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onAddToCart }
               {product.name}
             </h3>
           </Link>
-          <div className="flex flex-wrap items-baseline gap-x-1.5 mt-1 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mt-1 min-w-0">
             <span className="text-lg font-black text-amber-850">
               {formatCurrency(product.price)}
             </span>
+            {hasRating && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800"
+                title={`Đánh giá trung bình ${averageRating.toFixed(1)}/5 từ ${totalReviews} lượt`}
+              >
+                <Star size={12} className="fill-amber-400 text-amber-400" />
+                <span>{averageRating.toFixed(1)}</span>
+                <span className="text-[11px] font-normal text-amber-700/80">({totalReviews})</span>
+              </span>
+            )}
           </div>
         </div>
 

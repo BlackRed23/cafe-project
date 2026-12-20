@@ -9,7 +9,7 @@
   --product-soft: #eee8dd;
   --color-cafe-brand: var(--product-green);
   --color-cafe-brand-hover: #173429;
-  font-family: 'Be Vietnam Pro', ui-sans-serif, system-ui, sans-serif;
+  font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif;
   color: var(--product-ink);
   background: var(--product-paper);
   padding: clamp(1rem, 2vw, 1.75rem);
@@ -17,7 +17,7 @@
   border-radius: 0.5rem;
   min-width: 0;
 }
-.product-workspace :is(h1, h2, h3, h4) { font-family: 'Playfair Display', Georgia, serif; font-weight: 500; color: var(--product-ink); }
+.product-workspace :is(h1, h2, h3, h4) { font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif; font-weight: 500; color: var(--product-ink); }
 .product-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1.25rem; padding-bottom: 1.5rem; border-bottom: 1px solid var(--product-line); }
 .product-heading h1 { font-size: clamp(1.75rem, 3vw, 2.5rem); line-height: 1.25; margin-block: 0.5rem; }
 .product-eyebrow { font-size: 0.625rem; letter-spacing: 0.16em; text-transform: uppercase; color: var(--product-muted); }

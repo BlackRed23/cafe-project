@@ -1,6 +1,6 @@
 .stock-reconcile{display:grid;grid-template-columns:minmax(0,1fr);gap:1.25rem;min-width:0;color:var(--admin-ink);container-type:inline-size}
-.stock-reconcile h1{font:600 clamp(1.7rem,2.5vw,2.3rem) "Playfair Display",Georgia,serif}
-.stock-reconcile h2{font:600 1.3rem "Playfair Display",Georgia,serif;margin:0 0 .9rem}
+.stock-reconcile h1{font:600 clamp(1.7rem,2.5vw,2.3rem) "Roboto",sans-serif}
+.stock-reconcile h2{font:600 1.3rem "Roboto",sans-serif;margin:0 0 .9rem}
 .stock-reconcile p{font-size:.875rem;color:var(--admin-muted);line-height:1.65;margin:.5rem 0}
 .sr-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;align-items:start}
 .sr-panel{min-width:0;border:1px solid var(--admin-line);background:var(--admin-panel);padding:clamp(1rem,2vw,1.5rem);border-radius:.65rem}
