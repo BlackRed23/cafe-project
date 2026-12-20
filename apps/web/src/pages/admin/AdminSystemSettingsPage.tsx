@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { systemSettingsApi, type SystemSetting } from "../../api/systemSettings.api";
 import { Button } from "../../components/common/Button";
 import { Loading } from "../../components/common/Loading";
-import { Bot, Save, Settings, Store } from "lucide-react";
+import { Bot, Check, Copy, QrCode, Save, Settings, Store } from "lucide-react";
 import { useToast } from "../../contexts/ToastContext";
 import { PurchaseOrderEmailAccountPanel } from "../../features/email-account/PurchaseOrderEmailAccountPanel";
 import type { EmailAccountStatus } from "../../types/emailAccount.types";
@@ -69,7 +69,30 @@ const SECTIONS: SettingSection[] = [
   },
 ];
 
-const ALL_KEYS = SECTIONS.flatMap((section) => section.fields.map((field) => field.key));
+const VIETQR_KEYS = [
+  "payment.vietqr.enabled",
+  "payment.vietqr.bankName",
+  "payment.vietqr.accountNumber",
+  "payment.vietqr.accountName",
+] as const;
+
+const VIETQR_KEY_LABELS: Record<string, string> = {
+  "payment.vietqr.enabled": "Bật thanh toán VietQR",
+  "payment.vietqr.bankName": "Ngân hàng nhận chuyển khoản",
+  "payment.vietqr.accountNumber": "Số tài khoản ngân hàng",
+  "payment.vietqr.accountName": "Tên chủ tài khoản",
+};
+
+type VietQRBankOption = {
+  shortName: string;
+  code: string;
+  name: string;
+};
+
+const ALL_KEYS = [
+  ...SECTIONS.flatMap((section) => section.fields.map((field) => field.key)),
+  ...VIETQR_KEYS,
+];
 
 const cronToTime = (cronStr: string): string => {
   const parts = cronStr.trim().split(/\s+/);
@@ -97,6 +120,60 @@ export const AdminSystemSettingsPage: React.FC = () => {
   const [unsavedPolicyKeys, setUnsavedPolicyKeys] = useState<string[]>([]);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [emailAccountManaged, setEmailAccountManaged] = useState(false);
+  const [vietqrBanks, setVietqrBanks] = useState<VietQRBankOption[]>([]);
+  const [vietqrBanksLoading, setVietqrBanksLoading] = useState(false);
+  const [vietqrBanksError, setVietqrBanksError] = useState(false);
+  const [manualBankInput, setManualBankInput] = useState(false);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  const sepayWebhookUrl = useMemo(() => {
+    const rawBase = (import.meta.env.VITE_API_URL || "http://localhost:5000/api").trim();
+    const originBase = rawBase.replace(/\/api\/?$/, "");
+    return `${originBase}/api/payments/webhook/sepay`;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadBanks = async () => {
+      try {
+        setVietqrBanksLoading(true);
+        setVietqrBanksError(false);
+        const res = await fetch("https://api.vietqr.io/v2/banks");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = (await res.json()) as {
+          data?: Array<{ shortName?: string; short_name?: string; code?: string; name?: string }>;
+        };
+        const rows = Array.isArray(json?.data) ? json.data : [];
+        const normalized: VietQRBankOption[] = [];
+        const seen = new Set<string>();
+        for (const row of rows) {
+          const rawShort = (row.shortName || row.short_name || row.code || "").trim();
+          const safeShort = /^[A-Za-z0-9]+$/.test(rawShort)
+            ? rawShort
+            : (row.code || "").trim().replace(/[^A-Za-z0-9]/g, "");
+          if (!safeShort || seen.has(safeShort)) continue;
+          seen.add(safeShort);
+          normalized.push({
+            shortName: safeShort,
+            code: (row.code || safeShort).trim(),
+            name: (row.name || safeShort).trim(),
+          });
+        }
+        if (active) {
+          setVietqrBanks(normalized);
+          if (normalized.length === 0) setVietqrBanksError(true);
+        }
+      } catch {
+        if (active) setVietqrBanksError(true);
+      } finally {
+        if (active) setVietqrBanksLoading(false);
+      }
+    };
+    loadBanks();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleEmailAccountStatus = useCallback((accountStatus: EmailAccountStatus) => {
     setEmailAccountManaged(accountStatus.mode === "DYNAMIC_ACCOUNT");
@@ -195,6 +272,15 @@ export const AdminSystemSettingsPage: React.FC = () => {
         return "Thời gian quét không hợp lệ.";
       }
     }
+    if (key === "payment.vietqr.enabled" && value !== "true" && value !== "false") {
+      return 'Giá trị bật/tắt VietQR phải là "true" hoặc "false".';
+    }
+    if (key === "payment.vietqr.bankName" && value !== "" && !/^[A-Za-z0-9]+$/.test(value)) {
+      return "Mã ngân hàng VietQR chỉ được chứa chữ cái và số (A-Z, a-z, 0-9).";
+    }
+    if (key === "payment.vietqr.accountNumber" && value !== "" && !/^[0-9]+$/.test(value)) {
+      return "Số tài khoản VietQR chỉ được chứa chữ số (0-9).";
+    }
     if (key.includes("Threshold") || key.includes("Days")) {
       const num = Number(value);
       if (isNaN(num) || num <= 0) {
@@ -220,6 +306,12 @@ export const AdminSystemSettingsPage: React.FC = () => {
         return "Đã lưu prompt nền AI. Thiết lập sẽ áp dụng cho lần tạo đề xuất AI tiếp theo.";
       case "inventory.defaultMinThreshold":
         return "Đã lưu ngưỡng tồn kho mặc định. Thiết lập áp dụng cho tồn kho mới.";
+      case "payment.vietqr.enabled":
+        return value === "true" ? "Đã bật thanh toán VietQR." : "Đã tắt thanh toán VietQR.";
+      case "payment.vietqr.bankName":
+      case "payment.vietqr.accountNumber":
+      case "payment.vietqr.accountName":
+        return `Đã lưu cài đặt: ${VIETQR_KEY_LABELS[key] || label}`;
       default:
         return `Đã lưu cài đặt: ${label}`;
     }
@@ -227,7 +319,10 @@ export const AdminSystemSettingsPage: React.FC = () => {
 
   const handleSave = async (key: string) => {
     const err = validateSetting(key, values[key] ?? "");
-    const fieldLabel = SECTIONS.flatMap(s => s.fields).find(f => f.key === key)?.label || key;
+    const fieldLabel =
+      SECTIONS.flatMap((s) => s.fields).find((f) => f.key === key)?.label ||
+      VIETQR_KEY_LABELS[key] ||
+      key;
     if (err) {
       setFieldErrors((prev) => ({ ...prev, [key]: err }));
       toast.error(`Không thể lưu cài đặt: ${fieldLabel}`, err);
@@ -305,7 +400,10 @@ export const AdminSystemSettingsPage: React.FC = () => {
         if (result.status === "fulfilled") {
           updatedSettings.push(result.value.setting);
         } else {
-          const label = allFields.find((field) => field.key === key)?.label || key;
+          const label =
+            allFields.find((field) => field.key === key)?.label ||
+            VIETQR_KEY_LABELS[key] ||
+            key;
           const message = (isAxiosError<{ message?: string }>(result.reason) ? result.reason.response : undefined)?.data?.message || "Lỗi hệ thống.";
           failedItems.push({ key, label, message });
         }
@@ -506,6 +604,316 @@ export const AdminSystemSettingsPage: React.FC = () => {
           </section>
         );
       })}
+
+      <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="flex items-start gap-3 border-b border-slate-100 px-5 py-4">
+          <div className="rounded-xl bg-amber-50 p-2.5 text-amber-800">
+            <QrCode size={18} />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              Cấu hình chuyển khoản VietQR (tự động qua SePay)
+            </h2>
+            <p className="mt-0.5 text-sm text-slate-500">
+              Thiết lập tài khoản nhận chuyển khoản VietQR và đường dẫn webhook SePay để tự động xác nhận thanh toán.
+            </p>
+          </div>
+        </div>
+
+        <div className="divide-y divide-slate-100">
+          {/* payment.vietqr.enabled */}
+          <div className="grid gap-4 px-5 py-4 lg:grid-cols-[260px_1fr_auto] lg:items-start">
+            <div>
+              <label htmlFor="payment.vietqr.enabled" className="text-sm font-bold text-slate-800">
+                Bật thanh toán VietQR
+              </label>
+              <p className="mt-1 text-xs text-slate-500">
+                Hiển thị phương thức chuyển khoản VietQR tại trang thanh toán của khách hàng.
+              </p>
+              {fieldErrors["payment.vietqr.enabled"] && (
+                <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+                  {fieldErrors["payment.vietqr.enabled"]}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-3 py-1">
+              <button
+                id="payment.vietqr.enabled"
+                type="button"
+                disabled={!!savingKey}
+                onClick={() =>
+                  handleChange(
+                    "payment.vietqr.enabled",
+                    values["payment.vietqr.enabled"] === "true" ? "false" : "true"
+                  )
+                }
+                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-amber-600 focus:ring-offset-2 ${
+                  values["payment.vietqr.enabled"] === "true" ? "bg-amber-600" : "bg-slate-200"
+                } ${savingKey ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                    values["payment.vietqr.enabled"] === "true" ? "translate-x-6" : "translate-x-1"
+                  }`}
+                />
+              </button>
+              <span className="text-sm font-medium text-slate-700">
+                {values["payment.vietqr.enabled"] === "true" ? "Đang bật" : "Đang tắt"}
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant={changedKeys.includes("payment.vietqr.enabled") ? "primary" : "outline"}
+              size="sm"
+              isLoading={savingKey === "payment.vietqr.enabled"}
+              disabled={!changedKeys.includes("payment.vietqr.enabled") || !!savingKey}
+              onClick={() => handleSave("payment.vietqr.enabled")}
+              className="w-full lg:w-auto"
+            >
+              {savingKey === "payment.vietqr.enabled" ? "Đang lưu..." : "Lưu"}
+            </Button>
+          </div>
+
+          {/* payment.vietqr.bankName */}
+          <div className="grid gap-4 px-5 py-4 lg:grid-cols-[260px_1fr_auto] lg:items-start">
+            <div>
+              <label htmlFor="payment.vietqr.bankName" className="text-sm font-bold text-slate-800">
+                Ngân hàng nhận chuyển khoản
+              </label>
+              <p className="mt-1 text-xs text-slate-500">
+                Lưu theo mã ngắn (shortName) VietQR, ví dụ: MB, Vietcombank, Techcombank.
+              </p>
+              {fieldErrors["payment.vietqr.bankName"] && (
+                <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+                  {fieldErrors["payment.vietqr.bankName"]}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-col gap-2">
+              {!manualBankInput && !vietqrBanksError && vietqrBanks.length > 0 ? (
+                <select
+                  id="payment.vietqr.bankName"
+                  value={values["payment.vietqr.bankName"] ?? ""}
+                  onChange={(event) => handleChange("payment.vietqr.bankName", event.target.value)}
+                  disabled={!!savingKey}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-800 shadow-sm outline-none transition focus:border-amber-700 focus:ring-4 focus:ring-amber-700/10 disabled:bg-slate-50"
+                >
+                  <option value="">-- Chọn ngân hàng --</option>
+                  {values["payment.vietqr.bankName"] &&
+                    !vietqrBanks.some((b) => b.shortName === values["payment.vietqr.bankName"]) && (
+                      <option value={values["payment.vietqr.bankName"]}>
+                        {values["payment.vietqr.bankName"]} (Giá trị hiện tại)
+                      </option>
+                    )}
+                  {vietqrBanks.map((bank) => (
+                    <option key={bank.shortName} value={bank.shortName}>
+                      {bank.shortName} — {bank.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id="payment.vietqr.bankName"
+                  type="text"
+                  value={values["payment.vietqr.bankName"] ?? ""}
+                  onChange={(event) => handleChange("payment.vietqr.bankName", event.target.value)}
+                  disabled={!!savingKey}
+                  placeholder={vietqrBanksLoading ? "Đang tải danh sách ngân hàng..." : "Nhập mã ngân hàng, ví dụ: MB, VCB, Techcombank"}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-800 shadow-sm outline-none transition focus:border-amber-700 focus:ring-4 focus:ring-amber-700/10 disabled:bg-slate-50"
+                />
+              )}
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span>
+                  {vietqrBanksError
+                    ? "Không tải được danh sách từ api.vietqr.io — đang dùng chế độ nhập tay."
+                    : vietqrBanksLoading
+                      ? "Đang tải danh sách ngân hàng từ VietQR..."
+                      : `Đã tải ${vietqrBanks.length} ngân hàng từ VietQR.`}
+                </span>
+                {vietqrBanks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setManualBankInput((prev) => !prev)}
+                    className="font-semibold text-amber-700 hover:underline"
+                  >
+                    {manualBankInput ? "Chọn từ danh sách" : "Nhập tay mã ngân hàng"}
+                  </button>
+                )}
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant={changedKeys.includes("payment.vietqr.bankName") ? "primary" : "outline"}
+              size="sm"
+              isLoading={savingKey === "payment.vietqr.bankName"}
+              disabled={!changedKeys.includes("payment.vietqr.bankName") || !!savingKey}
+              onClick={() => handleSave("payment.vietqr.bankName")}
+              className="w-full lg:w-auto"
+            >
+              {savingKey === "payment.vietqr.bankName" ? "Đang lưu..." : "Lưu"}
+            </Button>
+          </div>
+
+          {/* payment.vietqr.accountNumber */}
+          <div className="grid gap-4 px-5 py-4 lg:grid-cols-[260px_1fr_auto] lg:items-start">
+            <div>
+              <label htmlFor="payment.vietqr.accountNumber" className="text-sm font-bold text-slate-800">
+                Số tài khoản ngân hàng
+              </label>
+              <p className="mt-1 text-xs text-slate-500">
+                Chỉ gồm chữ số (0-9), giữ nguyên các chữ số 0 ở đầu.
+              </p>
+              {fieldErrors["payment.vietqr.accountNumber"] && (
+                <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+                  {fieldErrors["payment.vietqr.accountNumber"]}
+                </p>
+              )}
+            </div>
+            <input
+              id="payment.vietqr.accountNumber"
+              type="text"
+              inputMode="numeric"
+              value={values["payment.vietqr.accountNumber"] ?? ""}
+              onChange={(event) => handleChange("payment.vietqr.accountNumber", event.target.value)}
+              disabled={!!savingKey}
+              placeholder="Ví dụ: 0012345678"
+              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-mono text-slate-800 shadow-sm outline-none transition focus:border-amber-700 focus:ring-4 focus:ring-amber-700/10 disabled:bg-slate-50"
+            />
+            <Button
+              type="button"
+              variant={changedKeys.includes("payment.vietqr.accountNumber") ? "primary" : "outline"}
+              size="sm"
+              isLoading={savingKey === "payment.vietqr.accountNumber"}
+              disabled={!changedKeys.includes("payment.vietqr.accountNumber") || !!savingKey}
+              onClick={() => handleSave("payment.vietqr.accountNumber")}
+              className="w-full lg:w-auto"
+            >
+              {savingKey === "payment.vietqr.accountNumber" ? "Đang lưu..." : "Lưu"}
+            </Button>
+          </div>
+
+          {/* payment.vietqr.accountName */}
+          <div className="grid gap-4 px-5 py-4 lg:grid-cols-[260px_1fr_auto] lg:items-start">
+            <div>
+              <label htmlFor="payment.vietqr.accountName" className="text-sm font-bold text-slate-800">
+                Tên chủ tài khoản
+              </label>
+              <p className="mt-1 text-xs text-slate-500">
+                Nên viết hoa không dấu đúng như tên tài khoản ngân hàng.
+              </p>
+              {fieldErrors["payment.vietqr.accountName"] && (
+                <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+                  {fieldErrors["payment.vietqr.accountName"]}
+                </p>
+              )}
+            </div>
+            <input
+              id="payment.vietqr.accountName"
+              type="text"
+              value={values["payment.vietqr.accountName"] ?? ""}
+              onChange={(event) => handleChange("payment.vietqr.accountName", event.target.value)}
+              disabled={!!savingKey}
+              placeholder="Ví dụ: NGUYEN VAN A"
+              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-800 shadow-sm outline-none transition focus:border-amber-700 focus:ring-4 focus:ring-amber-700/10 disabled:bg-slate-50"
+            />
+            <Button
+              type="button"
+              variant={changedKeys.includes("payment.vietqr.accountName") ? "primary" : "outline"}
+              size="sm"
+              isLoading={savingKey === "payment.vietqr.accountName"}
+              disabled={!changedKeys.includes("payment.vietqr.accountName") || !!savingKey}
+              onClick={() => handleSave("payment.vietqr.accountName")}
+              className="w-full lg:w-auto"
+            >
+              {savingKey === "payment.vietqr.accountName" ? "Đang lưu..." : "Lưu"}
+            </Button>
+          </div>
+
+          {/* Sample QR Preview + SePay Webhook URL */}
+          <div className="grid gap-6 px-5 py-5 lg:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <h3 className="text-sm font-bold text-slate-800">Xem trước mã QR mẫu (10.000đ)</h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Quét thử bằng app ngân hàng để xác nhận đúng tài khoản trước khi bật VietQR.
+              </p>
+              {(() => {
+                const bankName = (values["payment.vietqr.bankName"] ?? "").trim();
+                const accountNumber = (values["payment.vietqr.accountNumber"] ?? "").trim();
+                const accountName = (values["payment.vietqr.accountName"] ?? "").trim();
+                const canPreview =
+                  /^[A-Za-z0-9]+$/.test(bankName) && /^[0-9]+$/.test(accountNumber);
+                if (!canPreview) {
+                  return (
+                    <div className="mt-3 rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
+                      Nhập mã ngân hàng và số tài khoản hợp lệ để xem trước mã QR mẫu.
+                    </div>
+                  );
+                }
+                const previewSrc = `https://img.vietqr.io/image/${bankName}-${accountNumber}-compact2.png?amount=10000&addInfo=${encodeURIComponent(
+                  "Thanh toan thu VietQR"
+                )}&accountName=${encodeURIComponent(accountName)}`;
+                return (
+                  <div className="mt-3 flex flex-col items-center gap-2 rounded-lg bg-white p-3 border border-slate-200">
+                    <img
+                      src={previewSrc}
+                      alt="Xem trước mã VietQR mẫu 10.000đ"
+                      className="max-h-64 w-auto rounded-lg object-contain"
+                    />
+                    <p className="text-xs text-slate-600">
+                      {bankName} · <span className="font-mono font-semibold">{accountNumber}</span>
+                      {accountName ? ` · ${accountName}` : ""}
+                    </p>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-800">Đường dẫn Webhook SePay</h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Dán URL bên dưới vào phần cấu hình Webhook trên SePay (xác thực header{" "}
+                  <code className="rounded bg-slate-200 px-1 py-0.5 text-[11px]">
+                    Authorization: Apikey &lt;SEPAY_WEBHOOK_API_KEY&gt;
+                  </code>
+                  ).
+                </p>
+                <div className="mt-3 flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={sepayWebhookUrl}
+                    aria-label="Đường dẫn webhook SePay"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono text-slate-700"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(sepayWebhookUrl);
+                        setCopiedWebhook(true);
+                        toast.success("Đã sao chép đường dẫn webhook SePay.");
+                        setTimeout(() => setCopiedWebhook(false), 2000);
+                      } catch {
+                        toast.error("Không thể sao chép tự động. Vui lòng copy thủ công.");
+                      }
+                    }}
+                    className="shrink-0 gap-1.5"
+                  >
+                    {copiedWebhook ? <Check size={14} /> : <Copy size={14} />}
+                    {copiedWebhook ? "Đã copy" : "Copy"}
+                  </Button>
+                </div>
+                <p className="mt-2 text-xs text-slate-500">
+                  Endpoint chuẩn: <code className="font-mono text-slate-700">/api/payments/webhook/sepay</code>
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <PurchaseOrderEmailAccountPanel
         sectionId="po-email-account-panel"

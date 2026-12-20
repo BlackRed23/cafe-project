@@ -47,6 +47,8 @@ function SalesDetailContent({ id }: { id?: string }) {
   const [activeTab, setActiveTab] = useState<"detail" | "shipment">("detail");
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
+  const [confirmBankTxnRef, setConfirmBankTxnRef] = useState("");
+  const [confirmNote, setConfirmNote] = useState("");
   const lock = useRef(false);
   const reload = async () => {
     if (id) {
@@ -87,7 +89,14 @@ function SalesDetailContent({ id }: { id?: string }) {
           }),
         );
       else if (action.kind === "payment")
-        setOrder(await ordersApi.confirmPayment(order.id));
+        setOrder(
+          await ordersApi.confirmPayment(order.id, {
+            ...(confirmNote.trim() ? { note: confirmNote.trim() } : {}),
+            ...(order.paymentMethod === "VIET_QR" && confirmBankTxnRef.trim()
+              ? { bankTxnRef: confirmBankTxnRef.trim() }
+              : {}),
+          }),
+        );
       else if (order.payment?.id) {
         const payment = await paymentsApi.markPaymentRefunded(order.payment.id);
         if (!payment?.id || payment.status !== "REFUNDED")
@@ -96,6 +105,8 @@ function SalesDetailContent({ id }: { id?: string }) {
       } else throw new Error("Payment missing");
       toast.success(`${action.label}: máy chủ đã xác nhận.`);
       setAction(null);
+      setConfirmBankTxnRef("");
+      setConfirmNote("");
       try {
         await reload();
       } catch {
@@ -135,7 +146,7 @@ function SalesDetailContent({ id }: { id?: string }) {
     role &&
     state !== "CANCELLED" &&
     order.paymentStatus === "PENDING" &&
-    order.paymentMethod === "CASH";
+    (order.paymentMethod === "CASH" || order.paymentMethod === "VIET_QR");
   const refund =
     isAdmin &&
     order.payment?.method === "CASH" &&
@@ -385,6 +396,10 @@ function SalesDetailContent({ id }: { id?: string }) {
                 Giao dịch #{order.payment.id.slice(-8)} ·{" "}
                 {formatCurrency(order.payment.amount)} ·{" "}
                 {salesLabels[order.payment.status] || order.payment.status}
+                {order.payment.merchantRef &&
+                  ` · Mã CK: ${order.payment.merchantRef}`}
+                {order.payment.providerTxnId &&
+                  ` · Mã GD: ${order.payment.providerTxnId}`}
                 {order.payment.paidAt &&
                   ` · ${formatDate(order.payment.paidAt)}`}
               </p>
@@ -432,12 +447,14 @@ function SalesDetailContent({ id }: { id?: string }) {
                 {manualPayment && (
                   <button
                     disabled={busy || stale}
-                    onClick={() =>
+                    onClick={() => {
+                      setConfirmBankTxnRef("");
+                      setConfirmNote("");
                       setAction({
                         kind: "payment",
                         label: "Xác nhận đã nhận tiền",
-                      })
-                    }
+                      });
+                    }}
                   >
                     Xác nhận đã nhận tiền
                   </button>
@@ -474,7 +491,11 @@ function SalesDetailContent({ id }: { id?: string }) {
       <Modal
         isOpen={!!action}
         onClose={() => {
-          if (!busy) setAction(null);
+          if (!busy) {
+            setAction(null);
+            setConfirmBankTxnRef("");
+            setConfirmNote("");
+          }
         }}
         title={action?.label || "Xác nhận"}
       >
@@ -488,9 +509,49 @@ function SalesDetailContent({ id }: { id?: string }) {
                 : action?.kind === "refund"
                   ? "Chỉ xác nhận sau khi đã thực trả tiền mặt cho khách."
                   : action?.kind === "payment"
-                    ? "Chỉ xác nhận khi đã thực nhận tiền từ khách."
+                    ? order.paymentMethod === "VIET_QR"
+                      ? "Đối chiếu sao kê ngân hàng trước khi xác nhận đã nhận tiền chuyển khoản VietQR."
+                      : "Chỉ xác nhận khi đã thực nhận tiền từ khách."
                     : `Xác nhận thao tác “${action?.label}”?`}
           </p>
+          {action?.kind === "payment" && order.paymentMethod === "VIET_QR" && (
+            <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
+              <div>
+                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Mã nội dung chuyển khoản (merchantRef)
+                </span>
+                <p className="mt-0.5 font-mono text-base font-bold text-slate-900">
+                  {order.payment?.merchantRef || `CF${order.id.slice(-8).toUpperCase()}`}
+                </p>
+              </div>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-semibold text-slate-700">
+                  Mã giao dịch sao kê ngân hàng (bankTxnRef)
+                </span>
+                <input
+                  type="text"
+                  value={confirmBankTxnRef}
+                  onChange={(e) => setConfirmBankTxnRef(e.target.value)}
+                  disabled={busy}
+                  placeholder="Ví dụ: FT26354123456"
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-semibold text-slate-700">
+                  Ghi chú xác nhận
+                </span>
+                <textarea
+                  rows={2}
+                  value={confirmNote}
+                  onChange={(e) => setConfirmNote(e.target.value)}
+                  disabled={busy}
+                  placeholder="Ví dụ: Đã kiểm tra tiền vào tài khoản MB lúc 21:30"
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                />
+              </label>
+            </div>
+          )}
           <button
             className="sales-primary"
             disabled={busy || stale}
