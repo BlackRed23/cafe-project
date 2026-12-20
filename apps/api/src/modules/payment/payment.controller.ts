@@ -6,9 +6,13 @@ import { reconcileProviderPayment } from './payment-reconciliation.service';
 import { attestCashPaymentRefund, executePaymentRefund, getPaymentRefund, reconcilePaymentRefund, requestPaymentRefund } from './payment-refund.service';
 import {
     createPaymentUrl,
+    getOrderVietQR,
     getPaymentByOrderId,
+    getVietQRConfig,
     markPaymentRefunded,
+    processSepayWebhook,
     processVNPayIpn,
+    type SepayWebhookPayload,
     updatePaymentStatus
 } from './payment.service';
 import type {
@@ -66,6 +70,23 @@ export const vnpayIpnHandler = async (req: Request, res: Response): Promise<void
     const query = req.query as unknown as VNPayIpnQuery;
     const result = await processVNPayIpn(query, req.headers as Record<string, unknown>);
     res.status(200).json(result);
+};
+
+export const sepayWebhookHandler = async (req: Request, res: Response): Promise<void> => {
+    const payload = (req.body ?? {}) as SepayWebhookPayload;
+    const result = await processSepayWebhook(payload, req.headers as Record<string, unknown>);
+    res.status(result.statusCode).json(result.body);
+};
+
+export const getVietQRConfigHandler = async (_req: Request, res: Response): Promise<void> => {
+    const config = await getVietQRConfig();
+    sendSuccess(res, 200, 'Get VietQR config successfully.', config);
+};
+
+export const getOrderVietQRHandler = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    if (!req.user) return sendError(res, 401, 'Authentication is required.');
+    const result = await getOrderVietQR(req.params.orderId, req.user);
+    sendSuccess(res, 200, 'Get VietQR payment info successfully.', result);
 };
 
 export const reconcilePaymentHandler = async (req: AuthenticatedRequest, res: Response): Promise<void> => {

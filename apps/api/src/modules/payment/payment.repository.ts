@@ -85,6 +85,21 @@ export const paymentRepository = {
         });
     },
 
+    async findByMerchantRefAndMethod(merchantRef: string, method: PaymentMethod): Promise<PaymentRecord | null> {
+        return prisma.payment.findFirst({
+            where: { merchantRef, method },
+            orderBy: [{ attemptNo: 'desc' }, { createdAt: 'desc' }],
+            include: paymentInclude
+        });
+    },
+
+    async findByProviderTxnId(providerTxnId: string): Promise<PaymentRecord | null> {
+        return prisma.payment.findUnique({
+            where: { providerTxnId },
+            include: paymentInclude
+        });
+    },
+
     async findOrderWithPayments(orderId: string): Promise<OrderWithPaymentsRecord | null> {
         return prisma.order.findUnique({
             where: { id: orderId },
@@ -422,6 +437,124 @@ export const paymentRepository = {
                     paymentId: freshPayment.id,
                     status: CallbackStatus.APPLIED,
                     processedAt: new Date()
+                }
+            });
+
+            return { outcome: 'APPLIED' as const };
+        });
+    },
+
+    async applySepayWebhookTx(input: {
+        paymentId: string;
+        orderId: string;
+        providerTxnId: string;
+        providerEventId: string;
+        rawPayload: Prisma.InputJsonValue;
+        headers?: Prisma.InputJsonValue;
+    }): Promise<{ outcome: 'APPLIED' | 'DUPLICATED' | 'ORDER_CANCELLED' }> {
+        return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${input.orderId} FOR UPDATE`;
+
+            const freshOrder = await tx.order.findUnique({ where: { id: input.orderId } });
+            const freshPayment = await tx.payment.findUnique({ where: { id: input.paymentId } });
+
+            if (!freshOrder || !freshPayment) {
+                throw new Error(`Order or Payment not found during SePay webhook transaction (${input.paymentId})`);
+            }
+
+            if (freshOrder.status === OrderStatus.CANCELLED) {
+                await tx.paymentCallback.create({
+                    data: {
+                        method: PaymentMethod.VIET_QR,
+                        providerEventId: null,
+                        eventType: 'SEPAY_WEBHOOK',
+                        paymentId: freshPayment.id,
+                        signatureValid: true,
+                        rawPayload: input.rawPayload,
+                        headers: input.headers,
+                        status: CallbackStatus.FAILED,
+                        errorMessage: 'ORDER_CANCELLED',
+                        processedAt: new Date()
+                    }
+                });
+                return { outcome: 'ORDER_CANCELLED' as const };
+            }
+
+            const existingByTxn = await tx.payment.findUnique({
+                where: { providerTxnId: input.providerTxnId }
+            });
+            if (existingByTxn || freshPayment.status === TransactionStatus.PAID) {
+                await tx.paymentCallback.create({
+                    data: {
+                        method: PaymentMethod.VIET_QR,
+                        providerEventId: null,
+                        eventType: 'SEPAY_WEBHOOK',
+                        paymentId: freshPayment.id,
+                        signatureValid: true,
+                        rawPayload: input.rawPayload,
+                        headers: input.headers,
+                        status: CallbackStatus.DUPLICATED,
+                        errorMessage: 'DUPLICATE_TRANSACTION',
+                        processedAt: new Date()
+                    }
+                });
+                return { outcome: 'DUPLICATED' as const };
+            }
+
+            const paidAt = new Date();
+            const updatedPayment = await tx.payment.updateMany({
+                where: {
+                    id: freshPayment.id,
+                    status: { in: [TransactionStatus.INITIATED, TransactionStatus.PENDING] }
+                },
+                data: {
+                    status: TransactionStatus.PAID,
+                    paidAt,
+                    providerTxnId: input.providerTxnId,
+                    failureCode: null,
+                    failureMessage: null
+                }
+            });
+
+            if (updatedPayment.count !== 1) {
+                await tx.paymentCallback.create({
+                    data: {
+                        method: PaymentMethod.VIET_QR,
+                        providerEventId: null,
+                        eventType: 'SEPAY_WEBHOOK',
+                        paymentId: freshPayment.id,
+                        signatureValid: true,
+                        rawPayload: input.rawPayload,
+                        headers: input.headers,
+                        status: CallbackStatus.DUPLICATED,
+                        errorMessage: 'PAYMENT_NOT_PENDING',
+                        processedAt: new Date()
+                    }
+                });
+                return { outcome: 'DUPLICATED' as const };
+            }
+
+            await tx.order.update({
+                where: { id: freshOrder.id },
+                data: {
+                    paymentStatus: PaymentStatus.PAID,
+                    paidAt,
+                    paymentMethod: PaymentMethod.VIET_QR
+                }
+            });
+
+            await tx.paymentCallback.create({
+                data: {
+                    method: PaymentMethod.VIET_QR,
+                    providerEventId: input.providerEventId,
+                    eventType: 'SEPAY_WEBHOOK',
+                    paymentId: freshPayment.id,
+                    signatureValid: true,
+                    rawPayload: input.rawPayload,
+                    headers: input.headers,
+                    status: CallbackStatus.APPLIED,
+                    errorMessage: null,
+                    processedAt: paidAt
                 }
             });
 

@@ -1,7 +1,7 @@
 import { OrderStatus, PaymentMethod, PaymentStatus, TransactionStatus } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
 import type { JwtUserPayload } from '../auth/auth.service';
-import { MANUAL_CONFIRMABLE_METHODS } from '../payment/payment.service';
+import { getVietQRConfig, MANUAL_CONFIRMABLE_METHODS } from '../payment/payment.service';
 import { orderRepository, type OrderRecord } from './order.repository';
 import type {
     ConfirmPaymentInput,
@@ -266,6 +266,20 @@ const normalizeOrderError = (error: unknown, fallback: string): HttpError => {
 
 export const createOrder = async (userId: string, input: CreateOrderInput, includeCost = false): Promise<OrderDto> => {
     try {
+        if (input.paymentMethod === PaymentMethod.VIET_QR) {
+            const vietqrConfig = await getVietQRConfig();
+            if (
+                !vietqrConfig.enabled ||
+                !vietqrConfig.bankName.trim() ||
+                !vietqrConfig.accountNumber.trim() ||
+                !vietqrConfig.accountName.trim()
+            ) {
+                throw new HttpError(
+                    400,
+                    'Phương thức thanh toán VietQR hiện chưa được bật hoặc chưa cấu hình đầy đủ.'
+                );
+            }
+        }
         return toOrderDto(await orderRepository.create(userId, input), includeCost);
     } catch (error) {
         throw normalizeOrderError(error, 'Không thể tạo đơn hàng. Vui lòng kiểm tra lại thông tin đơn hàng.');
@@ -307,7 +321,7 @@ export const confirmOrderPayment = async (
 
     assertCanManuallyMarkPaid(order);
 
-    const updatedOrder = await orderRepository.confirmManualPayment(order, userId, input.note);
+    const updatedOrder = await orderRepository.confirmManualPayment(order, userId, input.note, input.bankTxnRef);
 
     createAgentLogViaAgentService({
         action: 'PAYMENT_CONFIRMED_MANUAL',
