@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Star, X } from "lucide-react";
 import { getReviewErrorMessage, reviewsApi } from "../../api/reviews.api";
 import type { ProductReview } from "../../types/review.types";
@@ -26,20 +26,30 @@ const RATING_LABELS: Record<number, string> = {
 };
 
 export const ReviewModal: React.FC<ReviewModalProps> = ({ target, onClose, onSaved }) => {
-  const toast = useToast();
-  const [rating, setRating] = useState<number>(5);
-  const [hoveredRating, setHoveredRating] = useState<number | null>(null);
-  const [comment, setComment] = useState<string>("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  useEffect(() => {
-    if (!target) return;
-    setRating(target.existingReview?.rating ?? 5);
-    setHoveredRating(null);
-    setComment(target.existingReview?.comment ?? "");
-  }, [target]);
-
   if (!target) return null;
+
+  return (
+    <ReviewModalContent
+      key={`${target.orderItemId}:${target.existingReview?.id ?? "new"}`}
+      target={target}
+      onClose={onClose}
+      onSaved={onSaved}
+    />
+  );
+};
+
+interface ReviewModalContentProps {
+  target: ReviewModalTarget;
+  onClose: () => void;
+  onSaved: (review: ProductReview) => void;
+}
+
+const ReviewModalContent: React.FC<ReviewModalContentProps> = ({ target, onClose, onSaved }) => {
+  const toast = useToast();
+  const [rating, setRating] = useState<number>(target.existingReview?.rating ?? 5);
+  const [hoveredRating, setHoveredRating] = useState<number | null>(null);
+  const [comment, setComment] = useState<string>(target.existingReview?.comment ?? "");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isEditMode = Boolean(target.existingReview);
   const activeStar = hoveredRating ?? rating;

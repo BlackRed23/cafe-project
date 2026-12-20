@@ -22,6 +22,7 @@ import {
 } from "../../types/shipment.types";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { formatDate } from "../../utils/formatDate";
+import { getShipmentStatusTone } from "./shipment.utils";
 
 const ACTIVE_STATUSES = new Set<ShipmentStatus>([
   "PENDING_ASSIGN",
@@ -37,28 +38,6 @@ const ASSIGNABLE_STATUSES = new Set<ShipmentStatus>([
   "ASSIGNED",
   "DELIVERY_FAILED",
 ]);
-
-export const getShipmentStatusTone = (status: ShipmentStatus): string => {
-  switch (status) {
-    case "DELIVERED":
-      return "bg-emerald-50 text-emerald-700 border-emerald-200";
-    case "IN_TRANSIT":
-    case "PICKED_UP":
-      return "bg-sky-50 text-sky-700 border-sky-200";
-    case "ASSIGNED":
-      return "bg-indigo-50 text-indigo-700 border-indigo-200";
-    case "PENDING_ASSIGN":
-      return "bg-amber-50 text-amber-700 border-amber-200";
-    case "DELIVERY_FAILED":
-    case "RETURNING":
-      return "bg-orange-50 text-orange-700 border-orange-200";
-    case "RETURNED":
-    case "CANCELLED":
-      return "bg-rose-50 text-rose-700 border-rose-200";
-    default:
-      return "bg-slate-50 text-slate-700 border-slate-200";
-  }
-};
 
 interface OrderShipmentTabProps {
   order: Order;
@@ -120,8 +99,42 @@ export const OrderShipmentTab = ({ order, onOrderRefresh }: OrderShipmentTabProp
   }, [order.id, isAdmin]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let active = true;
+    const fetchData = async () => {
+      try {
+        const trackingRes = await shipmentsApi.getOrderTracking(order.id);
+        if (!active) return;
+        setTracking(trackingRes);
+        setError("");
+
+        if (isAdmin) {
+          const [detailRes, usersRes] = await Promise.all([
+            trackingRes.currentShipment
+              ? shipmentsApi.getShipmentById(trackingRes.currentShipment.id)
+              : Promise.resolve(null),
+            usersApi.getUsers().catch(() => [] as User[]),
+          ]);
+          if (!active) return;
+          setShipmentDetail(detailRes);
+          const internalCouriers = usersRes.filter(
+            (u) => (u.role === "STAFF" || u.role === "ADMIN") && u.isActive !== false,
+          );
+          setCouriers(internalCouriers);
+        } else {
+          setShipmentDetail(null);
+        }
+      } catch (e) {
+        if (!active) return;
+        setError(getShipmentErrorMessage(e, "Không thể tải thông tin vận đơn."));
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void fetchData();
+    return () => {
+      active = false;
+    };
+  }, [order.id, isAdmin]);
 
   const currentShipment = tracking?.currentShipment ?? null;
   const hasActiveShipment = currentShipment ? ACTIVE_STATUSES.has(currentShipment.status) : false;

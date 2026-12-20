@@ -18,7 +18,7 @@ import { Alert } from "../../components/common/Alert";
 import { Loading } from "../../components/common/Loading";
 import { Modal } from "../../components/common/Modal";
 import { useToast } from "../../contexts/ToastContext";
-import { getShipmentStatusTone } from "../../features/shipment/OrderShipmentTab";
+import { getShipmentStatusTone } from "../../features/shipment/shipment.utils";
 import type { User } from "../../types/auth.types";
 import {
   SHIPMENT_STATUSES,
@@ -73,21 +73,8 @@ export const AdminShipmentsPage = () => {
   const [unsettledShipments, setUnsettledShipments] = useState<Shipment[]>([]);
   const [codLoading, setCodLoading] = useState(false);
   const [settlementCourierId, setSettlementCourierId] = useState("");
-  const [selectedShipmentIds, setSelectedShipmentIds] = useState<string[]>([]);
+  const [selectedShipmentIds, setSelectedShipmentIds] = useState<string[] | null>(null);
   const [settlementNote, setSettlementNote] = useState("");
-
-  const loadCouriers = useCallback(async () => {
-    try {
-      const users = await usersApi.getUsers();
-      setCouriers(
-        users.filter(
-          (u) => (u.role === "STAFF" || u.role === "ADMIN") && u.isActive !== false,
-        ),
-      );
-    } catch {
-      // Non-blocking
-    }
-  }, []);
 
   const loadShipments = useCallback(async () => {
     setLoading(true);
@@ -120,18 +107,72 @@ export const AdminShipmentsPage = () => {
   }, [toast]);
 
   useEffect(() => {
-    loadCouriers();
-  }, [loadCouriers]);
+    let active = true;
+    const fetchCouriers = async () => {
+      try {
+        const users = await usersApi.getUsers();
+        if (!active) return;
+        setCouriers(
+          users.filter(
+            (u) => (u.role === "STAFF" || u.role === "ADMIN") && u.isActive !== false,
+          ),
+        );
+      } catch {
+        // Non-blocking
+      }
+    };
+    void fetchCouriers();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
-    loadShipments();
-  }, [loadShipments]);
+    let active = true;
+    const fetchShipments = async () => {
+      try {
+        const rows = await shipmentsApi.getShipments({
+          status: statusFilter || undefined,
+          courierId: courierFilter || undefined,
+          codStatus: codFilter || undefined,
+          date: dateFilter || undefined,
+        });
+        if (!active) return;
+        setShipments(rows);
+        setError("");
+      } catch (e) {
+        if (!active) return;
+        setError(getShipmentErrorMessage(e, "Không thể tải danh sách vận đơn."));
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void fetchShipments();
+    return () => {
+      active = false;
+    };
+  }, [statusFilter, courierFilter, codFilter, dateFilter]);
 
   useEffect(() => {
-    if (activeTab === "cod") {
-      loadUnsettledCod();
-    }
-  }, [activeTab, loadUnsettledCod]);
+    if (activeTab !== "cod") return;
+    let active = true;
+    const fetchUnsettledCod = async () => {
+      try {
+        const rows = await shipmentsApi.getShipments({ codUnsettled: true });
+        if (!active) return;
+        setUnsettledShipments(rows);
+      } catch (e) {
+        if (!active) return;
+        toast.error(getShipmentErrorMessage(e, "Không thể tải danh sách COD chưa đối soát."));
+      } finally {
+        if (active) setCodLoading(false);
+      }
+    };
+    void fetchUnsettledCod();
+    return () => {
+      active = false;
+    };
+  }, [activeTab, toast]);
 
   const filteredShipments = useMemo(() => {
     const q = search.trim().toLocaleLowerCase("vi");
@@ -196,32 +237,29 @@ export const AdminShipmentsPage = () => {
   }, [unsettledShipments]);
 
   const activeCourierGroup = useMemo(
-    () => unsettledByCourier.find((g) => g.courierId === settlementCourierId) ?? null,
+    () =>
+      unsettledByCourier.find((g) => g.courierId === settlementCourierId) ??
+      unsettledByCourier[0] ??
+      null,
     [unsettledByCourier, settlementCourierId],
   );
 
-  useEffect(() => {
-    if (activeTab !== "cod") return;
-    if (unsettledByCourier.length === 0) {
-      setSettlementCourierId("");
-      setSelectedShipmentIds([]);
-      return;
+  const effectiveSelectedShipmentIds = useMemo(() => {
+    if (!activeCourierGroup) return [];
+    if (selectedShipmentIds === null) {
+      return activeCourierGroup.items.map((item) => item.id);
     }
-    const stillExists = unsettledByCourier.some((g) => g.courierId === settlementCourierId);
-    if (!stillExists) {
-      const first = unsettledByCourier[0];
-      setSettlementCourierId(first.courierId);
-      setSelectedShipmentIds(first.items.map((item) => item.id));
-    }
-  }, [activeTab, unsettledByCourier, settlementCourierId]);
+    const validIds = new Set(activeCourierGroup.items.map((item) => item.id));
+    return selectedShipmentIds.filter((id) => validIds.has(id));
+  }, [activeCourierGroup, selectedShipmentIds]);
 
   const selectedCodTotal = useMemo(() => {
     if (!activeCourierGroup) return 0;
-    const selectedSet = new Set(selectedShipmentIds);
+    const selectedSet = new Set(effectiveSelectedShipmentIds);
     return activeCourierGroup.items
       .filter((s) => selectedSet.has(s.id))
       .reduce((sum, s) => sum + Number(s.codAmount ?? 0), 0);
-  }, [activeCourierGroup, selectedShipmentIds]);
+  }, [activeCourierGroup, effectiveSelectedShipmentIds]);
 
   const openTimeline = async (shipment: Shipment) => {
     setTimelineShipment(shipment);
@@ -291,12 +329,12 @@ export const AdminShipmentsPage = () => {
   };
 
   const handleSettleCod = async () => {
-    if (!settlementCourierId || selectedShipmentIds.length === 0) return;
+    if (!activeCourierGroup || effectiveSelectedShipmentIds.length === 0) return;
     setBusy(true);
     try {
       const res = await shipmentsApi.settleCod({
-        courierId: settlementCourierId,
-        shipmentIds: selectedShipmentIds,
+        courierId: activeCourierGroup.courierId,
+        shipmentIds: effectiveSelectedShipmentIds,
         requestId: createShipmentRequestId("cod"),
         expectedTotalAmount: Number(selectedCodTotal.toFixed(2)),
         note: settlementNote.trim() || undefined,
@@ -305,7 +343,7 @@ export const AdminShipmentsPage = () => {
         `Đã đối soát ${res.shipmentCount} vận đơn · Tổng ${formatCurrency(res.totalCodAmountNumber)}.`,
       );
       setSettlementNote("");
-      setSelectedShipmentIds([]);
+      setSelectedShipmentIds(null);
       await Promise.all([loadUnsettledCod(), loadShipments()]);
     } catch (e) {
       toast.error(getShipmentErrorMessage(e, "Đối soát COD thất bại."));
@@ -315,15 +353,17 @@ export const AdminShipmentsPage = () => {
   };
 
   const toggleShipmentSelection = (id: string) => {
-    setSelectedShipmentIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    setSelectedShipmentIds(
+      effectiveSelectedShipmentIds.includes(id)
+        ? effectiveSelectedShipmentIds.filter((item) => item !== id)
+        : [...effectiveSelectedShipmentIds, id],
     );
   };
 
   const toggleSelectAllForCourier = () => {
     if (!activeCourierGroup) return;
     const allIds = activeCourierGroup.items.map((item) => item.id);
-    if (selectedShipmentIds.length === allIds.length) {
+    if (effectiveSelectedShipmentIds.length === allIds.length) {
       setSelectedShipmentIds([]);
     } else {
       setSelectedShipmentIds(allIds);
@@ -636,14 +676,14 @@ export const AdminShipmentsPage = () => {
                   Shipper đang giữ tiền COD
                 </h2>
                 {unsettledByCourier.map((group) => {
-                  const active = group.courierId === settlementCourierId;
+                  const active = group.courierId === activeCourierGroup?.courierId;
                   return (
                     <button
                       key={group.courierId}
                       type="button"
                       onClick={() => {
                         setSettlementCourierId(group.courierId);
-                        setSelectedShipmentIds(group.items.map((i) => i.id));
+                        setSelectedShipmentIds(null);
                       }}
                       className={`w-full text-left p-3 rounded-lg border transition-colors ${
                         active
@@ -688,7 +728,7 @@ export const AdminShipmentsPage = () => {
                         onClick={toggleSelectAllForCourier}
                         className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                       >
-                        {selectedShipmentIds.length === activeCourierGroup.items.length
+                        {effectiveSelectedShipmentIds.length === activeCourierGroup.items.length
                           ? "Bỏ chọn tất cả"
                           : "Chọn tất cả"}
                       </button>
@@ -706,7 +746,7 @@ export const AdminShipmentsPage = () => {
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {activeCourierGroup.items.map((item) => {
-                            const checked = selectedShipmentIds.includes(item.id);
+                            const checked = effectiveSelectedShipmentIds.includes(item.id);
                             return (
                               <tr key={item.id} className="hover:bg-slate-50/70">
                                 <td className="py-2.5 px-3">
@@ -744,7 +784,7 @@ export const AdminShipmentsPage = () => {
                     <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-sm text-slate-600">
-                          Đã chọn <strong>{selectedShipmentIds.length}</strong> vận đơn
+                          Đã chọn <strong>{effectiveSelectedShipmentIds.length}</strong> vận đơn
                         </span>
                         <span className="text-lg font-bold text-emerald-700">
                           Tổng cần nhận: {formatCurrency(selectedCodTotal)}
@@ -760,7 +800,7 @@ export const AdminShipmentsPage = () => {
                       <div className="flex justify-end">
                         <button
                           type="button"
-                          disabled={busy || selectedShipmentIds.length === 0}
+                          disabled={busy || effectiveSelectedShipmentIds.length === 0}
                           onClick={handleSettleCod}
                           className="px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
                         >

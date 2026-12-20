@@ -10,7 +10,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { getShipmentErrorMessage, shipmentsApi } from "../../api/shipments.api";
-import { getShipmentStatusTone } from "./OrderShipmentTab";
+import { getShipmentStatusTone } from "./shipment.utils";
 import {
   SHIPMENT_STATUS_LABELS,
   type OrderTracking,
@@ -63,8 +63,27 @@ export const CustomerOrderTracking: React.FC<CustomerOrderTrackingProps> = ({
   }, [orderId]);
 
   useEffect(() => {
-    void loadTracking();
-  }, [loadTracking]);
+    let active = true;
+    const fetchTracking = async () => {
+      try {
+        const data = await shipmentsApi.getOrderTracking(orderId);
+        if (!active) return;
+        setTracking(data);
+        setError("");
+      } catch (e) {
+        if (!active) return;
+        setError(
+          getShipmentErrorMessage(e, "Không thể tải thông tin theo dõi giao hàng."),
+        );
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void fetchTracking();
+    return () => {
+      active = false;
+    };
+  }, [orderId]);
 
   return (
     <div>

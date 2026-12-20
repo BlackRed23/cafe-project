@@ -46,13 +46,15 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({ pr
   const [pagination, setPagination] = useState<ReviewPagination>(EMPTY_PAGINATION);
   const [selectedRating, setSelectedRating] = useState<number | undefined>(undefined);
   const [page, setPage] = useState(1);
+  const [prevProductId, setPrevProductId] = useState(productId);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  if (productId !== prevProductId) {
+    setPrevProductId(productId);
     setSelectedRating(undefined);
     setPage(1);
-  }, [productId]);
+  }
 
   useEffect(() => {
     let active = true;

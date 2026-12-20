@@ -21,7 +21,7 @@ import { Alert } from "../../components/common/Alert";
 import { Loading } from "../../components/common/Loading";
 import { Modal } from "../../components/common/Modal";
 import { useToast } from "../../contexts/ToastContext";
-import { getShipmentStatusTone } from "../../features/shipment/OrderShipmentTab";
+import { getShipmentStatusTone } from "../../features/shipment/shipment.utils";
 import {
   SHIPMENT_STATUS_LABELS,
   type Shipment,
@@ -86,8 +86,25 @@ export const CourierShipmentsPage = () => {
   }, []);
 
   useEffect(() => {
-    void loadShipments();
-  }, [loadShipments]);
+    let active = true;
+    const fetchShipments = async () => {
+      try {
+        const rows = await shipmentsApi.getMyShipments();
+        if (!active) return;
+        setShipments(rows);
+        setError("");
+      } catch (e) {
+        if (!active) return;
+        setError(getShipmentErrorMessage(e, "Không thể tải danh sách đơn giao của bạn."));
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void fetchShipments();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const stats = useMemo(() => {
     let activeCount = 0;

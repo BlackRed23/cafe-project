@@ -120,8 +120,41 @@ export const AdminReviewsPage: React.FC = () => {
   }, [statusFilter, ratingFilter, hasReplyFilter, appliedSearch, page]);
 
   useEffect(() => {
-    fetchReviews();
-  }, [fetchReviews]);
+    let active = true;
+    const loadReviews = async () => {
+      try {
+        const [filteredRes, snapshotRes] = await Promise.all([
+          reviewsApi.getAdminReviews({
+            status: statusFilter || undefined,
+            rating: ratingFilter ? Number(ratingFilter) : undefined,
+            hasReply:
+              hasReplyFilter === ""
+                ? undefined
+                : hasReplyFilter === "true",
+            search: appliedSearch || undefined,
+            page,
+            limit: 20,
+          }),
+          reviewsApi.getAdminReviews({ page: 1, limit: 100 }),
+        ]);
+        if (!active) return;
+        setReviews(filteredRes.reviews ?? []);
+        setPagination(filteredRes.pagination ?? EMPTY_PAGINATION);
+        setKpiReviews(snapshotRes.reviews ?? []);
+        setKpiTotal(snapshotRes.pagination?.total ?? snapshotRes.reviews?.length ?? 0);
+        setError(null);
+      } catch (err) {
+        if (!active) return;
+        setError(getReviewErrorMessage(err, "Không thể tải danh sách đánh giá."));
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    };
+    void loadReviews();
+    return () => {
+      active = false;
+    };
+  }, [statusFilter, ratingFilter, hasReplyFilter, appliedSearch, page]);
 
   const kpis = useMemo(() => {
     const count = kpiReviews.length;
