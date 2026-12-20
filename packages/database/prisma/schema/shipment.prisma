@@ -1,0 +1,60 @@
+enum DeliveryChannel {
+  INTERNAL
+}
+
+enum ShipmentStatus {
+  PENDING_ASSIGN
+  ASSIGNED
+  PICKED_UP
+  IN_TRANSIT
+  DELIVERED
+  DELIVERY_FAILED
+  RETURNING
+  RETURNED
+  CANCELLED
+}
+
+model Shipment {
+  id                   String          @id @default(cuid())
+  orderId              String
+  order                Order           @relation(fields: [orderId], references: [id])
+  channel              DeliveryChannel @default(INTERNAL)
+  externalTrackingCode String?
+  status               ShipmentStatus  @default(PENDING_ASSIGN)
+  assignedCourierId    String?
+  assignedCourier      User?           @relation("ShipmentAssignedCourier", fields: [assignedCourierId], references: [id], onDelete: SetNull)
+  codAmount            Decimal         @default(0) @db.Decimal(12, 2)
+  codCollectedAt       DateTime?
+  codSettledAt         DateTime?
+  pickupAt             DateTime?
+  deliveredAt          DateTime?
+  failedReason         String?
+  attemptCount         Int             @default(0)
+  version              Int             @default(0)
+
+  events ShipmentEvent[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orderId])
+  @@index([status])
+  @@index([assignedCourierId, status])
+  @@index([externalTrackingCode])
+}
+
+model ShipmentEvent {
+  id         String         @id @default(cuid())
+  shipmentId String
+  shipment   Shipment       @relation(fields: [shipmentId], references: [id])
+  fromStatus ShipmentStatus
+  toStatus   ShipmentStatus
+  actorId    String
+  reason     String?
+  payload    Json
+  requestId  String
+  createdAt  DateTime       @default(now())
+
+  @@unique([shipmentId, requestId])
+  @@index([shipmentId, createdAt])
+}

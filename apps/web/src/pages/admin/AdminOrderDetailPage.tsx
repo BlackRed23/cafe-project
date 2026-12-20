@@ -22,6 +22,7 @@ import {
   salesLabels,
 } from "../../features/sales/salesFeedback";
 import { SalesOperations } from "../../features/sales/SalesOperations";
+import { OrderShipmentTab } from "../../features/shipment/OrderShipmentTab";
 import "../../features/sales/sales.css";
 
 export const AdminOrderDetailPage = () =>
@@ -43,6 +44,7 @@ function SalesDetailContent({ id }: { id?: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [action, setAction] = useState<Action | null>(null);
+  const [activeTab, setActiveTab] = useState<"detail" | "shipment">("detail");
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
   const lock = useRef(false);
@@ -200,6 +202,34 @@ function SalesDetailContent({ id }: { id?: string }) {
           Đơn đã hủy. Lịch sử tiêu hao và thanh toán được giữ nguyên.
         </Alert>
       )}
+      <div className="flex items-center gap-2 border-b border-slate-200 mb-4">
+        <button
+          type="button"
+          onClick={() => setActiveTab("detail")}
+          className={`px-4 py-2 text-sm font-semibold border-b-2 transition-colors ${
+            activeTab === "detail"
+              ? "border-amber-600 text-amber-700"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          Chi tiết đơn hàng
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("shipment")}
+          className={`px-4 py-2 text-sm font-semibold border-b-2 transition-colors ${
+            activeTab === "shipment"
+              ? "border-amber-600 text-amber-700"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          Vận đơn giao hàng (Shipment)
+        </button>
+      </div>
+      {activeTab === "shipment" ? (
+        <OrderShipmentTab order={order} onOrderRefresh={reload} />
+      ) : (
+        <>
       <div className="sales-detail-grid">
         <div className="sales-stack">
           <section className="sales-panel">
@@ -439,6 +469,8 @@ function SalesDetailContent({ id }: { id?: string }) {
         onRefresh={reload}
         disabled={busy || stale}
       />
+        </>
+      )}
       <Modal
         isOpen={!!action}
         onClose={() => {

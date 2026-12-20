@@ -18,6 +18,7 @@ import {
   Settings,
   FlaskConical,
   Play,
+  Star,
 } from "lucide-react";
 import logoInventory from "../../assets/logo-inventory1.png";
 
@@ -55,6 +56,9 @@ const MENU_GROUPS = [
     label: "Bán hàng",
     items: [
       { label: "Đơn hàng", path: "/admin/orders", icon: Receipt },
+      { label: "Điều phối giao hàng", path: "/admin/shipments", icon: Truck },
+      { label: "Đơn giao của tôi", path: "/admin/my-shipments", icon: Package },
+      { label: "Đánh giá khách hàng", path: "/admin/reviews", icon: Star },
       { label: "Mô phỏng bán hàng", path: "/admin/simulate-sale", icon: Play },
     ],
   },
@@ -155,7 +159,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ sidebarOpen, setSidebarOpen })
         {MENU_GROUPS.map((group) => {
           const visibleItems = group.items.filter(item => {
             if (isStaff) {
-              return !["/admin/suppliers", "/admin/users", "/admin/system-settings", "/admin/simulate-sale"].includes(item.path);
+              return !["/admin/suppliers", "/admin/users", "/admin/system-settings", "/admin/simulate-sale", "/admin/shipments"].includes(item.path);
             }
             return true;
           });

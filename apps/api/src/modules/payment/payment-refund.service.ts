@@ -71,3 +71,82 @@ export const attestCashPaymentRefund = async (
     adminOnly(user);
     return paymentRefundRepository.attestCashRefund(paymentId, refundId, input.receiptRef, user.id);
 };
+
+export interface ShipmentReturnRefundSuggestion {
+    status: 'REQUESTED' | 'SUGGESTED';
+    paymentId: string;
+    orderId: string;
+    shipmentId: string;
+    amount: number;
+    refundId: string | null;
+    requestId: string;
+    reason: string;
+    note?: string;
+}
+
+export const suggestPaymentRefundForShipmentReturn = async (
+    input: {
+        paymentId: string;
+        orderId: string;
+        shipmentId: string;
+        amount: number;
+        requestId: string;
+        reason: string;
+    },
+    user: JwtUserPayload
+): Promise<ShipmentReturnRefundSuggestion> => {
+    const refundRequestId = `shipment-return:${input.shipmentId}:${input.requestId}`.slice(0, 128);
+    const roundedAmount = Math.round(input.amount);
+
+    if (user.role === 'ADMIN' && roundedAmount > 0) {
+        try {
+            const refund = await requestPaymentRefund(
+                input.paymentId,
+                {
+                    requestId: refundRequestId,
+                    amount: String(roundedAmount),
+                    reason: input.reason,
+                    approvalRef: `SHIPMENT_RETURN:${input.shipmentId}`
+                },
+                user
+            );
+            return {
+                status: 'REQUESTED',
+                paymentId: input.paymentId,
+                orderId: input.orderId,
+                shipmentId: input.shipmentId,
+                amount: roundedAmount,
+                refundId: refund.id,
+                requestId: refundRequestId,
+                reason: input.reason
+            };
+        } catch (error) {
+            if (error instanceof HttpError && error.code === 'REFUND_POLICY_DISABLED') {
+                return {
+                    status: 'SUGGESTED',
+                    paymentId: input.paymentId,
+                    orderId: input.orderId,
+                    shipmentId: input.shipmentId,
+                    amount: roundedAmount,
+                    refundId: null,
+                    requestId: refundRequestId,
+                    reason: input.reason,
+                    note: 'Chính sách hoàn tiền chưa kích hoạt; đã tạo gợi ý hoàn tiền chờ ADMIN xử lý.'
+                };
+            }
+            throw error;
+        }
+    }
+
+    return {
+        status: 'SUGGESTED',
+        paymentId: input.paymentId,
+        orderId: input.orderId,
+        shipmentId: input.shipmentId,
+        amount: roundedAmount,
+        refundId: null,
+        requestId: refundRequestId,
+        reason: input.reason,
+        note: 'Đơn online đã thanh toán bị hoàn hàng; cần ADMIN phê duyệt hoàn tiền.'
+    };
+};

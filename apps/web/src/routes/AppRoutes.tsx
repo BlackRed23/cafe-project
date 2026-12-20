@@ -32,6 +32,9 @@ import { AdminIngredientDetailPage } from "../pages/admin/AdminIngredientDetailP
 import { AdminInventoryTransactionsPage } from "../pages/admin/AdminInventoryTransactionsPage";
 import { AdminSuppliersPage } from "../pages/admin/AdminSuppliersPage";
 import { AdminOrdersPage } from "../pages/admin/AdminOrdersPage";
+import { AdminShipmentsPage } from "../pages/admin/AdminShipmentsPage";
+import { CourierShipmentsPage } from "../pages/admin/CourierShipmentsPage";
+import { AdminReviewsPage } from "../pages/admin/AdminReviewsPage";
 import { AdminOrderDetailPage } from "../pages/admin/AdminOrderDetailPage";
 import { AdminSimulateSalePage } from "../pages/admin/AdminSimulateSalePage";
 import { AdminPurchaseRequestsPage } from "../pages/admin/AdminPurchaseRequestsPage";
@@ -159,6 +162,9 @@ export const AppRoutes: React.FC = () => {
           <Route path="suppliers" element={<AdminOnlyRoute><AdminSuppliersPage /></AdminOnlyRoute>} />
           <Route path="orders" element={<AdminOrdersPage />} />
           <Route path="orders/:id" element={<AdminOrderDetailPage />} />
+          <Route path="shipments" element={<AdminOnlyRoute><AdminShipmentsPage /></AdminOnlyRoute>} />
+          <Route path="my-shipments" element={<CourierShipmentsPage />} />
+          <Route path="reviews" element={<AdminReviewsPage />} />
           <Route path="simulate-sale" element={<AdminOnlyRoute><AdminSimulateSalePage /></AdminOnlyRoute>} />
           <Route path="purchase-requests" element={<AdminPurchaseRequestsPage />} />
           <Route path="purchase-requests/:id" element={<AdminPurchaseRequestDetailPage />} />
