@@ -3083,7 +3083,7 @@
     },
     {
       "file": "apps/api/tests/test-db-security.test.cjs",
-      "sha256": "9827b2078feaf86e985259d255d1b32ad5f28401a68f7be71c6795ed74091737",
+      "sha256": "c8e2c3347947284f172588641500cb8d2db2e37946ff432e129e60de17679ad3",
       "tiers": [
         "core",
         "module",
@@ -10838,7 +10838,7 @@
     },
     {
       "file": "apps/web/tests/sales-admin.test.cjs",
-      "sha256": "da6a36165367e5e074e8245191c599319a87ddbf638309a9081759c9f1676e3d",
+      "sha256": "978916787d89df6c339a776e2e36e3c8602b04961de9b9bf4afadef8321fce9c",
       "tiers": [
         "module",
         "full"
