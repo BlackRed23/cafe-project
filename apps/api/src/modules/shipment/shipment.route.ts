@@ -56,7 +56,7 @@ export const courierShipmentRoutes = Router();
 courierShipmentRoutes.get(
     '/',
     authenticate,
-    requireRole(['STAFF', 'ADMIN']),
+    requireRole(['STAFF']),
     asyncHandler(listMyShipments)
 );
 

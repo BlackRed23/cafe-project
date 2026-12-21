@@ -5,6 +5,7 @@ import { AdminLayout } from "../layouts/AdminLayout";
 import { ProtectedRoute } from "./ProtectedRoute";
 import { AdminRoute } from "./AdminRoute";
 import { AdminOnlyRoute } from "./AdminOnlyRoute";
+import { StaffOnlyRoute } from "./StaffOnlyRoute";
 
 // Customer pages
 import { HomePage } from "../pages/HomePage";
@@ -163,7 +164,7 @@ export const AppRoutes: React.FC = () => {
           <Route path="orders" element={<AdminOrdersPage />} />
           <Route path="orders/:id" element={<AdminOrderDetailPage />} />
           <Route path="shipments" element={<AdminOnlyRoute><AdminShipmentsPage /></AdminOnlyRoute>} />
-          <Route path="my-shipments" element={<CourierShipmentsPage />} />
+          <Route path="my-shipments" element={<StaffOnlyRoute><CourierShipmentsPage /></StaffOnlyRoute>} />
           <Route path="reviews" element={<AdminReviewsPage />} />
           <Route path="simulate-sale" element={<AdminOnlyRoute><AdminSimulateSalePage /></AdminOnlyRoute>} />
           <Route path="purchase-requests" element={<AdminPurchaseRequestsPage />} />

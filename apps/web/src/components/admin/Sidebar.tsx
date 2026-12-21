@@ -161,7 +161,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ sidebarOpen, setSidebarOpen })
             if (isStaff) {
               return !["/admin/suppliers", "/admin/users", "/admin/system-settings", "/admin/simulate-sale", "/admin/shipments"].includes(item.path);
             }
-            return true;
+            return item.path !== "/admin/my-shipments";
           });
 
           if (visibleItems.length === 0) return null;
