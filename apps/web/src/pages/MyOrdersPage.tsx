@@ -2,7 +2,9 @@ import React, { useState, useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ordersApi, getOrderErrorMessage } from "../api/orders.api";
 import { paymentsApi } from "../api/payments.api";
+import { reviewsApi } from "../api/reviews.api";
 import type { Order } from "../types/order.types";
+import type { ProductReview } from "../types/review.types";
 import { formatCurrency } from "../utils/formatCurrency";
 import { getZoneLabel } from "../utils/shipping";
 import { getPaymentMethodLabel } from "../utils/payment";
@@ -11,7 +13,11 @@ import { Badge } from "../components/common/Badge";
 import { Loading } from "../components/common/Loading";
 import { EmptyState } from "../components/common/EmptyState";
 import { Button } from "../components/common/Button";
+import { Modal } from "../components/common/Modal";
 import { useToast } from "../contexts/ToastContext";
+import { CustomerOrderTracking } from "../features/shipment/CustomerOrderTracking";
+import { ReviewModal, type ReviewModalTarget } from "../features/review/ReviewModal";
+import { VietQrPaymentPanel } from "../features/payment/VietQrPaymentPanel";
 import {
   CheckCircle2,
   ChevronDown,
@@ -20,11 +26,13 @@ import {
   Calendar,
   CreditCard,
   DollarSign,
+  QrCode,
   Sparkles,
   User,
   Phone,
   MapPin,
   MessageSquare,
+  Star,
 } from "lucide-react";
 
 export const MyOrdersPage: React.FC = () => {
@@ -38,12 +46,23 @@ export const MyOrdersPage: React.FC = () => {
 
   // State to toggle expanded order items view
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+  const [reviewableItemIds, setReviewableItemIds] = useState<Set<string>>(new Set());
+  const [reviewableLoaded, setReviewableLoaded] = useState(false);
+  const [reviewsByItemId, setReviewsByItemId] = useState<Record<string, ProductReview>>({});
+  const [reviewModalTarget, setReviewModalTarget] = useState<ReviewModalTarget | null>(null);
+  const [vietQrModalOrderId, setVietQrModalOrderId] = useState<string | null>(null);
 
   useEffect(() => {
     const fetchOrders = async () => {
       try {
         setIsLoading(true);
-        const data = await ordersApi.getMyOrders();
+        const [data, reviewableResult] = await Promise.all([
+          ordersApi.getMyOrders(),
+          reviewsApi
+            .getMyReviewableItems()
+            .then((items) => ({ ok: true as const, items }))
+            .catch(() => ({ ok: false as const, items: [] })),
+        ]);
         // Sort orders by newest first
         const sorted = data.sort((a, b) => {
           const d1 = a.createdAt || a.created_at || "";
@@ -51,6 +70,8 @@ export const MyOrdersPage: React.FC = () => {
           return new Date(d2).getTime() - new Date(d1).getTime();
         });
         setOrders(sorted);
+        setReviewableItemIds(new Set(reviewableResult.items.map((item) => item.orderItemId)));
+        setReviewableLoaded(reviewableResult.ok);
       } catch {
         setError("Không thể tải danh sách đơn hàng của bạn. Vui lòng tải lại.");
       } finally {
@@ -59,6 +80,18 @@ export const MyOrdersPage: React.FC = () => {
     };
     fetchOrders();
   }, []);
+
+  const handleReviewSaved = (savedReview: ProductReview) => {
+    setReviewsByItemId((prev) => ({
+      ...prev,
+      [savedReview.orderItemId]: savedReview,
+    }));
+    setReviewableItemIds((prev) => {
+      const next = new Set(prev);
+      next.delete(savedReview.orderItemId);
+      return next;
+    });
+  };
 
   const toggleExpand = (id: string) => {
     if (expandedOrderId === id) {
@@ -162,6 +195,10 @@ export const MyOrdersPage: React.FC = () => {
                 method === "VNPAY" &&
                 order.paymentStatus === "PENDING" &&
                 order.status !== "CANCELLED";
+              const canPayVietQr =
+                method === "VIET_QR" &&
+                order.paymentStatus === "PENDING" &&
+                order.status !== "CANCELLED";
 
               return (
                 <div
@@ -217,6 +254,19 @@ export const MyOrdersPage: React.FC = () => {
 
                     {/* Badges & Retry Button & Arrow */}
                     <div className="flex items-center gap-2.5 justify-between md:justify-end border-t border-slate-100 pt-3 md:border-t-0 md:pt-0">
+                      {canPayVietQr && (
+                        <Button
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setVietQrModalOrderId(order.id);
+                          }}
+                          className="gap-1.5 bg-[var(--color-cafe-brand)] hover:bg-[var(--color-cafe-brand-hover)] text-white border-none text-xs px-3 py-1.5 transition-colors"
+                        >
+                          <QrCode size={14} />
+                          Thanh toán / Xem mã QR
+                        </Button>
+                      )}
                       {canRetryOnline && (
                         <Button
                           size="sm"
@@ -241,6 +291,9 @@ export const MyOrdersPage: React.FC = () => {
                   {/* Expanded Details */}
                   {isExpanded && (
                     <div className="border-t border-amber-900/5 bg-[#faf6f0]/50 p-5 sm:p-6 space-y-4">
+                      {/* Shipment Tracking Timeline */}
+                      <CustomerOrderTracking orderId={order.id} />
+
                       {/* Shipping Info */}
                       {(order.shippingName || order.shippingPhone || order.shippingAddress) && (
                         <div>
@@ -299,40 +352,85 @@ export const MyOrdersPage: React.FC = () => {
                             const itemName = item.product?.name || item.Product?.name || "Sản phẩm";
                             const itemUnit = item.product?.unit || item.Product?.unit || "hộp";
                             const lineTotal = formatCurrency((item.price || item.Price || 0) * item.quantity);
-
-                            if (productId) {
-                              return (
-                                <Link
-                                  key={item.id}
-                                  to={`/products/${encodeURIComponent(productId)}`}
-                                  className="group p-4 flex items-center justify-between text-sm hover:bg-amber-50/40 transition-colors cursor-pointer"
-                                >
-                                  <div>
-                                    <p className="font-bold text-slate-800 group-hover:text-amber-800 group-hover:underline transition-colors">
-                                      {itemName}
-                                    </p>
-                                    <p className="text-slate-400 text-xs mt-0.5 font-light">
-                                      Số lượng: {item.quantity} {itemUnit}
-                                    </p>
-                                  </div>
-                                  <span className="font-bold text-slate-800">
-                                    {lineTotal}
-                                  </span>
-                                </Link>
-                              );
-                            }
+                            const existingReview = reviewsByItemId[item.id];
+                            const canCreateItemReview =
+                              !existingReview &&
+                              (reviewableLoaded
+                                ? reviewableItemIds.has(item.id)
+                                : order.status === "COMPLETED");
+                            const canEditItemReview =
+                              Boolean(existingReview) &&
+                              existingReview.status !== "HIDDEN" &&
+                              !existingReview.editedAt;
 
                             return (
-                              <div key={item.id} className="p-4 flex items-center justify-between text-sm">
-                                <div>
-                                  <p className="font-bold text-slate-800">{itemName}</p>
+                              <div
+                                key={item.id}
+                                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm hover:bg-amber-50/30 transition-colors"
+                              >
+                                <div className="min-w-0">
+                                  {productId ? (
+                                    <Link
+                                      to={`/products/${encodeURIComponent(productId)}`}
+                                      className="font-bold text-slate-800 hover:text-amber-800 hover:underline transition-colors"
+                                    >
+                                      {itemName}
+                                    </Link>
+                                  ) : (
+                                    <p className="font-bold text-slate-800">{itemName}</p>
+                                  )}
                                   <p className="text-slate-400 text-xs mt-0.5 font-light">
                                     Số lượng: {item.quantity} {itemUnit}
                                   </p>
                                 </div>
-                                <span className="font-bold text-slate-800">
-                                  {lineTotal}
-                                </span>
+
+                                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                                  <span className="font-bold text-slate-800">{lineTotal}</span>
+
+                                  {canCreateItemReview && (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() =>
+                                        setReviewModalTarget({
+                                          orderItemId: item.id,
+                                          productName: itemName,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1.5 border-amber-700/30 text-amber-800 hover:bg-amber-50 rounded-xl text-xs"
+                                    >
+                                      <Star size={13} className="fill-amber-400 text-amber-400" />
+                                      Đánh giá
+                                    </Button>
+                                  )}
+
+                                  {existingReview && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">
+                                        <Star size={12} className="fill-amber-400 text-amber-400" />
+                                        {existingReview.rating}/5
+                                      </span>
+                                      {canEditItemReview && (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          onClick={() =>
+                                            setReviewModalTarget({
+                                              orderItemId: item.id,
+                                              productName: itemName,
+                                              existingReview,
+                                            })
+                                          }
+                                          className="border-slate-200 text-slate-600 hover:bg-slate-50 rounded-xl text-xs"
+                                        >
+                                          Sửa đánh giá
+                                        </Button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
                             );
                           })}
@@ -386,6 +484,36 @@ export const MyOrdersPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      <ReviewModal
+        target={reviewModalTarget}
+        onClose={() => setReviewModalTarget(null)}
+        onSaved={handleReviewSaved}
+      />
+
+      <Modal
+        isOpen={Boolean(vietQrModalOrderId)}
+        onClose={() => setVietQrModalOrderId(null)}
+        title="Thanh toán chuyển khoản VietQR"
+        size="lg"
+      >
+        {vietQrModalOrderId && (
+          <VietQrPaymentPanel
+            orderId={vietQrModalOrderId}
+            compact
+            onPaid={(paidData) => {
+              setOrders((prev) =>
+                prev.map((o) =>
+                  o.id === paidData.orderId
+                    ? { ...o, paymentStatus: "PAID", status: paidData.orderStatus }
+                    : o
+                )
+              );
+            }}
+            onViewOrders={() => setVietQrModalOrderId(null)}
+          />
+        )}
+      </Modal>
     </div>
   );
 };

@@ -77,7 +77,9 @@ test('bootstrap preserves health and route mounting; unauthenticated /test-db is
                 inventoryRoutes: router, inventoryTransactionRoutes: router,
                 stocktakeRoutes: router,
                 purchaseOrderRoutes: router,
-                productSupplierRoutes: router, supplierProductRoutes: router, supplierRoutes: router
+                productSupplierRoutes: router, supplierProductRoutes: router, supplierRoutes: router,
+                courierShipmentRoutes: router, orderTrackingRoutes: router,
+                adminReviewRoutes: router, meReviewableRoutes: router, productReviewRoutes: router
             };
         }
         throw new Error(`Unexpected import: ${name}`);
@@ -89,7 +91,7 @@ test('bootstrap preserves health and route mounting; unauthenticated /test-db is
     assert.equal(continuations, 1);
     closeListener();
     assert.equal(closed, 1);
-    assert.equal(routes.size, 18);
+    assert.equal(routes.size, 20);
     const emailAccountRouter = routes.get('./modules/email-account/email-account.route');
     assert.ok(emailAccountRouter, 'Expected purchase-order email account router to be imported');
     const emailAccountLayer = app._router.stack.find(layer => layer.handle === emailAccountRouter);
@@ -99,7 +101,7 @@ test('bootstrap preserves health and route mounting; unauthenticated /test-db is
     for (const router of routes.values()) {
         assert.ok(app._router.stack.some(layer => layer.handle === router));
     }
-    assert.equal(app._router.stack.filter(layer => layer.handle?.stack).length, 23);
+    assert.equal(app._router.stack.filter(layer => layer.handle?.stack).length, 30);
     const inProcess = process.env.TEST_IN_PROCESS === '1';
     const server = inProcess ? undefined : http.createServer(app);
     if (server) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

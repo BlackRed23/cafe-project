@@ -4,6 +4,7 @@ import type { PaymentMethod } from "../types/order.types";
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   CASH: "Tiền mặt",
   VNPAY: "VNPay",
+  VIET_QR: "Chuyển khoản VietQR",
 };
 
 export function getPaymentMethodLabel(method: PaymentMethod | string | null | undefined): string {

@@ -42,6 +42,12 @@ export interface Product {
   certifications?: string | null;
   expiryInfo?: string | null;
   expiry_info?: string | null;
+  averageRating?: number | null;
+  reviewCount?: number | null;
+  reviewSummary?: {
+    averageRating: number;
+    totalReviews: number;
+  } | null;
 }
 
 export type ProductWritePayload = Omit<Partial<Product>, "requiresRecipe" | "expectedUpdatedAt"> & { requiresRecipe?: boolean };

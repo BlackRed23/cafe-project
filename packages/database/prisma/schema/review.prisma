@@ -1,0 +1,49 @@
+enum ReviewStatus {
+  PENDING
+  PUBLISHED
+  HIDDEN
+}
+
+model ProductReview {
+  id                 String       @id @default(cuid())
+  productId          String
+  product            Product      @relation(fields: [productId], references: [id])
+  orderId            String
+  order              Order        @relation(fields: [orderId], references: [id])
+  orderItemId        String       @unique
+  orderItem          OrderItem    @relation(fields: [orderItemId], references: [id])
+  userId             String
+  user               User         @relation("ProductReviewAuthor", fields: [userId], references: [id])
+  rating             Int
+  comment            String?
+  status             ReviewStatus @default(PUBLISHED)
+  isVerifiedPurchase Boolean      @default(true)
+  shopReply          String?
+  repliedById        String?
+  repliedBy          User?        @relation("ProductReviewRepliedBy", fields: [repliedById], references: [id], onDelete: SetNull)
+  repliedAt          DateTime?
+  hiddenReason       String?
+  editedAt           DateTime?
+
+  moderationLogs ReviewModerationLog[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([productId, status, createdAt])
+  @@index([userId])
+  @@index([orderId])
+}
+
+model ReviewModerationLog {
+  id         String        @id @default(cuid())
+  reviewId   String
+  review     ProductReview @relation(fields: [reviewId], references: [id])
+  actorId    String
+  fromStatus ReviewStatus
+  toStatus   ReviewStatus
+  reason     String?
+  createdAt  DateTime      @default(now())
+
+  @@index([reviewId, createdAt])
+}

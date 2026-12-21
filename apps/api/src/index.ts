@@ -6,8 +6,17 @@ import categoryRoutes from './modules/category/category.route';
 import { ingredientRoutes } from './modules/ingredient/ingredient.route';
 import { inventoryRoutes, inventoryTransactionRoutes } from './modules/inventory/inventory.route';
 import orderRoutes from './modules/order/order.route';
+import shipmentRoutes, {
+    courierShipmentRoutes,
+    orderTrackingRoutes
+} from './modules/shipment/shipment.route';
 import paymentRoutes from './modules/payment/payment.route';
 import productRoutes from './modules/product/product.route';
+import reviewRoutes, {
+    adminReviewRoutes,
+    meReviewableRoutes,
+    productReviewRoutes
+} from './modules/review/review.route';
 import { productRecipeRoutes, toppingRoutes } from './modules/recipe/recipe.route';
 import purchaseRoutes, { purchaseOrderRoutes } from './modules/purchase/purchase.route';
 import simulateSaleRoutes from './modules/simulate-sale/simulate-sale.route';
@@ -62,12 +71,19 @@ app.use('/api/auth', authRoutes);
 app.use('/api/agent', agentRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/products', productRoutes);
+app.use('/api/products', productReviewRoutes);
 app.use('/api/products', productRecipeRoutes);
 app.use('/api/toppings', toppingRoutes);
 app.use('/api/ingredients', ingredientRoutes);
 app.use('/api/inventories', inventoryRoutes);
 app.use('/api/inventory-transactions', inventoryTransactionRoutes);
 app.use('/api/orders', orderRoutes);
+app.use('/api/orders', orderTrackingRoutes);
+app.use('/api/shipments', shipmentRoutes);
+app.use('/api/me/shipments', courierShipmentRoutes);
+app.use('/api/reviews', reviewRoutes);
+app.use('/api/admin/reviews', adminReviewRoutes);
+app.use('/api/me/reviewable-items', meReviewableRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/purchase-requests', purchaseRoutes);
 app.use('/api/purchase-orders', purchaseOrderRoutes);

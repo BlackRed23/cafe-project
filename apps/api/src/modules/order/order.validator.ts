@@ -39,7 +39,7 @@ export const createOrderSchema = z.object({
         )
         .optional(),
     note: z.string().trim().max(500, 'Ghi chú tối đa 500 ký tự.').optional().nullable(),
-    paymentMethod: z.enum([PaymentMethod.CASH, PaymentMethod.VNPAY]).default(PaymentMethod.CASH)
+    paymentMethod: z.enum([PaymentMethod.CASH, PaymentMethod.VNPAY, PaymentMethod.VIET_QR]).default(PaymentMethod.CASH)
 });
 
 export const orderStatusSchema = z.object({
@@ -50,7 +50,13 @@ export const orderStatusSchema = z.object({
 });
 
 export const confirmPaymentSchema = z.object({
-    note: z.string().trim().optional()
+    note: z.string().trim().optional(),
+    bankTxnRef: z
+        .string()
+        .trim()
+        .max(128, 'Mã giao dịch ngân hàng tối đa 128 ký tự.')
+        .transform((v) => (v === '' ? undefined : v))
+        .optional()
 });
 
 export const orderFiltersSchema = z.object({

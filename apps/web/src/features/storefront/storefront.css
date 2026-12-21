@@ -56,7 +56,7 @@
 .storefront-header { position: sticky; top: 0; z-index: 40; background: var(--sf-paper); border-bottom: 1px solid var(--sf-line); transition: background-color 180ms, box-shadow 180ms; }
 .storefront-header.is-scrolled { background: var(--sf-panel); box-shadow: 0 4px 20px #00000014; }
 .storefront-header > div { max-width: 1264px; }
-.storefront-header, .storefront-footer { font-family: 'Be Vietnam Pro', ui-sans-serif, system-ui, sans-serif; }
+.storefront-header, .storefront-footer { font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif; }
 .storefront-header-row { display: flex; align-items: center; gap: clamp(0.75rem, 1.5vw, 1.25rem); min-height: 80px; }
 .storefront-desktop-nav, .storefront-desktop-actions { display: none; }
 .storefront-mobile-actions { display: flex; align-items: center; gap: 0.25rem; flex-shrink: 0; }
@@ -67,7 +67,7 @@
 .storefront-header .storefront-logo { flex-shrink: 0; gap: 0.625rem; }
 .storefront-header .storefront-logo > div { padding: 0; }
 .storefront-header .storefront-logo img { display: block; width: 44px; height: 44px; object-fit: contain; }
-.storefront-header .storefront-logo > span { font-family: 'Playfair Display', Georgia, serif; white-space: nowrap; font-size: 1.1rem; letter-spacing: 0.025em; font-weight: 500; }
+.storefront-header .storefront-logo > span { font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif; white-space: nowrap; font-size: 1.1rem; letter-spacing: 0.025em; font-weight: 500; }
 .storefront-header .storefront-logo span span { color: var(--sf-caramel); }
 .storefront-header :is(a, button, p, span) { color: inherit; }
 .storefront-header :is(a, button) { transition: color 150ms, background-color 150ms; }
@@ -102,7 +102,7 @@
 .storefront-footer { background: var(--sf-footer); color: #f5ebdc; padding: 4rem max(1.25rem, calc((100% - 1200px) / 2)) 1.75rem; scroll-margin-top: 6rem; }
 .storefront-footer-content { display: grid; grid-template-columns: 2fr 1fr; gap: 5rem; padding-bottom: 4rem; transition: opacity 550ms, transform 550ms; }
 .storefront-eyebrow { font-size: 0.6875rem; letter-spacing: 0.15em; text-transform: uppercase; }
-.storefront-footer h2 { font-family: 'Playfair Display', Georgia, serif; font-size: clamp(2.5rem, 4.5vw, 4.5rem); font-weight: 400; line-height: 1.2; letter-spacing: -0.04em; margin-block: 1.5rem; }
+.storefront-footer h2 { font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif; font-size: clamp(2.5rem, 4.5vw, 4.5rem); font-weight: 400; line-height: 1.2; letter-spacing: -0.04em; margin-block: 1.5rem; }
 .storefront-footer em { color: #dfb68f; }
 .storefront-footer-story > p:not(:first-child) { max-width: 44ch; color: #d1c2b1; line-height: 1.85; font-size: 0.9375rem; }
 .storefront-footer-cta { display: inline-flex; align-items: center; gap: 1.5rem; margin-top: 1.75rem; min-height: 44px; border-bottom: 1px solid #ab9780; font-size: 0.875rem; }
@@ -113,7 +113,7 @@
 .storefront-footer a:hover { color: #dfb68f; }
 .storefront-footer a:focus-visible { outline-color: #dfb68f; }
 .storefront-footer-bottom { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1.5rem; border-top: 1px solid #695849; padding-top: 1.75rem; color: #d1c2b1; font-size: 0.75rem; }
-.storefront-wordmark { font-family: 'Playfair Display', Georgia, serif; font-size: 1.25rem; color: #f5ebdc; }
+.storefront-wordmark { font-family: 'Roboto', ui-sans-serif, system-ui, sans-serif; font-size: 1.25rem; color: #f5ebdc; }
 .storefront-wordmark span { color: #dfb68f; }
 .storefront-reveal { opacity: 0.2; transform: translateY(16px); }
 @keyframes storefront-count { from { opacity: 0.5; } to { opacity: 1; } }

@@ -7,12 +7,15 @@ import {
     createPaymentUrlHandler,
     executeRefundHandler,
     findPaymentByOrder,
+    getOrderVietQRHandler,
     getRefundHandler,
+    getVietQRConfigHandler,
     markPaymentRefundedHandler,
     patchPaymentStatus,
     reconcilePaymentHandler,
     reconcileRefundHandler,
     requestRefundHandler,
+    sepayWebhookHandler,
     vnpayIpnHandler
 } from './payment.controller';
 import {
@@ -28,9 +31,12 @@ const router = Router();
 // Public Webhook / IPN routes (No JWT required, protected by HMAC signature)
 // Placed BEFORE parameterized routes like /:id/status
 router.get('/webhook/vnpay-ipn', asyncHandler(vnpayIpnHandler));
+router.post('/webhook/sepay', asyncHandler(sepayWebhookHandler));
+router.get('/vietqr-config', asyncHandler(getVietQRConfigHandler));
 
 // Authenticated routes
 router.post('/create-url', authenticate, validateBody(createPaymentUrlSchema), asyncHandler(createPaymentUrlHandler));
+router.get('/order/:orderId/vietqr', authenticate, asyncHandler(getOrderVietQRHandler));
 router.get('/order/:orderId', authenticate, asyncHandler(findPaymentByOrder));
 router.post('/:id/reconcile', authenticate, requireRole(['ADMIN']), asyncHandler(reconcilePaymentHandler));
 router.post('/:id/refunds', authenticate, requireRole(['ADMIN']), validateBody(requestRefundSchema), asyncHandler(requestRefundHandler));

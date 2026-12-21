@@ -34,6 +34,7 @@ model Product {
   orderItems OrderItem[]
   toppings   Topping[]
   auditLogs  ProductAuditLog[]
+  reviews    ProductReview[]
 
   // Quan hệ chuyển tiếp (Transitional legacy support)
   inventory            Inventory?

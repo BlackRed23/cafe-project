@@ -3083,7 +3083,7 @@
     },
     {
       "file": "apps/api/tests/test-db-security.test.cjs",
-      "sha256": "9827b2078feaf86e985259d255d1b32ad5f28401a68f7be71c6795ed74091737",
+      "sha256": "c8e2c3347947284f172588641500cb8d2db2e37946ff432e129e60de17679ad3",
       "tiers": [
         "core",
         "module",
@@ -10838,7 +10838,7 @@
     },
     {
       "file": "apps/web/tests/sales-admin.test.cjs",
-      "sha256": "da6a36165367e5e074e8245191c599319a87ddbf638309a9081759c9f1676e3d",
+      "sha256": "978916787d89df6c339a776e2e36e3c8602b04961de9b9bf4afadef8321fce9c",
       "tiers": [
         "module",
         "full"
@@ -11559,7 +11559,907 @@
         }
       ],
       "runtimeCaseCount": 7
+    },
+    {
+      "file": "apps/api/tests/review-admin-moderation.test.cjs",
+      "sha256": "796d8279d893c4d1f3bbb335ddde9713354eda48c855c6e56848cc44873c7d17",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "catalog",
+        "sales"
+      ],
+      "reason": "Affected-module coverage: catalog, sales. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "a3ad51026ba72076",
+          "title": "enforces role boundaries for list, status moderation, and reply",
+          "line": 307
+        },
+        {
+          "id": "b55ccaf5f91f9979",
+          "title": "filters by status, rating, productId, hasReply, and search keyword",
+          "line": 356
+        },
+        {
+          "id": "be0375cbf429934c",
+          "title": "requires reason when hiding a review",
+          "line": 396
+        },
+        {
+          "id": "97e6904fb4ff5b02",
+          "title": "toggles PUBLISHED <-> HIDDEN inside transaction, appends ReviewModerationLog, and updates public view",
+          "line": 410
+        },
+        {
+          "id": "a1655440d3c84114",
+          "title": "STAFF adds reply and ADMIN updates reply with repliedById and repliedAt",
+          "line": 463
+        },
+        {
+          "id": "cf8706e821a4e7d3",
+          "title": "rejects blank reply (400) and unknown review (404)",
+          "line": 493
+        }
+      ],
+      "declarations": [
+        {
+          "line": 307,
+          "title": "enforces role boundaries for list, status moderation, and reply",
+          "dynamic": false
+        },
+        {
+          "line": 356,
+          "title": "filters by status, rating, productId, hasReply, and search keyword",
+          "dynamic": false
+        },
+        {
+          "line": 396,
+          "title": "requires reason when hiding a review",
+          "dynamic": false
+        },
+        {
+          "line": 410,
+          "title": "toggles PUBLISHED <-> HIDDEN inside transaction, appends ReviewModerationLog, and updates public view",
+          "dynamic": false
+        },
+        {
+          "line": 463,
+          "title": "STAFF adds reply and ADMIN updates reply with repliedById and repliedAt",
+          "dynamic": false
+        },
+        {
+          "line": 493,
+          "title": "rejects blank reply (400) and unknown review (404)",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 6
+    },
+    {
+      "file": "apps/api/tests/review-customer-public.test.cjs",
+      "sha256": "5e8d1ca1976aab60f5c94f32d31c2376c688faf2b4dd3057946e0163e67f54e5",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "catalog",
+        "sales"
+      ],
+      "reason": "Affected-module coverage: catalog, sales. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "99ee9108e376dd6d",
+          "title": "creates review for COMPLETED order item and blocks duplicate orderItemId",
+          "line": 317
+        },
+        {
+          "id": "b8fbbf8b8b544d28",
+          "title": "creates review for order with DELIVERED shipment",
+          "line": 341
+        },
+        {
+          "id": "c286316fed9b8cd7",
+          "title": "blocks customer from reviewing another user order",
+          "line": 352
+        },
+        {
+          "id": "1913e015c44c4f6d",
+          "title": "blocks review for non-completed and non-delivered order",
+          "line": 362
+        },
+        {
+          "id": "9e84d1962ccb6aec",
+          "title": "blocks non-CUSTOMER role from POST /api/reviews",
+          "line": 372
+        },
+        {
+          "id": "60799fdcad79859e",
+          "title": "allows author to edit once within 7 days and blocks second edit",
+          "line": 383
+        },
+        {
+          "id": "303a7c5eaaa2ba9f",
+          "title": "blocks editing another user review, HIDDEN review, or expired (>7d) review",
+          "line": 409
+        },
+        {
+          "id": "9bca0e46950348a7",
+          "title": "returns only unreviewed items from eligible orders of current customer",
+          "line": 491
+        },
+        {
+          "id": "7fa56985313c29bf",
+          "title": "computes accurate summary over PUBLISHED reviews, supports rating filter and pagination",
+          "line": 514
+        },
+        {
+          "id": "a6de5efc3ea806ca",
+          "title": "returns 404 for unknown product and 400 for invalid rating filter",
+          "line": 655
+        }
+      ],
+      "declarations": [
+        {
+          "line": 317,
+          "title": "creates review for COMPLETED order item and blocks duplicate orderItemId",
+          "dynamic": false
+        },
+        {
+          "line": 341,
+          "title": "creates review for order with DELIVERED shipment",
+          "dynamic": false
+        },
+        {
+          "line": 352,
+          "title": "blocks customer from reviewing another user order",
+          "dynamic": false
+        },
+        {
+          "line": 362,
+          "title": "blocks review for non-completed and non-delivered order",
+          "dynamic": false
+        },
+        {
+          "line": 372,
+          "title": "blocks non-CUSTOMER role from POST /api/reviews",
+          "dynamic": false
+        },
+        {
+          "line": 383,
+          "title": "allows author to edit once within 7 days and blocks second edit",
+          "dynamic": false
+        },
+        {
+          "line": 409,
+          "title": "blocks editing another user review, HIDDEN review, or expired (>7d) review",
+          "dynamic": false
+        },
+        {
+          "line": 491,
+          "title": "returns only unreviewed items from eligible orders of current customer",
+          "dynamic": false
+        },
+        {
+          "line": 514,
+          "title": "computes accurate summary over PUBLISHED reviews, supports rating filter and pagination",
+          "dynamic": false
+        },
+        {
+          "line": 655,
+          "title": "returns 404 for unknown product and 400 for invalid rating filter",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 10
+    },
+    {
+      "file": "apps/api/tests/review-policy.test.cjs",
+      "sha256": "161dfefa4c6a66ce04ad2bebb4da9cd130b2d005aa3b3526c8fd14d27922a23c",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "catalog",
+        "sales"
+      ],
+      "reason": "Affected-module coverage: catalog, sales. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "a2ba14d8b3f2d866",
+          "title": "accepts integer ratings 1 through 5",
+          "line": 58
+        },
+        {
+          "id": "1e366eefe62926b8",
+          "title": "rejects ratings outside 1..5 or non-integers",
+          "line": 66
+        },
+        {
+          "id": "ba3dc5f5e0568dc1",
+          "title": "allows creating review when order is COMPLETED, owner matches, item belongs to order, not reviewed yet",
+          "line": 82
+        },
+        {
+          "id": "d9da5a0396836632",
+          "title": "allows creating review when order is not COMPLETED yet but has a DELIVERED shipment",
+          "line": 88
+        },
+        {
+          "id": "164362572747a3ab",
+          "title": "blocks review when order is not COMPLETED and has no DELIVERED shipment",
+          "line": 102
+        },
+        {
+          "id": "173213da7e5fc968",
+          "title": "blocks review when order is CANCELLED even if shipment list contains DELIVERED",
+          "line": 123
+        },
+        {
+          "id": "23e0e11b41fb798e",
+          "title": "blocks review when actor is not the order owner",
+          "line": 137
+        },
+        {
+          "id": "ed9763c73d517f4f",
+          "title": "blocks review when orderItem does not belong to order",
+          "line": 149
+        },
+        {
+          "id": "1b3fe176363c967f",
+          "title": "blocks review when productId does not match orderItem.productId",
+          "line": 159
+        },
+        {
+          "id": "6b10e7228ad299a3",
+          "title": "blocks review when orderItem already has a review (duplicate orderItemId)",
+          "line": 167
+        },
+        {
+          "id": "cf66db484422f326",
+          "title": "blocks review when rating is out of 1..5 range",
+          "line": 179
+        },
+        {
+          "id": "415fc1ba2efdb0c5",
+          "title": "allows editing within 7 days when owner matches, not HIDDEN, and not edited yet",
+          "line": 191
+        },
+        {
+          "id": "26a0eb4d637b6960",
+          "title": "allows editing at exact 7-day boundary and for PENDING status",
+          "line": 197
+        },
+        {
+          "id": "463b71800e8cdd59",
+          "title": "blocks editing after 7 days (1ms past window)",
+          "line": 214
+        },
+        {
+          "id": "e7698b35bae570d7",
+          "title": "blocks editing when review is HIDDEN",
+          "line": 236
+        },
+        {
+          "id": "8b20456a1710db20",
+          "title": "blocks editing when review has already been edited once",
+          "line": 251
+        },
+        {
+          "id": "c49f18883458e9e9",
+          "title": "blocks editing when actor is not the review author",
+          "line": 266
+        },
+        {
+          "id": "bfba6904be5149ea",
+          "title": "blocks editing when new rating is outside 1..5",
+          "line": 274
+        }
+      ],
+      "declarations": [
+        {
+          "line": 58,
+          "title": "accepts integer ratings 1 through 5",
+          "dynamic": false
+        },
+        {
+          "line": 66,
+          "title": "rejects ratings outside 1..5 or non-integers",
+          "dynamic": false
+        },
+        {
+          "line": 82,
+          "title": "allows creating review when order is COMPLETED, owner matches, item belongs to order, not reviewed yet",
+          "dynamic": false
+        },
+        {
+          "line": 88,
+          "title": "allows creating review when order is not COMPLETED yet but has a DELIVERED shipment",
+          "dynamic": false
+        },
+        {
+          "line": 102,
+          "title": "blocks review when order is not COMPLETED and has no DELIVERED shipment",
+          "dynamic": false
+        },
+        {
+          "line": 123,
+          "title": "blocks review when order is CANCELLED even if shipment list contains DELIVERED",
+          "dynamic": false
+        },
+        {
+          "line": 137,
+          "title": "blocks review when actor is not the order owner",
+          "dynamic": false
+        },
+        {
+          "line": 149,
+          "title": "blocks review when orderItem does not belong to order",
+          "dynamic": false
+        },
+        {
+          "line": 159,
+          "title": "blocks review when productId does not match orderItem.productId",
+          "dynamic": false
+        },
+        {
+          "line": 167,
+          "title": "blocks review when orderItem already has a review (duplicate orderItemId)",
+          "dynamic": false
+        },
+        {
+          "line": 179,
+          "title": "blocks review when rating is out of 1..5 range",
+          "dynamic": false
+        },
+        {
+          "line": 191,
+          "title": "allows editing within 7 days when owner matches, not HIDDEN, and not edited yet",
+          "dynamic": false
+        },
+        {
+          "line": 197,
+          "title": "allows editing at exact 7-day boundary and for PENDING status",
+          "dynamic": false
+        },
+        {
+          "line": 214,
+          "title": "blocks editing after 7 days (1ms past window)",
+          "dynamic": false
+        },
+        {
+          "line": 236,
+          "title": "blocks editing when review is HIDDEN",
+          "dynamic": false
+        },
+        {
+          "line": 251,
+          "title": "blocks editing when review has already been edited once",
+          "dynamic": false
+        },
+        {
+          "line": 266,
+          "title": "blocks editing when actor is not the review author",
+          "dynamic": false
+        },
+        {
+          "line": 274,
+          "title": "blocks editing when new rating is outside 1..5",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 18
+    },
+    {
+      "file": "apps/api/tests/shipment-admin.test.cjs",
+      "sha256": "764ba7b01f2817acd7a65b377d9a6a1a45a00c6a667abf740edf09ccd21a879e",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "sales"
+      ],
+      "reason": "Affected-module coverage: sales. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "e82e9cc68f043937",
+          "title": "rejects unauthenticated requests with 401 and non-ADMIN (STAFF/CUSTOMER) with 403",
+          "line": 331
+        },
+        {
+          "id": "a46ef2c9613dfb97",
+          "title": "creates COD shipment from eligible COMPLETED order with codAmount and initial event",
+          "line": 359
+        },
+        {
+          "id": "8435aa605d36ce90",
+          "title": "creates online PAID shipment with codAmount = 0 and optional initial courier",
+          "line": 377
+        },
+        {
+          "id": "acce191d6edb22f0",
+          "title": "rejects ineligible order (unpaid online, PENDING status, duplicate active shipment)",
+          "line": 389
+        },
+        {
+          "id": "20136cf2aa8c8fd8",
+          "title": "assigns courier, reassigns courier, increments version, and records events",
+          "line": 417
+        },
+        {
+          "id": "6be8e90e07a1619c",
+          "title": "returns 409 on stale expectedVersion or concurrent DB version update",
+          "line": 449
+        },
+        {
+          "id": "0124615bdd1b0408",
+          "title": "rejects invalid couriers (CUSTOMER or inactive STAFF)",
+          "line": 474
+        },
+        {
+          "id": "54ee46bd7b1d1b9d",
+          "title": "filters shipments by status, courierId, and date",
+          "line": 498
+        }
+      ],
+      "declarations": [
+        {
+          "line": 331,
+          "title": "rejects unauthenticated requests with 401 and non-ADMIN (STAFF/CUSTOMER) with 403",
+          "dynamic": false
+        },
+        {
+          "line": 359,
+          "title": "creates COD shipment from eligible COMPLETED order with codAmount and initial event",
+          "dynamic": false
+        },
+        {
+          "line": 377,
+          "title": "creates online PAID shipment with codAmount = 0 and optional initial courier",
+          "dynamic": false
+        },
+        {
+          "line": 389,
+          "title": "rejects ineligible order (unpaid online, PENDING status, duplicate active shipment)",
+          "dynamic": false
+        },
+        {
+          "line": 417,
+          "title": "assigns courier, reassigns courier, increments version, and records events",
+          "dynamic": false
+        },
+        {
+          "line": 449,
+          "title": "returns 409 on stale expectedVersion or concurrent DB version update",
+          "dynamic": false
+        },
+        {
+          "line": 474,
+          "title": "rejects invalid couriers (CUSTOMER or inactive STAFF)",
+          "dynamic": false
+        },
+        {
+          "line": 498,
+          "title": "filters shipments by status, courierId, and date",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 8
+    },
+    {
+      "file": "apps/api/tests/shipment-cod-settlement.test.cjs",
+      "sha256": "56a516bfb9290a72c7e48569480fdeda0981dfbcde4466b93ea61e7ef5ad4c07",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "sales"
+      ],
+      "reason": "Affected-module coverage: sales. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "c7418068c7dc4ea9",
+          "title": "GET /api/shipments?codUnsettled=true returns only codCollectedAt != null && codSettledAt == null",
+          "line": 345
+        },
+        {
+          "id": "46e3b47336875187",
+          "title": "POST /api/shipments/cod-settlement requires ADMIN role",
+          "line": 355
+        },
+        {
+          "id": "f8952c7f6a0494dc",
+          "title": "settles batch of courier COD shipments atomically with Prisma.Decimal and records ShipmentEvents",
+          "line": 380
+        },
+        {
+          "id": "f2d00bf647cfc5f3",
+          "title": "blocks duplicate settlement on already settled shipment or concurrent race",
+          "line": 421
+        },
+        {
+          "id": "0f94d4b60e8b226d",
+          "title": "rejects wrong courier, uncollected COD, amount mismatch, and duplicate shipmentIds",
+          "line": 450
+        }
+      ],
+      "declarations": [
+        {
+          "line": 345,
+          "title": "GET /api/shipments?codUnsettled=true returns only codCollectedAt != null && codSettledAt == null",
+          "dynamic": false
+        },
+        {
+          "line": 355,
+          "title": "POST /api/shipments/cod-settlement requires ADMIN role",
+          "dynamic": false
+        },
+        {
+          "line": 380,
+          "title": "settles batch of courier COD shipments atomically with Prisma.Decimal and records ShipmentEvents",
+          "dynamic": false
+        },
+        {
+          "line": 421,
+          "title": "blocks duplicate settlement on already settled shipment or concurrent race",
+          "dynamic": false
+        },
+        {
+          "line": 450,
+          "title": "rejects wrong courier, uncollected COD, amount mismatch, and duplicate shipmentIds",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 5
+    },
+    {
+      "file": "apps/api/tests/shipment-courier-customer.test.cjs",
+      "sha256": "b3c5a634e1a7396318614bd6dfd337705462e5acc498623de5dbe5a7d278242d",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "sales"
+      ],
+      "reason": "Affected-module coverage: sales. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "8e2a9f3362be6cc8",
+          "title": "GET /api/me/shipments only returns shipments assigned to logged-in courier",
+          "line": 510
+        },
+        {
+          "id": "5e7de66325e204ad",
+          "title": "POST /api/shipments/:id/transition rejects CUSTOMER and unassigned STAFF courier",
+          "line": 528
+        },
+        {
+          "id": "4188b714335726bc",
+          "title": "GET /api/orders/:id/tracking lets CUSTOMER view own order only",
+          "line": 548
+        },
+        {
+          "id": "d292be97bbdafe94",
+          "title": "replaying same requestId returns 200 without bumping version or duplicating events",
+          "line": 568
+        },
+        {
+          "id": "766b141ac25cd794",
+          "title": "ASSIGNED -> PICKED_UP -> IN_TRANSIT -> DELIVERED marks COD payment PAID via payment service",
+          "line": 600
+        },
+        {
+          "id": "b68bbe5db002fbb8",
+          "title": "PICKED_UP -> IN_TRANSIT -> DELIVERY_FAILED -> RETURNING -> RETURNED suggests refund for online PAID order",
+          "line": 642
+        },
+        {
+          "id": "3e8d315984a2a1a1",
+          "title": "STAFF confirming RETURNED on online PAID order creates SUGGESTED refund when not ADMIN",
+          "line": 700
+        }
+      ],
+      "declarations": [
+        {
+          "line": 510,
+          "title": "GET /api/me/shipments only returns shipments assigned to logged-in courier",
+          "dynamic": false
+        },
+        {
+          "line": 528,
+          "title": "POST /api/shipments/:id/transition rejects CUSTOMER and unassigned STAFF courier",
+          "dynamic": false
+        },
+        {
+          "line": 548,
+          "title": "GET /api/orders/:id/tracking lets CUSTOMER view own order only",
+          "dynamic": false
+        },
+        {
+          "line": 568,
+          "title": "replaying same requestId returns 200 without bumping version or duplicating events",
+          "dynamic": false
+        },
+        {
+          "line": 600,
+          "title": "ASSIGNED -> PICKED_UP -> IN_TRANSIT -> DELIVERED marks COD payment PAID via payment service",
+          "dynamic": false
+        },
+        {
+          "line": 642,
+          "title": "PICKED_UP -> IN_TRANSIT -> DELIVERY_FAILED -> RETURNING -> RETURNED suggests refund for online PAID order",
+          "dynamic": false
+        },
+        {
+          "line": 700,
+          "title": "STAFF confirming RETURNED on online PAID order creates SUGGESTED refund when not ADMIN",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 7
+    },
+    {
+      "file": "apps/api/tests/shipment-state-machine.test.cjs",
+      "sha256": "24a1e76a3b199d6df65736f39e1f683f8f1d2d1c4a133aeb91b505af91783238",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "sales"
+      ],
+      "reason": "Affected-module coverage: sales. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "eb4a279b81f23eef",
+          "title": "allows every declared valid transition under normal attempt counts",
+          "line": 23
+        },
+        {
+          "id": "577881095934e08c",
+          "title": "rejects every undeclared transition including self-transitions and terminal exits",
+          "line": 35
+        },
+        {
+          "id": "5060c7bf4e88eed5",
+          "title": "terminal statuses have no outgoing transitions and are marked inactive",
+          "line": 50
+        },
+        {
+          "id": "2d217f8c053391c7",
+          "title": "allows creation when order is PREPARING or COMPLETED with CASH (PENDING or PAID)",
+          "line": 64
+        },
+        {
+          "id": "3ab004357c71d144",
+          "title": "allows creation when order is PREPARING or COMPLETED with online payment PAID",
+          "line": 76
+        },
+        {
+          "id": "33f9b080b1f26a49",
+          "title": "rejects creation when order is not ready (PENDING, PROCESSING, CANCELLED)",
+          "line": 88
+        },
+        {
+          "id": "0ca1559cff06c93b",
+          "title": "rejects creation when online payment is not PAID (PENDING, FAILED, REFUNDED)",
+          "line": 100
+        },
+        {
+          "id": "96f657d2a7445daf",
+          "title": "rejects creation when CASH payment is FAILED or REFUNDED, or paymentMethod missing",
+          "line": 110
+        },
+        {
+          "id": "bcee4b4247e75af0",
+          "title": "rejects creation when order already has an active shipment",
+          "line": 121
+        },
+        {
+          "id": "6b365b91ab7fc312",
+          "title": "direct cancel is allowed before pickup (PENDING_ASSIGN, ASSIGNED)",
+          "line": 134
+        },
+        {
+          "id": "6d9a5241ac0b4e19",
+          "title": "cancel during PICKED_UP, IN_TRANSIT, or DELIVERY_FAILED must transition to RETURNING",
+          "line": 141
+        },
+        {
+          "id": "33a3993fb62a7847",
+          "title": "cannot cancel when already DELIVERED, RETURNING, RETURNED, or CANCELLED",
+          "line": 156
+        },
+        {
+          "id": "7fa19e8cde5bedf5",
+          "title": "allows redelivery (ASSIGNED or IN_TRANSIT) when attemptCount < maxDeliveryAttempts",
+          "line": 167
+        },
+        {
+          "id": "5705f0ba323a20ae",
+          "title": "only allows RETURNING when attemptCount >= maxDeliveryAttempts",
+          "line": 182
+        },
+        {
+          "id": "15f5a69b57065e63",
+          "title": "respects custom maxDeliveryAttempts and rejects invalid attempt config",
+          "line": 202
+        }
+      ],
+      "declarations": [
+        {
+          "line": 23,
+          "title": "allows every declared valid transition under normal attempt counts",
+          "dynamic": false
+        },
+        {
+          "line": 35,
+          "title": "rejects every undeclared transition including self-transitions and terminal exits",
+          "dynamic": false
+        },
+        {
+          "line": 50,
+          "title": "terminal statuses have no outgoing transitions and are marked inactive",
+          "dynamic": false
+        },
+        {
+          "line": 64,
+          "title": "allows creation when order is PREPARING or COMPLETED with CASH (PENDING or PAID)",
+          "dynamic": false
+        },
+        {
+          "line": 76,
+          "title": "allows creation when order is PREPARING or COMPLETED with online payment PAID",
+          "dynamic": false
+        },
+        {
+          "line": 88,
+          "title": "rejects creation when order is not ready (PENDING, PROCESSING, CANCELLED)",
+          "dynamic": false
+        },
+        {
+          "line": 100,
+          "title": "rejects creation when online payment is not PAID (PENDING, FAILED, REFUNDED)",
+          "dynamic": false
+        },
+        {
+          "line": 110,
+          "title": "rejects creation when CASH payment is FAILED or REFUNDED, or paymentMethod missing",
+          "dynamic": false
+        },
+        {
+          "line": 121,
+          "title": "rejects creation when order already has an active shipment",
+          "dynamic": false
+        },
+        {
+          "line": 134,
+          "title": "direct cancel is allowed before pickup (PENDING_ASSIGN, ASSIGNED)",
+          "dynamic": false
+        },
+        {
+          "line": 141,
+          "title": "cancel during PICKED_UP, IN_TRANSIT, or DELIVERY_FAILED must transition to RETURNING",
+          "dynamic": false
+        },
+        {
+          "line": 156,
+          "title": "cannot cancel when already DELIVERED, RETURNING, RETURNED, or CANCELLED",
+          "dynamic": false
+        },
+        {
+          "line": 167,
+          "title": "allows redelivery (ASSIGNED or IN_TRANSIT) when attemptCount < maxDeliveryAttempts",
+          "dynamic": false
+        },
+        {
+          "line": 182,
+          "title": "only allows RETURNING when attemptCount >= maxDeliveryAttempts",
+          "dynamic": false
+        },
+        {
+          "line": 202,
+          "title": "respects custom maxDeliveryAttempts and rejects invalid attempt config",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 15
+    },
+    {
+      "file": "apps/api/tests/vietqr-sepay-webhook.test.cjs",
+      "sha256": "e0fc22bdb66ee6d2722ac888fa752ff1ae3f39a9b961c343dd90518050d21e6c",
+      "tiers": [
+        "module",
+        "full"
+      ],
+      "modules": [
+        "sales",
+        "recovery"
+      ],
+      "reason": "Affected-module coverage: sales, recovery. Preserve complete setup and all listed assertions.",
+      "cases": [
+        {
+          "id": "e779d3b6cb02aadf",
+          "title": "1. Rejects invalid or missing SePay Apikey with 401 and logs REJECTED_INVALID_SIGNATURE",
+          "line": 405
+        },
+        {
+          "id": "3a4772459f7af0b9",
+          "title": "2. Marks Payment and Order as PAID automatically on valid SePay incoming webhook",
+          "line": 432
+        },
+        {
+          "id": "bcf5e22e11ff2a47",
+          "title": "3. Handles duplicate SePay webhook idempotently with 200 DUPLICATED",
+          "line": 470
+        },
+        {
+          "id": "7503d759b91790ff",
+          "title": "4. Does not mark PAID when transferAmount is less than payment amount (underpaid)",
+          "line": 501
+        },
+        {
+          "id": "1e87e0491c622fdc",
+          "title": "5. Does not mark PAID when order is already CANCELLED",
+          "line": 527
+        },
+        {
+          "id": "18b3163c1183ce66",
+          "title": "6. Generates VietQR URL preserving leading zeros in accountNumber and using DB amount",
+          "line": 553
+        },
+        {
+          "id": "1a8e092fa488fa50",
+          "title": "7. Admin manual confirm saves bankTxnRef, blocks duplicate bankTxnRef (409), and blocks CUSTOMER (403)",
+          "line": 586
+        }
+      ],
+      "declarations": [
+        {
+          "line": 405,
+          "title": "1. Rejects invalid or missing SePay Apikey with 401 and logs REJECTED_INVALID_SIGNATURE",
+          "dynamic": false
+        },
+        {
+          "line": 432,
+          "title": "2. Marks Payment and Order as PAID automatically on valid SePay incoming webhook",
+          "dynamic": false
+        },
+        {
+          "line": 470,
+          "title": "3. Handles duplicate SePay webhook idempotently with 200 DUPLICATED",
+          "dynamic": false
+        },
+        {
+          "line": 501,
+          "title": "4. Does not mark PAID when transferAmount is less than payment amount (underpaid)",
+          "dynamic": false
+        },
+        {
+          "line": 527,
+          "title": "5. Does not mark PAID when order is already CANCELLED",
+          "dynamic": false
+        },
+        {
+          "line": 553,
+          "title": "6. Generates VietQR URL preserving leading zeros in accountNumber and using DB amount",
+          "dynamic": false
+        },
+        {
+          "line": 586,
+          "title": "7. Admin manual confirm saves bankTxnRef, blocks duplicate bankTxnRef (409), and blocks CUSTOMER (403)",
+          "dynamic": false
+        }
+      ],
+      "runtimeCaseCount": 7
     }
   ],
-  "runtimeCaseCount": 1000
+  "runtimeCaseCount": 1076
 }

@@ -1,4 +1,4 @@
-﻿﻿import { HttpError } from '../../common/http-error';
+﻿import { HttpError } from '../../common/http-error';
 import type { Prisma } from '@cafe-project/database';
 import { internalAgentSettingPrefixes, systemSettingRepository, type SystemSettingRecord } from './system-setting.repository';
 import { systemSettingKeySchema } from './system-setting.validator';
@@ -16,7 +16,11 @@ const DEFAULT_SETTINGS: Record<string, string> = {
     'inventory.reorderPlanningCustomDays': '14',
     'store.name': 'Cafe System',
     'store.email': '',
-    'store.phone': ''
+    'store.phone': '',
+    'payment.vietqr.enabled': 'false',
+    'payment.vietqr.bankName': '',
+    'payment.vietqr.accountNumber': '',
+    'payment.vietqr.accountName': ''
 };
 
 export type SystemSettingDto = {
@@ -103,6 +107,15 @@ export const upsertSetting = async (key: string, value: string): Promise<SystemS
     if (normalizedKey === 'inventory.lotNearExpiryDays' &&
         (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value) * 86400000))) {
         throw new HttpError(400, 'Near-expiry threshold must be nonnegative whole days.');
+    }
+    if (normalizedKey === 'payment.vietqr.enabled' && value !== 'true' && value !== 'false') {
+        throw new HttpError(400, 'Trạng thái bật/tắt VietQR phải là "true" hoặc "false".');
+    }
+    if (normalizedKey === 'payment.vietqr.bankName' && value !== '' && !/^[A-Za-z0-9]+$/.test(value)) {
+        throw new HttpError(400, 'Mã ngân hàng VietQR chỉ được chứa chữ cái và số (A-Z, a-z, 0-9).');
+    }
+    if (normalizedKey === 'payment.vietqr.accountNumber' && value !== '' && !/^[0-9]+$/.test(value)) {
+        throw new HttpError(400, 'Số tài khoản VietQR chỉ được chứa chữ số (0-9).');
     }
     let valueToPersist = value;
     if (normalizedKey === 'store.email') {

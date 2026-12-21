@@ -314,7 +314,7 @@ test('Detail presents frozen prices, VOIDED history, payment record and separate
     items: [{id:'active',productId:'p',productName:'Cà phê gốc',quantity:1,price:40000,recipeVersion:7,consumptionStatus:'COMMITTED'}],
     itemHistory: [{id:'historical',productId:'old-product',price:25000,quantity:1,consumptionStatus:'VOIDED',attemptType:'SALE'}],
   };
-  const slots=[row,false,'',null,false,false];let cursor=0;
+  const slots=[row,false,'',null,'detail',false,false,'',''];let cursor=0;
   const react={useState:()=>[slots[cursor++],()=>{}],useRef:()=>({current:false}),useEffect:()=>{}};
   const jsx=require('react/jsx-runtime');
   const component=load('src/pages/admin/AdminOrderDetailPage.tsx', {
@@ -327,7 +327,7 @@ test('Detail presents frozen prices, VOIDED history, payment record and separate
     '../../components/common/Modal':{Modal:()=>null},'../../components/common/Loading':{Loading:()=>null},
     '../../utils/formatCurrency':{formatCurrency:v=>`${v} VND`},'../../utils/formatDate':{formatDate:String},
     '../../utils/payment':{getPaymentMethodLabel:String},'../../utils/shipping':{getZoneLabel:String},
-    '../../features/sales/salesFeedback':helper,'../../features/sales/SalesOperations':{SalesOperations:()=>null},'../../features/sales/sales.css':{},
+    '../../features/sales/salesFeedback':helper,'../../features/sales/SalesOperations':{SalesOperations:()=>null},'../../features/shipment/OrderShipmentTab':{OrderShipmentTab:()=>null},'../../features/sales/sales.css':{},
   }).AdminOrderDetailPage;
   const html=require('react-dom/server').renderToStaticMarkup(require('react').createElement(component));
   for (const text of ['Cà phê gốc','40000 VND','25000 VND','30000 VND','10000 VND','Đã vô hiệu','Điều chỉnh không đồng nghĩa','Bắt đầu pha chế tiêu hao nguyên liệu']) assert.ok(html.includes(text),text);

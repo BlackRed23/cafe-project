@@ -204,10 +204,24 @@ export const ordersApi = {
     return ordersApi.updateOrderStatus(id, { status: "CONFIRMED" });
   },
 
-  confirmPayment: async (id: string, note?: string): Promise<Order> => {
-    const response = await apiClient.post(`${path(id)}/confirm-payment`, {
-      ...(note ? { note } : {}),
-    });
+  confirmPayment: async (
+    id: string,
+    noteOrPayload?: string | { note?: string; bankTxnRef?: string },
+  ): Promise<Order> => {
+    const payload =
+      typeof noteOrPayload === "string"
+        ? noteOrPayload
+          ? { note: noteOrPayload }
+          : {}
+        : {
+            ...(noteOrPayload?.note?.trim()
+              ? { note: noteOrPayload.note.trim() }
+              : {}),
+            ...(noteOrPayload?.bankTxnRef?.trim()
+              ? { bankTxnRef: noteOrPayload.bankTxnRef.trim() }
+              : {}),
+          };
+    const response = await apiClient.post(`${path(id)}/confirm-payment`, payload);
     return normalizeOrder(confirmedField<Order>(response.data, "order"));
   },
 

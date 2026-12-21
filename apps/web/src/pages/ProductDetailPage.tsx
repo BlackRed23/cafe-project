@@ -6,10 +6,11 @@ import { useCart } from "../contexts/CartContext";
 import { formatCurrency } from "../utils/formatCurrency";
 import { Button } from "../components/common/Button";
 import { Loading } from "../components/common/Loading";
-import { ArrowLeft, ShoppingCart, ShieldCheck, AlertCircle, Sparkles, BookOpen, Clock, Globe, Award, ImageIcon } from "lucide-react";
+import { ArrowLeft, ShoppingCart, AlertCircle, Sparkles, BookOpen, Clock, Globe, Award, ImageIcon } from "lucide-react";
 import { useToast } from "../contexts/ToastContext";
 import { useAuth } from "../contexts/AuthContext";
 import { isProductOutOfStock } from "../utils/productStock";
+import { ProductReviewsSection } from "../features/review/ProductReviewsSection";
 
 export const ProductDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -48,7 +49,7 @@ export const ProductDetailPage: React.FC = () => {
     if (isNaN(num) || num < 1) {
       num = 1;
     }
-    
+
     // Check inventory stock if available
     const maxQty = product?.inventory?.quantity;
     const cartQuantity = items.find(item => item.product.id === product?.id)?.quantity || 0;
@@ -63,7 +64,7 @@ export const ProductDetailPage: React.FC = () => {
         toast.warning(`Chỉ còn lại ${availableQuantity} ${product?.unit || "hộp"} có thể thêm (đã có ${cartQuantity} trong giỏ).`);
       }
     }
-    
+
     setQuantity(num);
   };
 
@@ -173,30 +174,16 @@ export const ProductDetailPage: React.FC = () => {
               <span className="text-3xl font-semibold text-[var(--sf-green)]">
                 {formatCurrency(product.price)}
               </span>
-              <span className="text-xs text-[var(--sf-muted)]">/ {product.unit || "hộp"}</span>
             </div>
 
             {/* Stock indicator */}
-            <div className="flex items-center gap-2">
-              {stockCount !== undefined ? (
-                isOutOfStock ? (
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-rose-700 dark:text-rose-300">
-                    <AlertCircle size={14} /> Hết hàng
-                  </span>
-                ) : (
-                  <span className="inline-flex flex-wrap items-center gap-2 text-sm font-medium text-[var(--sf-ink)]">
-                    <ShieldCheck size={14} /> Còn lại {stockCount} {product.unit || "hộp"}
-                    {cartQuantity > 0 && (
-                      <span className="text-[var(--sf-muted)] font-normal"> (đã có {cartQuantity} trong giỏ)</span>
-                    )}
-                  </span>
-                )
-              ) : (
-                <span className="inline-flex items-center gap-2 text-sm text-[var(--sf-muted)]">
-                  Tồn kho đang được cập nhật
+            {stockCount !== undefined && isOutOfStock && (
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-2 text-sm font-semibold text-rose-700 dark:text-rose-300">
+                  <AlertCircle size={14} /> Hết hàng
                 </span>
-              )}
-            </div>
+              </div>
+            )}
 
             <section aria-label="Mô tả sản phẩm" className="border-t border-[var(--sf-line)] pt-5 mt-2">
               <h2 className="text-sm font-bold text-[var(--sf-ink)] uppercase tracking-wider mb-2">Mô tả sản phẩm</h2>
@@ -297,11 +284,10 @@ export const ProductDetailPage: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-2 py-2 font-semibold text-sm transition-colors whitespace-nowrap ${
-                    isActive
-                      ? "text-[var(--sf-ink)] underline underline-offset-8 decoration-[var(--sf-green)]"
-                      : "text-[var(--sf-muted)] hover:text-[var(--sf-ink)]"
-                  }`}
+                  className={`inline-flex items-center gap-2 py-2 font-semibold text-sm transition-colors whitespace-nowrap ${isActive
+                    ? "text-[var(--sf-ink)] underline underline-offset-8 decoration-[var(--sf-green)]"
+                    : "text-[var(--sf-muted)] hover:text-[var(--sf-ink)]"
+                    }`}
                 >
                   {tab.icon}
                   <span>{tab.label}</span>
@@ -392,6 +378,9 @@ export const ProductDetailPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Product Reviews */}
+      <ProductReviewsSection productId={product.id} />
     </div>
   );
 };

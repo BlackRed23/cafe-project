@@ -1,5 +1,5 @@
 import { apiClient, unwrapApiData, unwrapApiField } from "./client";
-import type { PaymentAttempt } from "../types/order.types";
+import type { OrderStatus, PaymentAttempt, PaymentStatus } from "../types/order.types";
 
 export interface CreatePaymentUrlResponse {
   payUrl: string;
@@ -8,7 +8,39 @@ export interface CreatePaymentUrlResponse {
   expiresAt: string;
 }
 
+export interface VietQrConfigResponse {
+  enabled: boolean;
+  bankName: string;
+  accountNumber: string;
+  accountName: string;
+}
+
+export interface OrderVietQrResponse {
+  src: string;
+  bankName: string;
+  accountNumber: string;
+  accountName: string;
+  amount: number;
+  memo: string;
+  paymentStatus: PaymentStatus;
+  orderStatus: OrderStatus;
+  orderId: string;
+  paymentId: string;
+}
+
 export const paymentsApi = {
+  getVietQrConfig: async (): Promise<VietQrConfigResponse> => {
+    const response = await apiClient.get("/payments/vietqr-config");
+    return unwrapApiData<VietQrConfigResponse>(response.data);
+  },
+
+  getOrderVietQr: async (orderId: string): Promise<OrderVietQrResponse> => {
+    const response = await apiClient.get(
+      `/payments/order/${encodeURIComponent(orderId)}/vietqr`
+    );
+    return unwrapApiData<OrderVietQrResponse>(response.data);
+  },
+
   createPaymentUrl: async (
     orderId: string,
     method: "VNPAY"

@@ -760,6 +760,15 @@ export const orderRepository = {
                 include: orderInclude
             });
 
+            if (input.paymentMethod === PaymentMethod.VIET_QR && order.payments[0]) {
+                const merchantRef = `CF${order.id.slice(-8).toUpperCase()}`;
+                await tx.payment.update({
+                    where: { id: order.payments[0].id },
+                    data: { merchantRef }
+                });
+                order.payments[0].merchantRef = merchantRef;
+            }
+
             // Giữ chỗ kho cho từng OrderItem theo product.requiresRecipe
             for (const createdItem of order.items) {
                 const product = productById.get(createdItem.productId)!;
@@ -894,77 +903,103 @@ export const orderRepository = {
     async confirmManualPayment(
         order: OrderRecord,
         userId: string,
-        note?: string
+        note?: string,
+        bankTxnRef?: string
     ): Promise<OrderRecord> {
-        return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-            const now = new Date();
-            const updatedOrderCount = await tx.order.updateMany({
-                where: {
-                    id: order.id,
-                    status: { not: OrderStatus.CANCELLED },
-                    paymentStatus: { not: PaymentStatus.PAID }
-                },
-                data: {
-                    paymentStatus: PaymentStatus.PAID,
-                    paidAt: now
+        const trimmedBankTxnRef = bankTxnRef?.trim() || undefined;
+        try {
+            return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+                const now = new Date();
+                if (trimmedBankTxnRef) {
+                    const existingTxn = await tx.payment.findUnique({
+                        where: { providerTxnId: trimmedBankTxnRef }
+                    });
+                    if (existingTxn) {
+                        throw new HttpError(
+                            409,
+                            'Mã giao dịch ngân hàng (bankTxnRef) đã được sử dụng cho đơn hàng khác.'
+                        );
+                    }
                 }
-            });
 
-            if (updatedOrderCount.count !== 1) {
-                throw new HttpError(409, 'Đơn hàng đã được thanh toán hoặc không ở trạng thái hợp lệ.');
-            }
-
-            const latestPayment = await tx.payment.findFirst({
-                where: { orderId: order.id },
-                orderBy: [{ attemptNo: 'desc' }, { createdAt: 'desc' }]
-            });
-
-            if (latestPayment) {
-                const nextPayload = appendManualPaymentAudit(latestPayment.responsePayload, {
-                    by: userId,
-                    from: latestPayment.status,
-                    to: TransactionStatus.PAID,
-                    at: now.toISOString(),
-                    note: note ?? 'Xác nhận đã nhận tiền thủ công'
-                });
-
-                await tx.payment.update({
-                    where: { id: latestPayment.id },
+                const updatedOrderCount = await tx.order.updateMany({
+                    where: {
+                        id: order.id,
+                        status: { not: OrderStatus.CANCELLED },
+                        paymentStatus: { not: PaymentStatus.PAID }
+                    },
                     data: {
-                        status: TransactionStatus.PAID,
-                        paidAt: latestPayment.paidAt ?? now,
-                        failureCode: null,
-                        failureMessage: null,
-                        responsePayload: nextPayload
+                        paymentStatus: PaymentStatus.PAID,
+                        paidAt: now
                     }
                 });
-            } else {
-                await tx.payment.create({
-                    data: {
-                        orderId: order.id,
-                        method: order.paymentMethod ?? PaymentMethod.CASH,
-                        merchantRef: `${order.id}_1`,
-                        amount: order.totalAmount,
-                        status: TransactionStatus.PAID,
-                        attemptNo: 1,
-                        paidAt: now,
-                        responsePayload: appendManualPaymentAudit(null, {
-                            by: userId,
-                            from: TransactionStatus.PENDING,
-                            to: TransactionStatus.PAID,
-                            at: now.toISOString(),
-                            note: note ?? 'Xác nhận đã nhận tiền thủ công'
-                        })
-                    }
-                });
-            }
 
-            const updatedOrder = await tx.order.findUnique({
-                where: { id: order.id },
-                include: orderInclude
+                if (updatedOrderCount.count !== 1) {
+                    throw new HttpError(409, 'Đơn hàng đã được thanh toán hoặc không ở trạng thái hợp lệ.');
+                }
+
+                const latestPayment = await tx.payment.findFirst({
+                    where: { orderId: order.id },
+                    orderBy: [{ attemptNo: 'desc' }, { createdAt: 'desc' }]
+                });
+
+                if (latestPayment) {
+                    const nextPayload = appendManualPaymentAudit(latestPayment.responsePayload, {
+                        by: userId,
+                        from: latestPayment.status,
+                        to: TransactionStatus.PAID,
+                        at: now.toISOString(),
+                        note: note ?? 'Xác nhận đã nhận tiền thủ công'
+                    });
+
+                    await tx.payment.update({
+                        where: { id: latestPayment.id },
+                        data: {
+                            status: TransactionStatus.PAID,
+                            paidAt: latestPayment.paidAt ?? now,
+                            ...(trimmedBankTxnRef ? { providerTxnId: trimmedBankTxnRef } : {}),
+                            failureCode: null,
+                            failureMessage: null,
+                            responsePayload: nextPayload
+                        }
+                    });
+                } else {
+                    await tx.payment.create({
+                        data: {
+                            orderId: order.id,
+                            method: order.paymentMethod ?? PaymentMethod.CASH,
+                            merchantRef: `${order.id}_1`,
+                            ...(trimmedBankTxnRef ? { providerTxnId: trimmedBankTxnRef } : {}),
+                            amount: order.totalAmount,
+                            status: TransactionStatus.PAID,
+                            attemptNo: 1,
+                            paidAt: now,
+                            responsePayload: appendManualPaymentAudit(null, {
+                                by: userId,
+                                from: TransactionStatus.PENDING,
+                                to: TransactionStatus.PAID,
+                                at: now.toISOString(),
+                                note: note ?? 'Xác nhận đã nhận tiền thủ công'
+                            })
+                        }
+                    });
+                }
+
+                const updatedOrder = await tx.order.findUnique({
+                    where: { id: order.id },
+                    include: orderInclude
+                });
+                return updatedOrder!;
             });
-            return updatedOrder!;
-        });
+        } catch (error) {
+            if (
+                (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') ||
+                (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'P2002')
+            ) {
+                throw new HttpError(409, 'Mã giao dịch ngân hàng (bankTxnRef) đã được sử dụng cho đơn hàng khác.');
+            }
+            throw error;
+        }
     },
 
     async updateStatus(

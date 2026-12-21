@@ -54,7 +54,7 @@ export const HomePage: React.FC = () => {
         <div className="mb-9 grid items-end gap-5 md:grid-cols-[1fr_.55fr] md:gap-10">
           <div>
             <p className="text-xs font-bold uppercase tracking-widest text-[var(--sf-green)]">CHỌN MÓN</p>
-            <h2 id="home-products-title" className="max-w-md text-3xl leading-snug font-semibold tracking-tight md:text-4xl">Một vài món <em className="font-['Playfair_Display',Georgia,serif] font-normal text-[var(--sf-green)]">để bắt đầu.</em></h2>
+            <h2 id="home-products-title" className="max-w-md text-3xl leading-snug font-semibold tracking-tight md:text-4xl">Một vài món <em className="font-['Roboto',sans-serif] font-normal text-[var(--sf-green)]">để bắt đầu.</em></h2>
           </div>
           <p className="max-w-sm text-sm leading-7 text-[var(--sf-muted)]">Thực đơn được cập nhật từ cửa hàng. Xem món còn bán, giá hiện tại và chọn thứ bạn muốn thưởng thức.</p>
         </div>

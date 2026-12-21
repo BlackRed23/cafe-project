@@ -75,8 +75,10 @@ model Order {
   adjustmentTotal Decimal        @default(0) @db.Decimal(12, 2)
   operations      OrderOperation[]
 
-  items    OrderItem[]
-  payments Payment[]
+  items     OrderItem[]
+  payments  Payment[]
+  shipments Shipment[]
+  reviews   ProductReview[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -106,6 +108,7 @@ model OrderItem {
   grossProfit       Decimal           @default(0) @db.Decimal(12, 2)
 
   toppings OrderItemTopping[]
+  review   ProductReview?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
