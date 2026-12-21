@@ -375,10 +375,10 @@ export const AdminShipmentsPage = () => {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 m-0">
+          <p className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--admin-accent)] m-0">
             Vận hành giao hàng nội bộ
           </p>
-          <h1 className="text-2xl font-bold text-slate-900 mt-1 mb-0">
+          <h1 className="text-2xl font-bold text-[var(--admin-ink)] mt-1 mb-0">
             Điều phối giao hàng & Đối soát COD
           </h1>
         </div>
@@ -390,7 +390,7 @@ export const AdminShipmentsPage = () => {
               loadShipments();
               if (activeTab === "cod") loadUnsettledCod();
             }}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)] transition-colors cursor-pointer disabled:opacity-50"
           >
             <RefreshCw size={15} />
             Tải lại
@@ -399,14 +399,14 @@ export const AdminShipmentsPage = () => {
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200">
+      <div className="flex items-center gap-2 border-b border-[var(--admin-line)]">
         <button
           type="button"
           onClick={() => setActiveTab("dispatch")}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors ${
+          className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
             activeTab === "dispatch"
-              ? "border-amber-600 text-amber-700"
-              : "border-transparent text-slate-500 hover:text-slate-800"
+              ? "border-[var(--admin-primary)] text-[var(--admin-primary)]"
+              : "border-transparent text-[var(--admin-muted)] hover:text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]/50"
           }`}
         >
           <Truck size={16} />
@@ -415,10 +415,10 @@ export const AdminShipmentsPage = () => {
         <button
           type="button"
           onClick={() => setActiveTab("cod")}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors ${
+          className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
             activeTab === "cod"
-              ? "border-amber-600 text-amber-700"
-              : "border-transparent text-slate-500 hover:text-slate-800"
+              ? "border-[var(--admin-primary)] text-[var(--admin-primary)]"
+              : "border-transparent text-[var(--admin-muted)] hover:text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]/50"
           }`}
         >
           <Banknote size={16} />
@@ -432,42 +432,42 @@ export const AdminShipmentsPage = () => {
         <>
           {/* Summary KPI cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <p className="text-xs font-medium text-slate-500 m-0">Chờ gán shipper</p>
-              <p className="text-2xl font-bold text-amber-600 mt-1 mb-0">{stats.pendingAssign}</p>
+            <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4">
+              <p className="text-xs font-medium text-[var(--admin-muted)] m-0">Chờ gán shipper</p>
+              <p className="text-2xl font-bold text-[var(--admin-accent)] mt-1 mb-0">{stats.pendingAssign}</p>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <p className="text-xs font-medium text-slate-500 m-0">Đang xử lý / đi giao</p>
-              <p className="text-2xl font-bold text-sky-600 mt-1 mb-0">{stats.inProgress}</p>
+            <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4">
+              <p className="text-xs font-medium text-[var(--admin-muted)] m-0">Đang xử lý / đi giao</p>
+              <p className="text-2xl font-bold text-[var(--admin-primary)] mt-1 mb-0">{stats.inProgress}</p>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <p className="text-xs font-medium text-slate-500 m-0">Thất bại / Đang hoàn</p>
+            <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4">
+              <p className="text-xs font-medium text-[var(--admin-muted)] m-0">Thất bại / Đang hoàn</p>
               <p className="text-2xl font-bold text-rose-600 mt-1 mb-0">{stats.issues}</p>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <p className="text-xs font-medium text-slate-500 m-0">COD chưa đối soát (theo lọc)</p>
-              <p className="text-2xl font-bold text-emerald-700 mt-1 mb-0">
+            <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4">
+              <p className="text-xs font-medium text-[var(--admin-muted)] m-0">COD chưa đối soát (theo lọc)</p>
+              <p className="text-2xl font-bold text-[var(--admin-primary)] mt-1 mb-0">
                 {formatCurrency(stats.unsettledCodTotal)}
               </p>
             </div>
           </div>
 
           {/* Filter bar */}
-          <div className="rounded-xl border border-slate-200 bg-white p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div className="relative">
-              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--admin-muted)]" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Tìm mã đơn, SĐT, người nhận…"
-                className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-300"
+                className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] focus:border-[var(--admin-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--admin-primary)]/20"
               />
             </div>
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as ShipmentStatus | "")}
-              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+              className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] focus:border-[var(--admin-primary)] focus:outline-none"
             >
               <option value="">Tất cả trạng thái</option>
               {SHIPMENT_STATUSES.map((st) => (
@@ -479,7 +479,7 @@ export const AdminShipmentsPage = () => {
             <select
               value={courierFilter}
               onChange={(e) => setCourierFilter(e.target.value)}
-              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+              className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] focus:border-[var(--admin-primary)] focus:outline-none"
             >
               <option value="">Tất cả shipper</option>
               {couriers.map((c) => (
@@ -491,7 +491,7 @@ export const AdminShipmentsPage = () => {
             <select
               value={codFilter}
               onChange={(e) => setCodFilter(e.target.value as "" | "UNSETTLED" | "SETTLED")}
-              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+              className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] focus:border-[var(--admin-primary)] focus:outline-none"
             >
               <option value="">Tất cả trạng thái COD</option>
               <option value="UNSETTLED">COD chưa đối soát</option>
@@ -501,7 +501,7 @@ export const AdminShipmentsPage = () => {
               type="date"
               value={dateFilter}
               onChange={(e) => setDateFilter(e.target.value)}
-              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+              className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] focus:border-[var(--admin-primary)] focus:outline-none"
             />
           </div>
 
@@ -509,14 +509,14 @@ export const AdminShipmentsPage = () => {
           {loading ? (
             <Loading message="Đang tải danh sách vận đơn…" />
           ) : filteredShipments.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+            <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-10 text-center text-sm text-[var(--admin-muted)]">
               Không có vận đơn nào phù hợp với bộ lọc hiện tại.
             </div>
           ) : (
-            <div className="rounded-xl border border-slate-200 bg-white overflow-x-auto">
+            <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
+                  <tr className="border-b border-[var(--admin-line)] bg-[var(--admin-soft)]/50 text-xs uppercase text-[var(--admin-muted)]">
                     <th className="py-3 px-4 font-semibold">Vận đơn / Đơn hàng</th>
                     <th className="py-3 px-4 font-semibold">Người nhận</th>
                     <th className="py-3 px-4 font-semibold">Trạng thái</th>
@@ -525,34 +525,34 @@ export const AdminShipmentsPage = () => {
                     <th className="py-3 px-4 font-semibold text-right">Thao tác</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-[var(--admin-line)]/50">
                   {filteredShipments.map((s) => {
                     const availableNext = SHIPMENT_TRANSITIONS[s.status] ?? [];
                     return (
-                      <tr key={s.id} className="hover:bg-slate-50/70 align-top">
+                      <tr key={s.id} className="hover:bg-[var(--admin-soft)]/40 transition-colors align-top">
                         <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-900">
+                          <div className="font-semibold text-[var(--admin-ink)]">
                             #{s.id.slice(-8).toUpperCase()}
                           </div>
                           <Link
                             to={`/admin/orders/${s.orderId}`}
-                            className="text-xs text-amber-700 hover:underline"
+                            className="text-xs font-medium text-[var(--admin-primary)] hover:text-[var(--admin-hover)] hover:underline"
                           >
                             Đơn #{s.orderId.slice(-8).toUpperCase()}
                           </Link>
-                          <div className="text-xs text-slate-400 mt-0.5">
+                          <div className="text-xs text-[var(--admin-muted)] mt-0.5">
                             {formatDate(s.createdAt)}
                           </div>
                         </td>
                         <td className="py-3 px-4 max-w-[260px]">
-                          <div className="font-medium text-slate-800">
+                          <div className="font-medium text-[var(--admin-ink)]">
                             {s.order?.shippingName || "Chưa có tên"}
                           </div>
                           {s.order?.shippingPhone && (
-                            <div className="text-xs text-slate-600">{s.order.shippingPhone}</div>
+                            <div className="text-xs text-[var(--admin-muted)]">{s.order.shippingPhone}</div>
                           )}
                           {s.order?.shippingAddress && (
-                            <div className="text-xs text-slate-500 line-clamp-2 mt-0.5">
+                            <div className="text-xs text-[var(--admin-muted)] line-clamp-2 mt-0.5">
                               {s.order.shippingAddress}
                             </div>
                           )}
@@ -566,7 +566,7 @@ export const AdminShipmentsPage = () => {
                             {SHIPMENT_STATUS_LABELS[s.status]}
                           </span>
                           {s.attemptCount > 0 && (
-                            <div className="text-xs text-slate-500 mt-1">
+                            <div className="text-xs text-[var(--admin-muted)] mt-1">
                               Số lần thất bại: {s.attemptCount}
                             </div>
                           )}
@@ -579,37 +579,37 @@ export const AdminShipmentsPage = () => {
                         <td className="py-3 px-4">
                           {s.assignedCourier ? (
                             <>
-                              <div className="font-medium text-slate-800">
+                              <div className="font-medium text-[var(--admin-ink)]">
                                 {s.assignedCourier.name}
                               </div>
-                              <div className="text-xs text-slate-500">
+                              <div className="text-xs text-[var(--admin-muted)]">
                                 {s.assignedCourier.phone || s.assignedCourier.email}
                               </div>
                             </>
                           ) : (
-                            <span className="text-xs italic text-slate-400">Chưa gán</span>
+                            <span className="text-xs italic text-[var(--admin-muted)]">Chưa gán</span>
                           )}
                         </td>
                         <td className="py-3 px-4">
                           {s.codAmount > 0 ? (
                             <>
-                              <div className="font-semibold text-slate-900">
+                              <div className="font-semibold text-[var(--admin-ink)]">
                                 {formatCurrency(s.codAmount)}
                               </div>
                               <div className="text-xs mt-0.5">
                                 {s.codSettledAt ? (
                                   <span className="text-emerald-700 font-medium">Đã đối soát</span>
                                 ) : s.codCollectedAt ? (
-                                  <span className="text-amber-700 font-medium">
+                                  <span className="text-[var(--admin-accent)] font-medium">
                                     Đã thu · Chờ đối soát
                                   </span>
                                 ) : (
-                                  <span className="text-slate-500">Chưa thu</span>
+                                  <span className="text-[var(--admin-muted)]">Chưa thu</span>
                                 )}
                               </div>
                             </>
                           ) : (
-                            <span className="text-xs text-slate-400">Không COD</span>
+                            <span className="text-xs text-[var(--admin-muted)]">Không COD</span>
                           )}
                         </td>
                         <td className="py-3 px-4 text-right">
@@ -622,7 +622,7 @@ export const AdminShipmentsPage = () => {
                                   setAssignCourierId(s.assignedCourierId || "");
                                   setAssignReason("");
                                 }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-[var(--admin-primary)]/40 bg-[var(--admin-primary)]/10 text-[var(--admin-primary)] hover:bg-[var(--admin-primary)] hover:text-[var(--admin-on-primary)] transition-colors cursor-pointer"
                               >
                                 <UserCheck size={13} />
                                 {s.assignedCourierId ? "Đổi" : "Gán"}
@@ -636,7 +636,7 @@ export const AdminShipmentsPage = () => {
                                   setNextStatus(availableNext[0]);
                                   setTransitionReason("");
                                 }}
-                                className="px-2.5 py-1 text-xs font-medium rounded-lg border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                className="px-2.5 py-1 text-xs font-medium rounded-lg bg-[var(--admin-primary)] text-[var(--admin-on-primary)] hover:bg-[var(--admin-hover)] transition-colors cursor-pointer"
                               >
                                 Cập nhật
                               </button>
@@ -644,7 +644,7 @@ export const AdminShipmentsPage = () => {
                             <button
                               type="button"
                               onClick={() => openTimeline(s)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)] transition-colors cursor-pointer"
                             >
                               <Clock size={13} />
                               Timeline
@@ -665,14 +665,14 @@ export const AdminShipmentsPage = () => {
           {codLoading ? (
             <Loading message="Đang tải danh sách COD chưa đối soát…" />
           ) : unsettledByCourier.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+            <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-10 text-center text-sm text-[var(--admin-muted)]">
               Hiện không có vận đơn COD nào đang chờ đối soát.
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Courier list */}
-              <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
-                <h2 className="text-sm font-semibold text-slate-800 mb-3">
+              <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4 space-y-2">
+                <h2 className="text-sm font-semibold text-[var(--admin-ink)] mb-3">
                   Shipper đang giữ tiền COD
                 </h2>
                 {unsettledByCourier.map((group) => {
@@ -685,24 +685,24 @@ export const AdminShipmentsPage = () => {
                         setSettlementCourierId(group.courierId);
                         setSelectedShipmentIds(null);
                       }}
-                      className={`w-full text-left p-3 rounded-lg border transition-colors ${
+                      className={`w-full text-left p-3 rounded-lg border transition-colors cursor-pointer ${
                         active
-                          ? "border-amber-500 bg-amber-50/70"
-                          : "border-slate-200 hover:bg-slate-50"
+                          ? "border-[var(--admin-primary)] bg-[var(--admin-soft)]/70"
+                          : "border-[var(--admin-line)] hover:bg-[var(--admin-soft)]/40"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-sm text-slate-900">
+                        <span className="font-semibold text-sm text-[var(--admin-ink)]">
                           {group.courierName}
                         </span>
-                        <span className="text-xs font-semibold text-amber-700">
+                        <span className="text-xs font-semibold text-[var(--admin-accent)]">
                           {group.items.length} đơn
                         </span>
                       </div>
                       {group.courierPhone && (
-                        <div className="text-xs text-slate-500 mt-0.5">{group.courierPhone}</div>
+                        <div className="text-xs text-[var(--admin-muted)] mt-0.5">{group.courierPhone}</div>
                       )}
-                      <div className="text-sm font-bold text-emerald-700 mt-1">
+                      <div className="text-sm font-bold text-[var(--admin-primary)] mt-1">
                         {formatCurrency(group.total)}
                       </div>
                     </button>
@@ -711,22 +711,22 @@ export const AdminShipmentsPage = () => {
               </div>
 
               {/* Selected courier unsettled shipments */}
-              <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-4 space-y-4">
+              <div className="lg:col-span-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4 space-y-4">
                 {activeCourierGroup && (
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <h2 className="text-base font-semibold text-slate-900 m-0">
+                        <h2 className="text-base font-semibold text-[var(--admin-ink)] m-0">
                           Đối soát COD · {activeCourierGroup.courierName}
                         </h2>
-                        <p className="text-xs text-slate-500 mt-0.5 mb-0">
+                        <p className="text-xs text-[var(--admin-muted)] mt-0.5 mb-0">
                           Chọn các vận đơn shipper đã nộp tiền mặt về cửa hàng để chốt đối soát.
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={toggleSelectAllForCourier}
-                        className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)] transition-colors cursor-pointer"
                       >
                         {effectiveSelectedShipmentIds.length === activeCourierGroup.items.length
                           ? "Bỏ chọn tất cả"
@@ -734,44 +734,44 @@ export const AdminShipmentsPage = () => {
                       </button>
                     </div>
 
-                    <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                    <div className="overflow-x-auto border border-[var(--admin-line)] rounded-lg">
                       <table className="w-full text-left border-collapse text-sm">
                         <thead>
-                          <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                          <tr className="bg-[var(--admin-soft)]/50 border-b border-[var(--admin-line)] text-xs text-[var(--admin-muted)] uppercase">
                             <th className="py-2.5 px-3 w-10"></th>
                             <th className="py-2.5 px-3">Vận đơn / Đơn</th>
                             <th className="py-2.5 px-3">Thu lúc</th>
                             <th className="py-2.5 px-3 text-right">Số tiền COD</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100">
+                        <tbody className="divide-y divide-[var(--admin-line)]/50">
                           {activeCourierGroup.items.map((item) => {
                             const checked = effectiveSelectedShipmentIds.includes(item.id);
                             return (
-                              <tr key={item.id} className="hover:bg-slate-50/70">
+                              <tr key={item.id} className="hover:bg-[var(--admin-soft)]/40 transition-colors">
                                 <td className="py-2.5 px-3">
                                   <input
                                     type="checkbox"
                                     checked={checked}
                                     onChange={() => toggleShipmentSelection(item.id)}
-                                    className="rounded border-slate-300"
+                                    className="rounded border-[var(--admin-line)] accent-[var(--admin-primary)]"
                                   />
                                 </td>
                                 <td className="py-2.5 px-3">
-                                  <div className="font-medium text-slate-900">
+                                  <div className="font-medium text-[var(--admin-ink)]">
                                     #{item.id.slice(-8).toUpperCase()}
                                   </div>
                                   <Link
                                     to={`/admin/orders/${item.orderId}`}
-                                    className="text-xs text-amber-700 hover:underline"
+                                    className="text-xs font-medium text-[var(--admin-primary)] hover:text-[var(--admin-hover)] hover:underline"
                                   >
                                     Đơn #{item.orderId.slice(-8).toUpperCase()}
                                   </Link>
                                 </td>
-                                <td className="py-2.5 px-3 text-xs text-slate-600">
+                                <td className="py-2.5 px-3 text-xs text-[var(--admin-muted)]">
                                   {item.codCollectedAt ? formatDate(item.codCollectedAt) : "—"}
                                 </td>
-                                <td className="py-2.5 px-3 text-right font-semibold text-slate-900">
+                                <td className="py-2.5 px-3 text-right font-semibold text-[var(--admin-ink)]">
                                   {formatCurrency(item.codAmount)}
                                 </td>
                               </tr>
@@ -781,12 +781,12 @@ export const AdminShipmentsPage = () => {
                       </table>
                     </div>
 
-                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+                    <div className="rounded-xl bg-[var(--admin-paper)] border border-[var(--admin-line)] p-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-sm text-slate-600">
-                          Đã chọn <strong>{effectiveSelectedShipmentIds.length}</strong> vận đơn
+                        <span className="text-sm text-[var(--admin-muted)]">
+                          Đã chọn <strong className="text-[var(--admin-ink)]">{effectiveSelectedShipmentIds.length}</strong> vận đơn
                         </span>
-                        <span className="text-lg font-bold text-emerald-700">
+                        <span className="text-lg font-bold text-[var(--admin-primary)]">
                           Tổng cần nhận: {formatCurrency(selectedCodTotal)}
                         </span>
                       </div>
@@ -795,14 +795,14 @@ export const AdminShipmentsPage = () => {
                         value={settlementNote}
                         onChange={(e) => setSettlementNote(e.target.value)}
                         placeholder="Ghi chú đối soát (VD: Đã nhận đủ tiền mặt cuối ca chiều)..."
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                        className="w-full rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] px-3 py-2 text-sm focus:border-[var(--admin-primary)] focus:outline-none"
                       />
                       <div className="flex justify-end">
                         <button
                           type="button"
                           disabled={busy || effectiveSelectedShipmentIds.length === 0}
                           onClick={handleSettleCod}
-                          className="px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                          className="px-4 py-2 text-sm font-semibold rounded-lg bg-[var(--admin-primary)] text-[var(--admin-on-primary)] hover:bg-[var(--admin-hover)] transition-colors cursor-pointer disabled:opacity-50"
                         >
                           {busy ? "Đang đối soát…" : "Xác nhận đã nhận đủ tiền COD"}
                         </button>
@@ -857,7 +857,7 @@ export const AdminShipmentsPage = () => {
               type="button"
               disabled={busy}
               onClick={() => setAssignTarget(null)}
-              className="px-4 py-2 text-sm rounded-lg border border-slate-200 bg-white text-slate-700"
+              className="px-4 py-2 text-sm rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)] transition-colors cursor-pointer"
             >
               Hủy
             </button>
@@ -865,7 +865,7 @@ export const AdminShipmentsPage = () => {
               type="button"
               disabled={busy || !assignCourierId}
               onClick={handleAssignSubmit}
-              className="px-4 py-2 text-sm font-semibold rounded-lg bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
+              className="px-4 py-2 text-sm font-semibold rounded-lg bg-[var(--admin-primary)] text-[var(--admin-on-primary)] hover:bg-[var(--admin-hover)] transition-colors cursor-pointer disabled:opacity-50"
             >
               {busy ? "Đang lưu…" : "Xác nhận"}
             </button>
@@ -927,7 +927,7 @@ export const AdminShipmentsPage = () => {
               type="button"
               disabled={busy}
               onClick={() => setTransitionTarget(null)}
-              className="px-4 py-2 text-sm rounded-lg border border-slate-200 bg-white text-slate-700"
+              className="px-4 py-2 text-sm rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)] transition-colors cursor-pointer"
             >
               Hủy
             </button>
@@ -939,7 +939,7 @@ export const AdminShipmentsPage = () => {
                 (nextStatus === "DELIVERY_FAILED" && !transitionReason.trim())
               }
               onClick={handleTransitionSubmit}
-              className="px-4 py-2 text-sm font-semibold rounded-lg bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
+              className="px-4 py-2 text-sm font-semibold rounded-lg bg-[var(--admin-primary)] text-[var(--admin-on-primary)] hover:bg-[var(--admin-hover)] transition-colors cursor-pointer disabled:opacity-50"
             >
               {busy ? "Đang cập nhật…" : "Xác nhận"}
             </button>
@@ -985,10 +985,10 @@ export const AdminShipmentsPage = () => {
             {!timelineShipment.events || timelineShipment.events.length === 0 ? (
               <p className="text-sm text-slate-500">Chưa có sự kiện nào.</p>
             ) : (
-              <ol className="relative border-l-2 border-slate-200 ml-2 space-y-4 pl-5 list-none">
+              <ol className="relative border-l-2 border-[var(--admin-line)] ml-2 space-y-4 pl-5 list-none">
                 {timelineShipment.events.map((ev) => (
                   <li key={ev.id} className="relative">
-                    <span className="absolute -left-[27px] top-1 w-3 h-3 rounded-full bg-amber-500 border-2 border-white" />
+                    <span className="absolute -left-[27px] top-1 w-3 h-3 rounded-full bg-[var(--admin-primary)] border-2 border-[var(--admin-panel)]" />
                     <div className="flex flex-wrap items-center gap-2">
                       <span
                         className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${getShipmentStatusTone(

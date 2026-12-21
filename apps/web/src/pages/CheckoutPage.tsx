@@ -627,10 +627,10 @@ export const CheckoutPage: React.FC = () => {
                   return (
                     <label
                       key={opt.method}
-                      className={`p-4 rounded-2xl border-2 cursor-pointer transition-all flex items-start gap-3 ${
+                      className={`p-4 rounded-2xl border-2 cursor-pointer transition-colors duration-150 flex items-start gap-3 ${
                         selected
-                          ? "border-amber-800 bg-amber-50/40 shadow-sm"
-                          : "border-slate-200 hover:border-amber-300 bg-white"
+                          ? "border-[var(--color-cafe-brand)] bg-[var(--color-cafe-paper)] shadow-sm"
+                          : "border-[var(--color-cafe-line)] hover:border-[var(--color-cafe-brand)]/60 hover:bg-[var(--color-cafe-paper)]/50 bg-white"
                       }`}
                     >
                       <input
@@ -639,16 +639,16 @@ export const CheckoutPage: React.FC = () => {
                         value={opt.method}
                         checked={selected}
                         onChange={() => setPaymentMethod(opt.method)}
-                        className="mt-1 accent-amber-800"
+                        className="mt-1 accent-[var(--color-cafe-brand)]"
                       />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-sm text-slate-800">{opt.title}</span>
-                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                          <span className="font-bold text-sm text-[var(--color-cafe-ink)]">{opt.title}</span>
+                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-[var(--color-cafe-brand)]/12 text-[var(--color-cafe-brand)]">
                             {opt.badge}
                           </span>
                         </div>
-                        <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">{opt.desc}</p>
+                        <p className="text-[11px] text-[var(--color-cafe-muted)] mt-1 leading-relaxed">{opt.desc}</p>
                       </div>
                     </label>
                   );
@@ -656,12 +656,12 @@ export const CheckoutPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-amber-900/5 flex justify-end">
+            <div className="pt-4 border-t border-[var(--color-cafe-line)]/60 flex justify-end">
               <Button
                 type="submit"
                 disabled={isLoading}
                 isLoading={isLoading}
-                className="px-8 py-3.5 bg-amber-800 hover:bg-amber-900 border-none text-white font-bold shadow-lg shadow-amber-900/15"
+                className="px-8 py-3.5 bg-[var(--color-cafe-brand)] hover:bg-[var(--color-cafe-brand-hover)] border-none text-white font-bold shadow-lg shadow-amber-900/15 transition-colors"
               >
                 {paymentMethod === "VIET_QR"
                   ? "Đặt hàng & Hiện mã VietQR"

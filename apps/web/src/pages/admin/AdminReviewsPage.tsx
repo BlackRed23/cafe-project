@@ -263,10 +263,13 @@ export const AdminReviewsPage: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 font-serif">
+          <p className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--admin-accent)]">
+            Chăm sóc khách hàng
+          </p>
+          <h1 className="text-2xl font-bold text-[var(--admin-ink)] mt-0.5">
             Quản lý đánh giá khách hàng
           </h1>
-          <p className="text-sm text-slate-500 mt-1">
+          <p className="text-sm text-[var(--admin-muted)] mt-1">
             Theo dõi chất lượng sản phẩm, phản hồi khách hàng và kiểm duyệt nội dung đánh giá.
           </p>
         </div>
@@ -275,7 +278,7 @@ export const AdminReviewsPage: React.FC = () => {
           size="sm"
           onClick={fetchReviews}
           disabled={isLoading}
-          className="inline-flex items-center gap-1.5 self-start sm:self-auto"
+          className="inline-flex items-center gap-1.5 self-start sm:self-auto border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]"
         >
           <RefreshCw size={14} className={isLoading ? "animate-spin" : ""} />
           Làm mới
@@ -284,30 +287,30 @@ export const AdminReviewsPage: React.FC = () => {
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        <div className="rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-5 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+            <span className="text-xs font-bold uppercase tracking-wider text-[var(--admin-muted)]">
               Điểm trung bình
             </span>
             <Star size={18} className="fill-amber-400 text-amber-400" />
           </div>
           <div className="mt-2 flex items-baseline gap-1.5">
-            <span className="text-3xl font-black text-slate-900">
+            <span className="text-3xl font-black text-[var(--admin-ink)]">
               {kpis.averageRating.toFixed(1)}
             </span>
-            <span className="text-sm text-slate-400">/ 5.0</span>
+            <span className="text-sm text-[var(--admin-muted)]">/ 5.0</span>
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        <div className="rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-5 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+            <span className="text-xs font-bold uppercase tracking-wider text-[var(--admin-muted)]">
               Tổng đánh giá
             </span>
-            <MessageSquareReply size={18} className="text-amber-700" />
+            <MessageSquareReply size={18} className="text-[var(--admin-accent)]" />
           </div>
           <div className="mt-2">
-            <span className="text-3xl font-black text-slate-900">{kpis.totalReviews}</span>
+            <span className="text-3xl font-black text-[var(--admin-ink)]">{kpis.totalReviews}</span>
           </div>
         </div>
 
@@ -319,19 +322,19 @@ export const AdminReviewsPage: React.FC = () => {
             setRatingFilter("");
             setPage(1);
           }}
-          className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 text-left shadow-xs hover:bg-amber-50 transition-colors"
+          className="rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-5 text-left shadow-xs hover:bg-[var(--admin-soft)] hover:border-[var(--admin-accent)] transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-amber-800">
+            <span className="text-xs font-bold uppercase tracking-wider text-[var(--admin-accent)]">
               1–2 sao chưa phản hồi
             </span>
-            <AlertTriangle size={18} className="text-amber-600" />
+            <AlertTriangle size={18} className="text-[var(--admin-accent)]" />
           </div>
           <div className="mt-2 flex items-baseline justify-between">
-            <span className="text-3xl font-black text-amber-900">
+            <span className="text-3xl font-black text-[var(--admin-ink)]">
               {kpis.lowRatingUnreplied}
             </span>
-            <span className="text-[11px] font-semibold text-amber-700">Lọc chưa trả lời →</span>
+            <span className="text-[11px] font-semibold text-[var(--admin-primary)]">Lọc chưa trả lời →</span>
           </div>
         </button>
 
@@ -343,7 +346,7 @@ export const AdminReviewsPage: React.FC = () => {
             setRatingFilter("");
             setPage(1);
           }}
-          className="rounded-2xl border border-rose-200 bg-rose-50/40 p-5 text-left shadow-xs hover:bg-rose-50 transition-colors"
+          className="rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-5 text-left shadow-xs hover:bg-[var(--admin-soft)] hover:border-rose-400 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-rose-700">
@@ -352,30 +355,30 @@ export const AdminReviewsPage: React.FC = () => {
             <EyeOff size={18} className="text-rose-600" />
           </div>
           <div className="mt-2 flex items-baseline justify-between">
-            <span className="text-3xl font-black text-rose-900">{kpis.hiddenCount}</span>
+            <span className="text-3xl font-black text-[var(--admin-ink)]">{kpis.hiddenCount}</span>
             <span className="text-[11px] font-semibold text-rose-700">Xem đã ẩn →</span>
           </div>
         </button>
       </div>
 
       {/* Filters */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+      <div className="rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-4 shadow-xs space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
           <form onSubmit={handleSearchSubmit} className="md:col-span-5 flex gap-2">
             <div className="relative flex-1">
               <Search
                 size={15}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--admin-muted)]"
               />
               <input
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="Tìm sản phẩm, khách hàng, mã đơn, nội dung..."
-                className="w-full rounded-xl border border-slate-200 pl-9 pr-3 py-2 text-sm text-slate-800 focus:border-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-700/15"
+                className="w-full rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] pl-9 pr-3 py-2 text-sm text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] focus:border-[var(--admin-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--admin-primary)]/20"
               />
             </div>
-            <Button type="submit" size="sm" className="bg-amber-800 hover:bg-amber-900 text-white border-none">
+            <Button type="submit" size="sm" className="bg-[var(--admin-primary)] hover:bg-[var(--admin-hover)] text-[var(--admin-on-primary)] border-none">
               Tìm
             </Button>
           </form>
@@ -387,7 +390,7 @@ export const AdminReviewsPage: React.FC = () => {
               setStatusFilter(e.target.value as ReviewStatus | "");
               setPage(1);
             }}
-            className="md:col-span-2 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-700 bg-white focus:border-amber-700 focus:outline-none"
+            className="md:col-span-2 rounded-xl border border-[var(--admin-line)] px-3 py-2 text-sm text-[var(--admin-ink)] bg-[var(--admin-panel)] focus:border-[var(--admin-primary)] focus:outline-none"
           >
             <option value="">Tất cả trạng thái</option>
             <option value="PUBLISHED">Đang hiển thị</option>
@@ -402,7 +405,7 @@ export const AdminReviewsPage: React.FC = () => {
               setRatingFilter(e.target.value);
               setPage(1);
             }}
-            className="md:col-span-2 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-700 bg-white focus:border-amber-700 focus:outline-none"
+            className="md:col-span-2 rounded-xl border border-[var(--admin-line)] px-3 py-2 text-sm text-[var(--admin-ink)] bg-[var(--admin-panel)] focus:border-[var(--admin-primary)] focus:outline-none"
           >
             <option value="">Tất cả số sao</option>
             <option value="5">5 sao</option>
@@ -419,7 +422,7 @@ export const AdminReviewsPage: React.FC = () => {
               setHasReplyFilter(e.target.value as "" | "true" | "false");
               setPage(1);
             }}
-            className="md:col-span-2 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-700 bg-white focus:border-amber-700 focus:outline-none"
+            className="md:col-span-2 rounded-xl border border-[var(--admin-line)] px-3 py-2 text-sm text-[var(--admin-ink)] bg-[var(--admin-panel)] focus:border-[var(--admin-primary)] focus:outline-none"
           >
             <option value="">Tất cả phản hồi</option>
             <option value="false">Chưa phản hồi</option>
@@ -430,7 +433,7 @@ export const AdminReviewsPage: React.FC = () => {
             <button
               type="button"
               onClick={handleResetFilters}
-              className="md:col-span-1 text-xs font-semibold text-amber-800 hover:underline text-left md:text-right"
+              className="md:col-span-1 text-xs font-semibold text-[var(--admin-primary)] hover:text-[var(--admin-hover)] hover:underline text-left md:text-right cursor-pointer"
             >
               Xóa lọc
             </button>
@@ -439,7 +442,7 @@ export const AdminReviewsPage: React.FC = () => {
       </div>
 
       {/* Table / List */}
-      <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+      <div className="rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] shadow-xs overflow-hidden">
         {isLoading ? (
           <div className="py-16">
             <Loading message="Đang tải danh sách đánh giá..." />
@@ -447,14 +450,14 @@ export const AdminReviewsPage: React.FC = () => {
         ) : error ? (
           <div className="p-8 text-center text-sm text-rose-700 bg-rose-50">{error}</div>
         ) : reviews.length === 0 ? (
-          <div className="p-12 text-center text-sm text-slate-500">
+          <div className="p-12 text-center text-sm text-[var(--admin-muted)]">
             Không có đánh giá nào phù hợp với bộ lọc hiện tại.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                <tr className="border-b border-[var(--admin-line)] bg-[var(--admin-soft)]/50 text-[11px] font-bold uppercase tracking-wider text-[var(--admin-muted)]">
                   <th className="px-4 py-3">Sản phẩm / Đơn hàng</th>
                   <th className="px-4 py-3">Khách hàng</th>
                   <th className="px-4 py-3">Đánh giá & Nội dung</th>
@@ -462,27 +465,27 @@ export const AdminReviewsPage: React.FC = () => {
                   <th className="px-4 py-3 text-right">Thao tác</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-[var(--admin-line)]/50 text-sm">
                 {reviews.map((review) => {
                   const statusMeta = STATUS_META[review.status];
                   const logCount = review.moderationLogs?.length ?? 0;
 
                   return (
-                    <tr key={review.id} className="hover:bg-slate-50/60 align-top">
+                    <tr key={review.id} className="hover:bg-[var(--admin-soft)]/40 transition-colors align-top">
                       <td className="px-4 py-4 max-w-[220px]">
-                        <p className="font-bold text-slate-900 break-words">
+                        <p className="font-bold text-[var(--admin-ink)] break-words">
                           {review.product?.name || review.productId}
                         </p>
-                        <p className="text-xs text-slate-400 mt-0.5">
+                        <p className="text-xs text-[var(--admin-muted)] mt-0.5">
                           Đơn #{review.orderId.slice(-8).toUpperCase()}
                         </p>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
+                        <p className="text-[11px] text-[var(--admin-muted)] mt-0.5">
                           {formatDate(review.createdAt)}
                         </p>
                       </td>
 
                       <td className="px-4 py-4 whitespace-nowrap">
-                        <p className="font-semibold text-slate-800">
+                        <p className="font-semibold text-[var(--admin-ink)]">
                           {review.user?.name || "Khách hàng"}
                         </p>
                         {review.isVerifiedPurchase && (
@@ -495,27 +498,27 @@ export const AdminReviewsPage: React.FC = () => {
                       <td className="px-4 py-4 min-w-[280px] max-w-[420px]">
                         <div className="flex items-center gap-2">
                           {renderStars(review.rating)}
-                          <span className="text-xs font-bold text-slate-700">
+                          <span className="text-xs font-bold text-[var(--admin-ink)]">
                             {review.rating}/5
                           </span>
                           {review.editedAt && (
-                            <span className="text-[11px] text-slate-400">(Đã sửa)</span>
+                            <span className="text-[11px] text-[var(--admin-muted)]">(Đã sửa)</span>
                           )}
                         </div>
-                        <p className="mt-1.5 text-slate-700 whitespace-pre-line break-words">
+                        <p className="mt-1.5 text-[var(--admin-ink)] whitespace-pre-line break-words">
                           {review.comment || (
-                            <span className="italic text-slate-400">Không có nội dung nhận xét</span>
+                            <span className="italic text-[var(--admin-muted)]">Không có nội dung nhận xét</span>
                           )}
                         </p>
 
                         {review.shopReply && (
-                          <div className="mt-2.5 rounded-xl border border-amber-200/70 bg-amber-50/60 p-2.5 text-xs">
-                            <p className="font-bold text-amber-900">
+                          <div className="mt-2.5 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)]/50 p-2.5 text-xs">
+                            <p className="font-bold text-[var(--admin-accent)]">
                               Phản hồi quán
                               {review.repliedBy?.name ? ` (${review.repliedBy.name})` : ""}
                               {review.repliedAt ? ` • ${formatDate(review.repliedAt)}` : ""}
                             </p>
-                            <p className="mt-1 text-slate-700 whitespace-pre-line break-words">
+                            <p className="mt-1 text-[var(--admin-ink)] whitespace-pre-line break-words">
                               {review.shopReply}
                             </p>
                           </div>
@@ -542,7 +545,7 @@ export const AdminReviewsPage: React.FC = () => {
                             size="sm"
                             variant="outline"
                             onClick={() => openReplyModal(review)}
-                            className="inline-flex items-center gap-1 text-xs"
+                            className="inline-flex items-center gap-1 text-xs border-[var(--admin-line)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]"
                           >
                             <MessageSquareReply size={13} />
                             {review.shopReply ? "Sửa phản hồi" : "Phản hồi"}
@@ -555,8 +558,8 @@ export const AdminReviewsPage: React.FC = () => {
                               onClick={() => openModerateModal(review)}
                               className={`inline-flex items-center gap-1 text-xs ${
                                 review.status === "HIDDEN"
-                                  ? "border-emerald-300 text-emerald-700 hover:bg-emerald-50"
-                                  : "border-rose-300 text-rose-700 hover:bg-rose-50"
+                                  ? "!border-emerald-600/50 !text-emerald-600 hover:!bg-emerald-500/15"
+                                  : "!border-rose-500/50 !text-rose-500 hover:!bg-rose-500/15"
                               }`}
                             >
                               {review.status === "HIDDEN" ? (
@@ -575,7 +578,7 @@ export const AdminReviewsPage: React.FC = () => {
                             size="sm"
                             variant="outline"
                             onClick={() => setHistoryTarget(review)}
-                            className="inline-flex items-center gap-1 text-xs text-slate-600"
+                            className="inline-flex items-center gap-1 text-xs border-[var(--admin-line)] text-[var(--admin-muted)] hover:text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]"
                             title="Xem lịch sử kiểm duyệt"
                           >
                             <History size={13} />
@@ -592,7 +595,7 @@ export const AdminReviewsPage: React.FC = () => {
         )}
 
         {pagination.totalPages > 1 && (
-          <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
+          <div className="flex items-center justify-between border-t border-[var(--admin-line)] px-4 py-3 text-xs text-[var(--admin-muted)]">
             <span>
               Trang {pagination.page} / {pagination.totalPages} ({pagination.total} đánh giá)
             </span>
@@ -627,20 +630,20 @@ export const AdminReviewsPage: React.FC = () => {
           onClick={() => setReplyTarget(null)}
         >
           <div
-            className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-slate-200"
+            className="w-full max-w-lg rounded-2xl bg-[var(--admin-panel)] p-6 shadow-2xl border border-[var(--admin-line)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 mb-4">
               <div>
-                <h3 className="text-lg font-bold text-slate-900">Phản hồi từ quán</h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <h3 className="text-lg font-bold text-[var(--admin-ink)]">Phản hồi từ quán</h3>
+                <p className="text-xs text-[var(--admin-muted)] mt-0.5">
                   {replyTarget.product?.name} • {replyTarget.user?.name} ({replyTarget.rating}★)
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setReplyTarget(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                className="rounded-lg p-1 text-[var(--admin-muted)] hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)] transition-colors"
                 aria-label="Đóng"
               >
                 <X size={18} />
@@ -648,14 +651,14 @@ export const AdminReviewsPage: React.FC = () => {
             </div>
 
             {replyTarget.comment && (
-              <div className="mb-4 rounded-xl bg-slate-50 p-3 text-xs text-slate-700 border border-slate-100">
+              <div className="mb-4 rounded-xl bg-[var(--admin-paper)] p-3 text-xs text-[var(--admin-ink)] border border-[var(--admin-line)]">
                 “{replyTarget.comment}”
               </div>
             )}
 
             <form onSubmit={handleReplySubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+                <label className="block text-xs font-bold uppercase tracking-wider text-[var(--admin-muted)] mb-1.5">
                   Nội dung phản hồi
                 </label>
                 <textarea
@@ -664,9 +667,9 @@ export const AdminReviewsPage: React.FC = () => {
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
                   placeholder="Nhập lời cảm ơn hoặc phản hồi hỗ trợ khách hàng..."
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 focus:border-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-700/15 resize-none"
+                  className="w-full rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3.5 py-2.5 text-sm text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] focus:border-[var(--admin-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--admin-primary)]/20 resize-none"
                 />
-                <div className="mt-1 text-right text-[11px] text-slate-400">
+                <div className="mt-1 text-right text-[11px] text-[var(--admin-muted)]">
                   {replyText.length}/1000
                 </div>
               </div>
@@ -677,6 +680,7 @@ export const AdminReviewsPage: React.FC = () => {
                   size="sm"
                   onClick={() => setReplyTarget(null)}
                   disabled={isReplying}
+                  className="border-[var(--admin-line)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]"
                 >
                   Hủy
                 </Button>
@@ -685,7 +689,7 @@ export const AdminReviewsPage: React.FC = () => {
                   size="sm"
                   isLoading={isReplying}
                   disabled={isReplying}
-                  className="bg-amber-800 hover:bg-amber-900 text-white border-none"
+                  className="bg-[var(--admin-primary)] hover:bg-[var(--admin-hover)] text-[var(--admin-on-primary)] border-none"
                 >
                   Lưu phản hồi
                 </Button>
@@ -704,24 +708,24 @@ export const AdminReviewsPage: React.FC = () => {
           onClick={() => setModerateTarget(null)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-200"
+            className="w-full max-w-md rounded-2xl bg-[var(--admin-panel)] p-6 shadow-2xl border border-[var(--admin-line)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 mb-4">
               <div>
-                <h3 className="text-lg font-bold text-slate-900">
+                <h3 className="text-lg font-bold text-[var(--admin-ink)]">
                   {moderateTarget.status === "HIDDEN"
                     ? "Hiển thị lại đánh giá"
                     : "Ẩn đánh giá khỏi cửa hàng"}
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-[var(--admin-muted)] mt-0.5">
                   {moderateTarget.product?.name} • {moderateTarget.user?.name}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setModerateTarget(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                className="rounded-lg p-1 text-[var(--admin-muted)] hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)] transition-colors"
                 aria-label="Đóng"
               >
                 <X size={18} />
@@ -730,7 +734,7 @@ export const AdminReviewsPage: React.FC = () => {
 
             <form onSubmit={handleModerateSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+                <label className="block text-xs font-bold uppercase tracking-wider text-[var(--admin-muted)] mb-1.5">
                   Lý do kiểm duyệt {moderateTarget.status !== "HIDDEN" ? "(bắt buộc)" : "(tùy chọn)"}
                 </label>
                 <textarea
@@ -743,7 +747,7 @@ export const AdminReviewsPage: React.FC = () => {
                       ? "Ghi chú lý do hiển thị lại..."
                       : "Ví dụ: Nội dung spam, ngôn từ không phù hợp..."
                   }
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 focus:border-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-700/15 resize-none"
+                  className="w-full rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3.5 py-2.5 text-sm text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] focus:border-[var(--admin-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--admin-primary)]/20 resize-none"
                 />
               </div>
 
@@ -754,6 +758,7 @@ export const AdminReviewsPage: React.FC = () => {
                   size="sm"
                   onClick={() => setModerateTarget(null)}
                   disabled={isModerating}
+                  className="border-[var(--admin-line)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]"
                 >
                   Hủy
                 </Button>
@@ -764,7 +769,7 @@ export const AdminReviewsPage: React.FC = () => {
                   disabled={isModerating}
                   className={
                     moderateTarget.status === "HIDDEN"
-                      ? "bg-emerald-700 hover:bg-emerald-800 text-white border-none"
+                      ? "bg-[var(--admin-primary)] hover:bg-[var(--admin-hover)] text-[var(--admin-on-primary)] border-none"
                       : "bg-rose-700 hover:bg-rose-800 text-white border-none"
                   }
                 >
@@ -785,20 +790,20 @@ export const AdminReviewsPage: React.FC = () => {
           onClick={() => setHistoryTarget(null)}
         >
           <div
-            className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 max-h-[80vh] flex flex-col"
+            className="w-full max-w-lg rounded-2xl bg-[var(--admin-panel)] p-6 shadow-2xl border border-[var(--admin-line)] max-h-[80vh] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 mb-4">
               <div>
-                <h3 className="text-lg font-bold text-slate-900">Lịch sử kiểm duyệt</h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <h3 className="text-lg font-bold text-[var(--admin-ink)]">Lịch sử kiểm duyệt</h3>
+                <p className="text-xs text-[var(--admin-muted)] mt-0.5">
                   {historyTarget.product?.name} • {historyTarget.user?.name}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setHistoryTarget(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                className="rounded-lg p-1 text-[var(--admin-muted)] hover:bg-[var(--admin-soft)] hover:text-[var(--admin-ink)] transition-colors"
                 aria-label="Đóng"
               >
                 <X size={18} />
@@ -807,26 +812,26 @@ export const AdminReviewsPage: React.FC = () => {
 
             <div className="overflow-y-auto flex-1 space-y-3">
               {!historyTarget.moderationLogs || historyTarget.moderationLogs.length === 0 ? (
-                <p className="text-sm text-slate-500 text-center py-6">
+                <p className="text-sm text-[var(--admin-muted)] text-center py-6">
                   Chưa có thao tác kiểm duyệt nào cho đánh giá này.
                 </p>
               ) : (
                 historyTarget.moderationLogs.map((log) => (
                   <div
                     key={log.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs space-y-1"
+                    className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-paper)] p-3.5 text-xs space-y-1"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-slate-800">
+                      <span className="font-bold text-[var(--admin-ink)]">
                         {log.fromStatus} → {log.toStatus}
                       </span>
-                      <span className="text-slate-400">{formatDate(log.createdAt)}</span>
+                      <span className="text-[var(--admin-muted)]">{formatDate(log.createdAt)}</span>
                     </div>
-                    <p className="text-slate-600">
-                      Người thực hiện: <span className="font-mono">{log.actorId}</span>
+                    <p className="text-[var(--admin-muted)]">
+                      Người thực hiện: <span className="font-mono text-[var(--admin-ink)]">{log.actorId}</span>
                     </p>
                     {log.reason && (
-                      <p className="text-slate-700">
+                      <p className="text-[var(--admin-ink)]">
                         Lý do: <span className="font-medium">{log.reason}</span>
                       </p>
                     )}
@@ -836,7 +841,7 @@ export const AdminReviewsPage: React.FC = () => {
             </div>
 
             <div className="mt-4 flex justify-end">
-              <Button variant="outline" size="sm" onClick={() => setHistoryTarget(null)}>
+              <Button variant="outline" size="sm" onClick={() => setHistoryTarget(null)} className="border-[var(--admin-line)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]">
                 Đóng
               </Button>
             </div>

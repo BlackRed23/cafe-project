@@ -213,14 +213,14 @@ function SalesDetailContent({ id }: { id?: string }) {
           Đơn đã hủy. Lịch sử tiêu hao và thanh toán được giữ nguyên.
         </Alert>
       )}
-      <div className="flex items-center gap-2 border-b border-slate-200 mb-4">
+      <div className="flex items-center gap-2 border-b border-[var(--admin-line)] mb-4">
         <button
           type="button"
           onClick={() => setActiveTab("detail")}
-          className={`px-4 py-2 text-sm font-semibold border-b-2 transition-colors ${
+          className={`px-4 py-2 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
             activeTab === "detail"
-              ? "border-amber-600 text-amber-700"
-              : "border-transparent text-slate-500 hover:text-slate-800"
+              ? "border-[var(--admin-primary)] text-[var(--admin-primary)]"
+              : "border-transparent text-[var(--admin-muted)] hover:text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]/50"
           }`}
         >
           Chi tiết đơn hàng
@@ -228,10 +228,10 @@ function SalesDetailContent({ id }: { id?: string }) {
         <button
           type="button"
           onClick={() => setActiveTab("shipment")}
-          className={`px-4 py-2 text-sm font-semibold border-b-2 transition-colors ${
+          className={`px-4 py-2 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
             activeTab === "shipment"
-              ? "border-amber-600 text-amber-700"
-              : "border-transparent text-slate-500 hover:text-slate-800"
+              ? "border-[var(--admin-primary)] text-[var(--admin-primary)]"
+              : "border-transparent text-[var(--admin-muted)] hover:text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]/50"
           }`}
         >
           Vận đơn giao hàng (Shipment)
@@ -515,17 +515,17 @@ function SalesDetailContent({ id }: { id?: string }) {
                     : `Xác nhận thao tác “${action?.label}”?`}
           </p>
           {action?.kind === "payment" && order.paymentMethod === "VIET_QR" && (
-            <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
+            <div className="flex flex-col gap-3 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-paper)] p-3 text-sm">
               <div>
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <span className="text-xs font-semibold uppercase tracking-wide text-[var(--admin-muted)]">
                   Mã nội dung chuyển khoản (merchantRef)
                 </span>
-                <p className="mt-0.5 font-mono text-base font-bold text-slate-900">
+                <p className="mt-0.5 font-mono text-base font-bold text-[var(--admin-ink)]">
                   {order.payment?.merchantRef || `CF${order.id.slice(-8).toUpperCase()}`}
                 </p>
               </div>
               <label className="flex flex-col gap-1">
-                <span className="text-xs font-semibold text-slate-700">
+                <span className="text-xs font-semibold text-[var(--admin-ink)]">
                   Mã giao dịch sao kê ngân hàng (bankTxnRef)
                 </span>
                 <input
@@ -534,11 +534,11 @@ function SalesDetailContent({ id }: { id?: string }) {
                   onChange={(e) => setConfirmBankTxnRef(e.target.value)}
                   disabled={busy}
                   placeholder="Ví dụ: FT26354123456"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900"
+                  className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 text-sm font-mono text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] focus:border-[var(--admin-primary)] focus:outline-none"
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-xs font-semibold text-slate-700">
+                <span className="text-xs font-semibold text-[var(--admin-ink)]">
                   Ghi chú xác nhận
                 </span>
                 <textarea
@@ -547,7 +547,7 @@ function SalesDetailContent({ id }: { id?: string }) {
                   onChange={(e) => setConfirmNote(e.target.value)}
                   disabled={busy}
                   placeholder="Ví dụ: Đã kiểm tra tiền vào tài khoản MB lúc 21:30"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                  className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 text-sm text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] focus:border-[var(--admin-primary)] focus:outline-none"
                 />
               </label>
             </div>

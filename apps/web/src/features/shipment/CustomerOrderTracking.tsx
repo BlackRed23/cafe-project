@@ -95,14 +95,14 @@ export const CustomerOrderTracking: React.FC<CustomerOrderTrackingProps> = ({
           type="button"
           onClick={() => void loadTracking()}
           disabled={loading}
-          className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 hover:text-amber-950 disabled:opacity-50"
+          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--color-cafe-brand)] hover:text-[var(--color-cafe-brand-hover)] transition-colors cursor-pointer disabled:opacity-50"
         >
           <RefreshCw size={11} className={loading ? "animate-spin" : ""} />
           Cập nhật
         </button>
       </div>
 
-      <div className="bg-white border border-amber-900/5 rounded-2xl p-4 shadow-sm space-y-4">
+      <div className="bg-white border border-[var(--color-cafe-line)]/70 rounded-2xl p-4 shadow-sm space-y-4">
         {loading ? (
           <p className="text-xs text-slate-500 py-2">
             Đang tải trạng thái giao hàng...
@@ -169,12 +169,12 @@ export const CustomerOrderTracking: React.FC<CustomerOrderTrackingProps> = ({
 
                 {/* Courier Info */}
                 {shipment.courier && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#faf6f0] px-3 py-2.5 text-xs">
-                    <div className="flex items-center gap-2 text-slate-700">
-                      <UserCheck size={14} className="text-amber-700 shrink-0" />
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--color-cafe-paper)] border border-[var(--color-cafe-line)]/50 px-3 py-2.5 text-xs">
+                    <div className="flex items-center gap-2 text-[var(--color-cafe-ink)]">
+                      <UserCheck size={14} className="text-[var(--color-cafe-brand)] shrink-0" />
                       <span>
                         Shipper nội bộ:{" "}
-                        <strong className="text-slate-900">
+                        <strong className="text-[var(--color-cafe-ink)]">
                           {shipment.courier.name}
                         </strong>
                       </span>
@@ -182,7 +182,7 @@ export const CustomerOrderTracking: React.FC<CustomerOrderTrackingProps> = ({
                     {shipment.courier.phone && (
                       <a
                         href={`tel:${shipment.courier.phone}`}
-                        className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline"
+                        className="inline-flex items-center gap-1 font-semibold text-[var(--color-cafe-success)] hover:underline"
                       >
                         <Phone size={12} />
                         {shipment.courier.phone}
@@ -203,14 +203,14 @@ export const CustomerOrderTracking: React.FC<CustomerOrderTrackingProps> = ({
                         >
                           <div
                             className={`h-1.5 w-full rounded-full ${
-                              done ? "bg-emerald-500" : "bg-slate-200"
+                              done ? "bg-[var(--color-cafe-success)]" : "bg-[var(--color-cafe-line)]"
                             }`}
                           />
                           <span
                             className={`text-[10px] leading-tight ${
                               done
-                                ? "font-semibold text-emerald-800"
-                                : "text-slate-400"
+                                ? "font-semibold text-[var(--color-cafe-success)]"
+                                : "text-[var(--color-cafe-muted)]"
                             }`}
                           >
                             {SHIPMENT_STATUS_LABELS[step]}
@@ -229,14 +229,14 @@ export const CustomerOrderTracking: React.FC<CustomerOrderTrackingProps> = ({
 
                 {/* Chronological Timeline */}
                 {shipment.timeline.length > 0 && (
-                  <ol className="relative border-l-2 border-amber-200/80 ml-2 pl-4 space-y-3 pt-1">
+                  <ol className="relative border-l-2 border-[var(--color-cafe-line)] ml-2 pl-4 space-y-3 pt-1">
                     {[...shipment.timeline].reverse().map((event, idx) => {
                       const isLatest = idx === 0;
                       return (
                         <li key={event.id} className="relative">
                           <span
                             className={`absolute -left-[22px] top-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full border-2 border-white ${
-                              isLatest ? "bg-amber-700" : "bg-slate-300"
+                              isLatest ? "bg-[var(--color-cafe-brand)]" : "bg-[var(--color-cafe-line)]"
                             }`}
                           >
                             {isLatest && event.toStatus === "DELIVERED" && (

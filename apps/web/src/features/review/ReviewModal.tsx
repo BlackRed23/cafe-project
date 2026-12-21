@@ -88,28 +88,28 @@ const ReviewModalContent: React.FC<ReviewModalContentProps> = ({ target, onClose
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl border border-amber-900/10"
+        className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl border border-[var(--color-cafe-line)] font-sans"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div>
-            <h3 id="review-modal-title" className="text-lg font-bold font-serif text-slate-900">
+            <h3 id="review-modal-title" className="text-lg font-bold text-[var(--color-cafe-ink)]">
               {isEditMode ? "Chỉnh sửa đánh giá" : "Đánh giá sản phẩm"}
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">{target.productName}</p>
+            <p className="text-xs text-[var(--color-cafe-muted)] mt-0.5 line-clamp-2">{target.productName}</p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
+            className="rounded-xl p-1.5 text-[var(--color-cafe-muted)] hover:bg-[var(--color-cafe-paper)] hover:text-[var(--color-cafe-ink)] transition-colors"
           >
             <X size={18} />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-5">
-          <div className="flex flex-col items-center gap-2 rounded-2xl bg-[#faf6f0] p-4">
+          <div className="flex flex-col items-center gap-2 rounded-2xl bg-[var(--color-cafe-paper)] border border-[var(--color-cafe-line)]/60 p-4">
             <div className="flex items-center gap-2">
               {[1, 2, 3, 4, 5].map((star) => (
                 <button
@@ -119,20 +119,20 @@ const ReviewModalContent: React.FC<ReviewModalContentProps> = ({ target, onClose
                   onMouseLeave={() => setHoveredRating(null)}
                   onClick={() => setRating(star)}
                   aria-label={`Chọn ${star} sao`}
-                  className="p-1 transition-transform hover:scale-110 focus:outline-none"
+                  className="p-1 transition-transform hover:scale-110 focus:outline-none cursor-pointer"
                 >
                   <Star
                     size={28}
                     className={
                       star <= activeStar
                         ? "fill-amber-400 text-amber-400"
-                        : "text-amber-900/20"
+                        : "text-[var(--color-cafe-line)]"
                     }
                   />
                 </button>
               ))}
             </div>
-            <span className="text-xs font-semibold text-amber-900">
+            <span className="text-xs font-semibold text-[var(--color-cafe-brand)]">
               {RATING_LABELS[activeStar]} ({activeStar}/5 sao)
             </span>
           </div>
@@ -140,7 +140,7 @@ const ReviewModalContent: React.FC<ReviewModalContentProps> = ({ target, onClose
           <div>
             <label
               htmlFor="review-comment"
-              className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5"
+              className="block text-xs font-bold uppercase tracking-wider text-[var(--color-cafe-muted)] mb-1.5"
             >
               Nhận xét của bạn (tùy chọn)
             </label>
@@ -151,9 +151,9 @@ const ReviewModalContent: React.FC<ReviewModalContentProps> = ({ target, onClose
               value={comment}
               onChange={(e) => setComment(e.target.value)}
               placeholder="Chia sẻ trải nghiệm về hương vị, chất lượng phục vụ..."
-              className="w-full rounded-2xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 placeholder:text-slate-400 focus:border-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-700/15 resize-none"
+              className="w-full rounded-2xl border border-[var(--color-cafe-line)] px-3.5 py-2.5 text-sm text-[var(--color-cafe-ink)] placeholder:text-[var(--color-cafe-muted)] focus:border-[var(--color-cafe-brand)] focus:outline-none focus:ring-2 focus:ring-[var(--color-cafe-brand)]/20 resize-none"
             />
-            <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+            <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--color-cafe-muted)]">
               <span>{isEditMode ? "Bạn chỉ có thể chỉnh sửa đánh giá tối đa 1 lần trong 7 ngày." : "Đánh giá gắn huy hiệu Đã mua hàng."}</span>
               <span>{comment.length}/1000</span>
             </div>
@@ -168,7 +168,7 @@ const ReviewModalContent: React.FC<ReviewModalContentProps> = ({ target, onClose
               size="sm"
               isLoading={isSubmitting}
               disabled={isSubmitting}
-              className="bg-amber-800 hover:bg-amber-900 text-white border-none"
+              className="bg-[var(--color-cafe-brand)] hover:bg-[var(--color-cafe-brand-hover)] text-white border-none transition-colors"
             >
               {isEditMode ? "Lưu chỉnh sửa" : "Gửi đánh giá"}
             </Button>

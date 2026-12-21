@@ -252,7 +252,7 @@ export const OrderShipmentTab = ({ order, onOrderRefresh }: OrderShipmentTabProp
             {isAdmin && (
               <Link
                 to="/admin/shipments"
-                className="px-3 py-1.5 text-sm font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                className="px-3 py-1.5 text-sm font-medium rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)] transition-colors"
               >
                 Mở trang Điều phối
               </Link>
@@ -261,7 +261,7 @@ export const OrderShipmentTab = ({ order, onOrderRefresh }: OrderShipmentTabProp
               type="button"
               disabled={busy}
               onClick={loadData}
-              className="px-3 py-1.5 text-sm font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              className="px-3 py-1.5 text-sm font-medium rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)] transition-colors cursor-pointer"
             >
               Tải lại
             </button>
@@ -394,7 +394,7 @@ export const OrderShipmentTab = ({ order, onOrderRefresh }: OrderShipmentTabProp
                       setAssignReason("");
                       setAssignOpen(true);
                     }}
-                    className="px-3.5 py-2 text-sm font-medium rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                    className="px-3.5 py-2 text-sm font-medium rounded-lg border border-[var(--admin-primary)]/40 bg-[var(--admin-primary)]/10 text-[var(--admin-primary)] hover:bg-[var(--admin-primary)] hover:text-[var(--admin-on-primary)] transition-colors cursor-pointer"
                   >
                     {shipmentDetail.assignedCourierId ? "Đổi shipper" : "Gán shipper"}
                   </button>
@@ -421,10 +421,10 @@ export const OrderShipmentTab = ({ order, onOrderRefresh }: OrderShipmentTabProp
               {currentShipment.timeline.length === 0 ? (
                 <p className="text-sm text-slate-500">Chưa có sự kiện nào.</p>
               ) : (
-                <ol className="relative border-l-2 border-slate-200 ml-2 space-y-4 pl-5 list-none">
+                <ol className="relative border-l-2 border-[var(--admin-line)] ml-2 space-y-4 pl-5 list-none">
                   {currentShipment.timeline.map((ev) => (
                     <li key={ev.id} className="relative">
-                      <span className="absolute -left-[27px] top-1 w-3 h-3 rounded-full bg-slate-400 border-2 border-white" />
+                      <span className="absolute -left-[27px] top-1 w-3 h-3 rounded-full bg-[var(--admin-primary)] border-2 border-[var(--admin-panel)]" />
                       <div className="flex flex-wrap items-center gap-2">
                         <span
                           className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${getShipmentStatusTone(

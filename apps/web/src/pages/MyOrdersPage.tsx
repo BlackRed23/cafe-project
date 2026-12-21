@@ -261,7 +261,7 @@ export const MyOrdersPage: React.FC = () => {
                             e.stopPropagation();
                             setVietQrModalOrderId(order.id);
                           }}
-                          className="gap-1.5 bg-amber-800 hover:bg-amber-900 text-white border-none text-xs px-3 py-1.5"
+                          className="gap-1.5 bg-[var(--color-cafe-brand)] hover:bg-[var(--color-cafe-brand-hover)] text-white border-none text-xs px-3 py-1.5 transition-colors"
                         >
                           <QrCode size={14} />
                           Thanh toán / Xem mã QR

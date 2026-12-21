@@ -130,16 +130,16 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({ pr
                 key={star}
                 type="button"
                 onClick={() => handleSelectRating(isSelected ? undefined : star)}
-                className={`group flex items-center gap-3 rounded-lg px-2 py-1 text-left transition-colors ${
-                  isSelected ? "bg-amber-100/70" : "hover:bg-amber-900/5"
+                className={`group flex items-center gap-3 rounded-lg px-2 py-1 text-left transition-colors duration-150 cursor-pointer ${
+                  isSelected ? "bg-[var(--color-cafe-brand)]/12" : "hover:bg-[var(--color-cafe-brand)]/8"
                 }`}
               >
                 <span className="w-12 shrink-0 text-xs font-semibold text-[var(--sf-ink)] flex items-center gap-1">
                   {star} <Star size={12} className="fill-amber-400 text-amber-400" />
                 </span>
-                <div className="h-2 flex-1 overflow-hidden rounded-full bg-amber-900/10">
+                <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--color-cafe-line)]/50">
                   <div
-                    className="h-full rounded-full bg-amber-500 transition-all duration-300"
+                    className="h-full rounded-full bg-[var(--color-cafe-brand)] transition-all duration-300"
                     style={{ width: `${percent}%` }}
                   />
                 </div>
@@ -157,10 +157,10 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({ pr
         <button
           type="button"
           onClick={() => handleSelectRating(undefined)}
-          className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors border ${
+          className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors duration-150 border cursor-pointer ${
             selectedRating === undefined
-              ? "border-amber-800 bg-amber-800 text-white"
-              : "border-[var(--sf-line)] bg-[var(--sf-panel)] text-[var(--sf-ink)] hover:border-amber-700"
+              ? "border-[var(--color-cafe-brand)] bg-[var(--color-cafe-brand)] text-white"
+              : "border-[var(--sf-line)] bg-[var(--sf-panel)] text-[var(--sf-ink)] hover:border-[var(--color-cafe-brand)] hover:bg-[var(--sf-soft)]"
           }`}
         >
           Tất cả ({summary.totalReviews})
@@ -173,10 +173,10 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({ pr
               key={star}
               type="button"
               onClick={() => handleSelectRating(star)}
-              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors border inline-flex items-center gap-1 ${
+              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors duration-150 border inline-flex items-center gap-1 cursor-pointer ${
                 active
-                  ? "border-amber-800 bg-amber-800 text-white"
-                  : "border-[var(--sf-line)] bg-[var(--sf-panel)] text-[var(--sf-ink)] hover:border-amber-700"
+                  ? "border-[var(--color-cafe-brand)] bg-[var(--color-cafe-brand)] text-white"
+                  : "border-[var(--sf-line)] bg-[var(--sf-panel)] text-[var(--sf-ink)] hover:border-[var(--color-cafe-brand)] hover:bg-[var(--sf-soft)]"
               }`}
             >
               <span>{star} sao</span>
@@ -245,9 +245,9 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({ pr
               )}
 
               {review.shopReply && (
-                <div className="mt-1 rounded-xl border border-amber-900/10 bg-[var(--sf-soft)] p-3.5 flex flex-col gap-1">
+                <div className="mt-1 rounded-xl border border-[var(--sf-line)] bg-[var(--sf-soft)] p-3.5 flex flex-col gap-1">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--color-cafe-brand)]">
                       <MessageSquareText size={13} />
                       Phản hồi từ quán
                       {review.repliedBy?.name ? ` • ${review.repliedBy.name}` : ""}

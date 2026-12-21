@@ -605,29 +605,29 @@ export const AdminSystemSettingsPage: React.FC = () => {
         );
       })}
 
-      <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex items-start gap-3 border-b border-slate-100 px-5 py-4">
-          <div className="rounded-xl bg-amber-50 p-2.5 text-amber-800">
+      <section className="rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] shadow-sm">
+        <div className="flex items-start gap-3 border-b border-[var(--admin-line)]/70 px-5 py-4">
+          <div className="rounded-xl bg-[var(--admin-soft)] p-2.5 text-[var(--admin-accent)]">
             <QrCode size={18} />
           </div>
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-base font-bold text-[var(--admin-ink)]">
               Cấu hình chuyển khoản VietQR (tự động qua SePay)
             </h2>
-            <p className="mt-0.5 text-sm text-slate-500">
+            <p className="mt-0.5 text-sm text-[var(--admin-muted)]">
               Thiết lập tài khoản nhận chuyển khoản VietQR và đường dẫn webhook SePay để tự động xác nhận thanh toán.
             </p>
           </div>
         </div>
 
-        <div className="divide-y divide-slate-100">
+        <div className="divide-y divide-[var(--admin-line)]/60">
           {/* payment.vietqr.enabled */}
           <div className="grid gap-4 px-5 py-4 lg:grid-cols-[260px_1fr_auto] lg:items-start">
             <div>
-              <label htmlFor="payment.vietqr.enabled" className="text-sm font-bold text-slate-800">
+              <label htmlFor="payment.vietqr.enabled" className="text-sm font-bold text-[var(--admin-ink)]">
                 Bật thanh toán VietQR
               </label>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-[var(--admin-muted)]">
                 Hiển thị phương thức chuyển khoản VietQR tại trang thanh toán của khách hàng.
               </p>
               {fieldErrors["payment.vietqr.enabled"] && (
@@ -647,8 +647,8 @@ export const AdminSystemSettingsPage: React.FC = () => {
                     values["payment.vietqr.enabled"] === "true" ? "false" : "true"
                   )
                 }
-                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-amber-600 focus:ring-offset-2 ${
-                  values["payment.vietqr.enabled"] === "true" ? "bg-amber-600" : "bg-slate-200"
+                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--admin-primary)] focus:ring-offset-2 ${
+                  values["payment.vietqr.enabled"] === "true" ? "bg-[var(--admin-primary)]" : "bg-[var(--admin-line)]"
                 } ${savingKey ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
               >
                 <span
@@ -657,7 +657,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
                   }`}
                 />
               </button>
-              <span className="text-sm font-medium text-slate-700">
+              <span className="text-sm font-medium text-[var(--admin-ink)]">
                 {values["payment.vietqr.enabled"] === "true" ? "Đang bật" : "Đang tắt"}
               </span>
             </div>
@@ -734,7 +734,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setManualBankInput((prev) => !prev)}
-                    className="font-semibold text-amber-700 hover:underline"
+                    className="font-semibold text-[var(--admin-primary)] hover:text-[var(--admin-hover)] hover:underline cursor-pointer"
                   >
                     {manualBankInput ? "Chọn từ danh sách" : "Nhập tay mã ngân hàng"}
                   </button>
@@ -831,9 +831,9 @@ export const AdminSystemSettingsPage: React.FC = () => {
 
           {/* Sample QR Preview + SePay Webhook URL */}
           <div className="grid gap-6 px-5 py-5 lg:grid-cols-2">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <h3 className="text-sm font-bold text-slate-800">Xem trước mã QR mẫu (10.000đ)</h3>
-              <p className="mt-1 text-xs text-slate-500">
+            <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-paper)] p-4">
+              <h3 className="text-sm font-bold text-[var(--admin-ink)]">Xem trước mã QR mẫu (10.000đ)</h3>
+              <p className="mt-1 text-xs text-[var(--admin-muted)]">
                 Quét thử bằng app ngân hàng để xác nhận đúng tài khoản trước khi bật VietQR.
               </p>
               {(() => {
@@ -844,7 +844,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
                   /^[A-Za-z0-9]+$/.test(bankName) && /^[0-9]+$/.test(accountNumber);
                 if (!canPreview) {
                   return (
-                    <div className="mt-3 rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
+                    <div className="mt-3 rounded-lg border border-dashed border-[var(--admin-line)] bg-[var(--admin-panel)] p-6 text-center text-xs text-[var(--admin-muted)]">
                       Nhập mã ngân hàng và số tài khoản hợp lệ để xem trước mã QR mẫu.
                     </div>
                   );
@@ -853,14 +853,14 @@ export const AdminSystemSettingsPage: React.FC = () => {
                   "Thanh toan thu VietQR"
                 )}&accountName=${encodeURIComponent(accountName)}`;
                 return (
-                  <div className="mt-3 flex flex-col items-center gap-2 rounded-lg bg-white p-3 border border-slate-200">
+                  <div className="mt-3 flex flex-col items-center gap-2 rounded-lg bg-[var(--admin-panel)] p-3 border border-[var(--admin-line)]">
                     <img
                       src={previewSrc}
                       alt="Xem trước mã VietQR mẫu 10.000đ"
-                      className="max-h-64 w-auto rounded-lg object-contain"
+                      className="max-h-64 w-auto rounded-lg object-contain bg-white p-1"
                     />
-                    <p className="text-xs text-slate-600">
-                      {bankName} · <span className="font-mono font-semibold">{accountNumber}</span>
+                    <p className="text-xs text-[var(--admin-muted)]">
+                      {bankName} · <span className="font-mono font-semibold text-[var(--admin-ink)]">{accountNumber}</span>
                       {accountName ? ` · ${accountName}` : ""}
                     </p>
                   </div>
@@ -868,12 +868,12 @@ export const AdminSystemSettingsPage: React.FC = () => {
               })()}
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col justify-between gap-3">
+            <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-paper)] p-4 flex flex-col justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-800">Đường dẫn Webhook SePay</h3>
-                <p className="mt-1 text-xs text-slate-500">
+                <h3 className="text-sm font-bold text-[var(--admin-ink)]">Đường dẫn Webhook SePay</h3>
+                <p className="mt-1 text-xs text-[var(--admin-muted)]">
                   Dán URL bên dưới vào phần cấu hình Webhook trên SePay (xác thực header{" "}
-                  <code className="rounded bg-slate-200 px-1 py-0.5 text-[11px]">
+                  <code className="rounded bg-[var(--admin-soft)] px-1 py-0.5 text-[11px] text-[var(--admin-ink)]">
                     Authorization: Apikey &lt;SEPAY_WEBHOOK_API_KEY&gt;
                   </code>
                   ).
@@ -884,7 +884,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
                     readOnly
                     value={sepayWebhookUrl}
                     aria-label="Đường dẫn webhook SePay"
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono text-slate-700"
+                    className="w-full rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 text-xs font-mono text-[var(--admin-ink)]"
                   />
                   <Button
                     type="button"
@@ -900,14 +900,14 @@ export const AdminSystemSettingsPage: React.FC = () => {
                         toast.error("Không thể sao chép tự động. Vui lòng copy thủ công.");
                       }
                     }}
-                    className="shrink-0 gap-1.5"
+                    className="shrink-0 gap-1.5 border-[var(--admin-line)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]"
                   >
                     {copiedWebhook ? <Check size={14} /> : <Copy size={14} />}
                     {copiedWebhook ? "Đã copy" : "Copy"}
                   </Button>
                 </div>
-                <p className="mt-2 text-xs text-slate-500">
-                  Endpoint chuẩn: <code className="font-mono text-slate-700">/api/payments/webhook/sepay</code>
+                <p className="mt-2 text-xs text-[var(--admin-muted)]">
+                  Endpoint chuẩn: <code className="font-mono text-[var(--admin-ink)]">/api/payments/webhook/sepay</code>
                 </p>
               </div>
             </div>

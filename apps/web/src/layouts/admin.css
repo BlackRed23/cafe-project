@@ -76,6 +76,11 @@
 .admin-root [data-ds="button"][data-variant="primary"] { background: var(--admin-primary); color: var(--admin-on-primary); }
 .admin-root [data-ds="button"][data-variant="primary"]:hover:not(:disabled) { background: var(--admin-hover); }
 .admin-root [data-ds="button"][data-variant="secondary"] { background: var(--admin-soft); color: var(--admin-ink); }
+.admin-root [data-ds="button"][data-variant="secondary"]:hover:not(:disabled) { background: var(--admin-line); }
+.admin-root [data-ds="button"][data-variant="outline"] { background: var(--admin-panel); color: var(--admin-ink); border-color: var(--admin-line); }
+.admin-root [data-ds="button"][data-variant="outline"]:hover:not(:disabled) { background: var(--admin-soft); color: var(--admin-ink); }
+.admin-root [data-ds="button"][data-variant="ghost"] { background: transparent; color: var(--admin-ink); }
+.admin-root [data-ds="button"][data-variant="ghost"]:hover:not(:disabled) { background: var(--admin-soft); color: var(--admin-ink); }
 .admin-root button:disabled { cursor: not-allowed; }
 .admin-root .ds-table { overflow-x: auto; background: var(--admin-panel); border-color: var(--admin-line); }
 .admin-root .ds-table table { width: 100%; font-size: .8125rem; font-variant-numeric: tabular-nums; }
