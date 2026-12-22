@@ -84,7 +84,7 @@ function buildNotifications(
 
   if (items.length < 15) {
     orders
-      .filter((order) => order.status === "PENDING" || order.status === "CONFIRMED")
+      .filter((order) => order.status === "PENDING" || order.status === "PROCESSING")
       .slice(0, 3)
       .forEach((order) => {
         items.push({
@@ -192,6 +192,9 @@ const ICON_MAP = {
   },
 };
 
+const NOTIFICATION_POLL_INTERVAL_MS = 30_000;
+const SELF_DISPATCH_EVENT_SOURCE = "notification-panel";
+
 export const NotificationPanel: React.FC = () => {
   const { user, isAdmin, isStaff } = useAuth();
   const storageKey = `admin_read_notifications:${user?.role}:${user?.id}`;
@@ -203,6 +206,7 @@ export const NotificationPanel: React.FC = () => {
   const lastAgentLogs = useRef<AgentLog[]>([]);
   const lastConnectionToastAt = useRef(0);
   const toastedKeys = useRef<Set<string>>(new Set());
+  const requestRefreshRef = useRef<((mode: "poll" | "silent" | "interactive") => void) | null>(null);
   const [readIds, setReadIds] = useState<Set<string>>(() => {
     try {
       const saved = localStorage.getItem(storageKey);
@@ -223,13 +227,41 @@ export const NotificationPanel: React.FC = () => {
   }, [open]);
 
   useEffect(() => {
-    if (!isAdmin && !isStaff) return;
+    if (!isAdmin && !isStaff) {
+      requestRefreshRef.current = null;
+      return;
+    }
     let cancelled = false;
     let fetching = false;
-    const fetchNotifications = async (isPolling = false) => {
-      if (fetching) return;
+    let pendingRefresh = false;
+    let pendingInteractive = false;
+    let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+    let queuedMode: "poll" | "silent" | "interactive" | null = null;
+
+    const clearCoalesceTimer = () => {
+      if (coalesceTimer !== null) {
+        clearTimeout(coalesceTimer);
+        coalesceTimer = null;
+      }
+    };
+
+    const fetchNotifications = async (mode: "poll" | "silent" | "interactive"): Promise<void> => {
+      if (cancelled) return;
+      if (mode === "poll" && typeof document !== "undefined" && document.hidden) {
+        return;
+      }
+      if (fetching) {
+        if (mode !== "poll") {
+          pendingRefresh = true;
+          if (mode === "interactive") {
+            pendingInteractive = true;
+          }
+        }
+        return;
+      }
       fetching = true;
-      if (!isPolling) setLoading(true);
+      const showLoading = mode === "interactive";
+      if (showLoading && !cancelled) setLoading(true);
       try {
         const [inventoryResult, purchaseResult, logResult, orderResult] = await Promise.allSettled([
           inventoryApi.getLowStock(),
@@ -346,9 +378,10 @@ export const NotificationPanel: React.FC = () => {
                 }
             });
             if (hasNewPrCreated) {
-                window.dispatchEvent(new CustomEvent("purchase-requests-updated"));
-                window.dispatchEvent(new CustomEvent("inventory-updated"));
-                window.dispatchEvent(new CustomEvent("agent-logs-updated"));
+                const selfDetail = { detail: { source: SELF_DISPATCH_EVENT_SOURCE } };
+                window.dispatchEvent(new CustomEvent("purchase-requests-updated", selfDetail));
+                window.dispatchEvent(new CustomEvent("inventory-updated", selfDetail));
+                window.dispatchEvent(new CustomEvent("agent-logs-updated", selfDetail));
             }
         }
 
@@ -366,44 +399,96 @@ export const NotificationPanel: React.FC = () => {
         }
         if (logResult.status === "fulfilled") isInitialMount.current = false;
 
-        setApiNotifications(
-          buildNotifications(
-            inventoryResult.status === "fulfilled" ? inventoryResult.value : [],
-            purchaseResult.status === "fulfilled" ? purchaseResult.value : [],
-            agentLogs,
-            orderResult.status === "fulfilled" ? orderResult.value : []
-          )
-        );
+        if (!cancelled) {
+          setApiNotifications(
+            buildNotifications(
+              inventoryResult.status === "fulfilled" ? inventoryResult.value : [],
+              purchaseResult.status === "fulfilled" ? purchaseResult.value : [],
+              agentLogs,
+              orderResult.status === "fulfilled" ? orderResult.value : []
+            )
+          );
+        }
       } catch (error) {
-        if (isPolling) {
-          console.log("Lỗi khi tải thông báo (polling)", error);
-        } else {
-          console.error(error);
+        if (!cancelled) {
+          if (mode === "poll") {
+            console.log("Lỗi khi tải thông báo (polling)", error);
+          } else {
+            console.error(error);
+          }
         }
       } finally {
         fetching = false;
-        if (!isPolling) setLoading(false);
+        if (showLoading && !cancelled) setLoading(false);
+        if (!cancelled && pendingRefresh) {
+          const nextMode: "interactive" | "silent" = pendingInteractive ? "interactive" : "silent";
+          pendingRefresh = false;
+          pendingInteractive = false;
+          void fetchNotifications(nextMode);
+        }
       }
     };
 
-    fetchNotifications();
+    const scheduleCoalescedRefresh = (mode: "poll" | "silent" | "interactive") => {
+      if (cancelled) return;
+      if (mode === "poll") {
+        if (coalesceTimer !== null) return;
+        void fetchNotifications("poll");
+        return;
+      }
+      if (queuedMode !== "interactive") {
+        queuedMode = mode;
+      }
+      if (coalesceTimer !== null) return;
+      coalesceTimer = setTimeout(() => {
+        coalesceTimer = null;
+        const modeToRun = queuedMode ?? "silent";
+        queuedMode = null;
+        if (!cancelled) {
+          void fetchNotifications(modeToRun);
+        }
+      }, 0);
+    };
+
+    requestRefreshRef.current = scheduleCoalescedRefresh;
+
+    void fetchNotifications("interactive");
     
     const interval = setInterval(() => {
-      fetchNotifications(true);
-    }, 5000);
+      if (typeof document !== "undefined" && document.hidden) return;
+      scheduleCoalescedRefresh("poll");
+    }, NOTIFICATION_POLL_INTERVAL_MS);
 
-    const handleRefresh = () => {
-      fetchNotifications(false);
+    const isSelfDispatchedEvent = (event: Event): boolean => {
+      if (!(event instanceof CustomEvent)) return false;
+      const detail = asRecord(event.detail);
+      return detail?.source === SELF_DISPATCH_EVENT_SOURCE;
     };
+
+    const handleRefresh = (event: Event) => {
+      if (isSelfDispatchedEvent(event)) return;
+      scheduleCoalescedRefresh("interactive");
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        scheduleCoalescedRefresh("silent");
+      }
+    };
+
     window.addEventListener("refresh-notifications", handleRefresh);
     window.addEventListener("agent-logs-updated", handleRefresh);
     window.addEventListener("admin:notifications-refresh", handleRefresh);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       cancelled = true;
+      requestRefreshRef.current = null;
+      clearCoalesceTimer();
       clearInterval(interval);
       window.removeEventListener("refresh-notifications", handleRefresh);
       window.removeEventListener("agent-logs-updated", handleRefresh);
       window.removeEventListener("admin:notifications-refresh", handleRefresh);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [globalToast, isAdmin, isStaff]);
 
@@ -426,7 +511,13 @@ export const NotificationPanel: React.FC = () => {
     <div className="relative" ref={panelRef}>
       <button
         id="notification-bell-btn"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          const nextOpen = !open;
+          setOpen(nextOpen);
+          if (nextOpen) {
+            requestRefreshRef.current?.("silent");
+          }
+        }}
         className={`relative w-9 h-9 flex items-center justify-center rounded-xl text-slate-500 transition-all ${
           open ? "bg-[var(--admin-soft)] text-[var(--admin-ink)]" : "bg-[var(--admin-panel)] text-[var(--admin-ink)] hover:bg-[var(--admin-soft)]"
         }`}

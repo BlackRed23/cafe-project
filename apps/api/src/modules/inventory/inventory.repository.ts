@@ -1,4 +1,5 @@
 import { InventoryTransactionType, type Category, type Inventory, type InventoryTransaction, type Prisma, type Product, type User } from '@cafe-project/database';
+import { calculateMovingAverageCost, roundCost4, roundMoney2 } from '../../common/ingredient-cost.utils';
 import { prisma } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
 
@@ -139,23 +140,50 @@ export const inventoryRepository = {
         }));
     },
 
-    async importStock(inventory: InventoryRecord, quantity: number, note: string | null, userId: string, batchCode?: string, expirationDate?: string, eventId?: string): Promise<InventoryRecord> {
+    async importStock(inventory: InventoryRecord, quantity: number, actualCost: Prisma.Decimal, eventId: string,
+        note: string | null, userId: string, batchCode?: string, expirationDate?: string
+    ): Promise<{ inventory: InventoryRecord; replayed: boolean }> {
         assertStockDelta(quantity, true);
         const expiry = expirationDate ? new Date(expirationDate) : null;
-        if (!expiry || !Number.isFinite(expiry.getTime())) {
+        const datePart = expirationDate?.slice(0, 10);
+        const day = new Date(String(datePart) + 'T00:00:00Z');
+        if (!expiry || !Number.isFinite(expiry.getTime()) || !/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(expirationDate ?? '') ||
+            !Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== datePart) {
             throw new HttpError(400, 'Ngày hết hạn của lô không hợp lệ.');
         }
         return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            const totalCost = roundMoney2(actualCost);
+            const unitCost = roundCost4(actualCost.div(quantity));
+            if (!actualCost.isFinite() || actualCost.lt(0) || totalCost.gte('1e12')) {
+                throw new HttpError(400, 'Chi phí nhập không hợp lệ.');
+            }
             // Lock the aggregate before batch reads/writes, matching order/receipt write order.
             await tx.$queryRaw`SELECT "id" FROM "Inventory" WHERE "id" = ${inventory.id} FOR UPDATE`;
             const current = await tx.inventory.findUnique({
                 where: { id: inventory.id },
-                include: { product: { select: { requiresRecipe: true } } }
+                include: inventoryInclude
             });
             if (!current) throw new HttpError(404, 'Không tìm thấy tồn kho.');
             if (current.product.requiresRecipe !== false) {
                 throw new HttpError(400, 'Chỉ sản phẩm đóng gói (không cần công thức) mới được phép nhập kho thành phẩm.');
             }
+            const idempotencyKey = 'inventory-import:' + eventId;
+            const previous = await tx.inventoryTransaction.findUnique({
+                where: { idempotencyKey }, include: { legacyBatch: true }
+            });
+            if (previous) {
+                if (previous.performedBy !== userId || previous.legacyBatch?.inventoryId !== current.id ||
+                    !previous.quantity.equals(quantity) || !previous.unitCost.equals(unitCost) ||
+                    !previous.totalCost.equals(totalCost) || previous.reason !== note ||
+                    previous.legacyBatch.expirationDate?.getTime() !== expiry.getTime() ||
+                    (batchCode?.trim() && previous.legacyBatch.batchCode !== batchCode.trim())) {
+                    throw new HttpError(409, 'Mã yêu cầu đã dùng cho lần nhập khác.');
+                }
+                return { inventory: current, replayed: true };
+            }
+            if (expiry.getTime() <= Date.now()) throw new HttpError(400, 'Lô nhập đã hết hạn.');
+            if (current.quantity + quantity > 2147483647) throw new HttpError(400, 'Tồn kho vượt giới hạn.');
+            const costPrice = calculateMovingAverageCost(current.quantity, current.product.costPrice, quantity, actualCost.div(quantity));
             const finalBatchCode = batchCode?.trim() || `${current.productId.slice(0, 8)}-${Date.now()}`;
             if (await tx.inventoryBatch.findFirst({ where: { inventoryId: current.id, batchCode: finalBatchCode } })) {
                 throw new HttpError(409, 'Mã lô đã tồn tại trong kho.');
@@ -167,6 +195,7 @@ export const inventoryRepository = {
                 }
             });
 
+            await tx.product.update({ where: { id: current.productId, requiresRecipe: false }, data: { costPrice } });
             const batch = await tx.inventoryBatch.create({
                 data: {
                     inventoryId: current.id,
@@ -182,6 +211,7 @@ export const inventoryRepository = {
                     performedBy: userId,
                     type: InventoryTransactionType.IMPORT,
                     quantity,
+                    unitCost, totalCost, idempotencyKey,
                     referenceType: 'InventoryImport',
                     referenceId: eventId,
                     reason: note,
@@ -198,7 +228,7 @@ export const inventoryRepository = {
                 throw new Error('Inventory update failed.');
             }
 
-            return updatedInventory;
+            return { inventory: updatedInventory, replayed: false };
         });
     },
 

@@ -24,11 +24,6 @@ export const categoriesApi = {
     return unwrapApiList<StorefrontCategory>(response.data, "categories");
   },
 
-  getCategoryById: async (id: string): Promise<Category> => {
-    const response = await apiClient.get(`/categories/${id}`);
-    return unwrapApiField<Category>(response.data, "category");
-  },
-
   createCategory: async (payload: CreateCategoryPayload): Promise<Category> => {
     const response = await apiClient.post("/categories", payload);
     return unwrapApiField<Category>(response.data, "category");

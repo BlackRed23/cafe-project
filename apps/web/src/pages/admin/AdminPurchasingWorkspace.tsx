@@ -1,3 +1,4 @@
+import { lotImportExpiryError, minReceiptDay, receiptExpiry } from '../../features/inventory/lotFeedback';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
@@ -37,7 +38,7 @@ function PurchaseProgress({order}:{order:PurchasingOrder}) {
     {title:'Duyệt yêu cầu nhập hàng',done:true},
     {title:'Xác nhận nhà cung cấp',done:true},
     {title:'Lập đơn mua',done:true},
-    {title:'Gửi email đặt hàng',done:submitted},
+    {title:'Đặt hàng',done:submitted},
     {title:'Xác nhận giao hàng',done:confirmed},
     {title:'Nhận hàng và nhập kho',done:received},
   ];
@@ -231,7 +232,7 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
       else if(response.externalDelivery)setResult('Đã ghi nhận thao tác gửi thử nghiệm; chưa xác minh nhà cung cấp đã nhận đơn.');
       else if(response.externalConfirmation)setResult('Đã ghi nhận xác nhận do ADMIN cung cấp; chưa xác minh độc lập từ nhà cung cấp.');
       else if(response.remainingCancellation)setResult('Yêu cầu hủy được lưu nhưng đang BLOCKED_POLICY, chưa kết thúc nghĩa vụ mua hàng.');
-      else if(p.label==='Nhập hàng')setResult(nextOrder?.status==='PARTIALLY_RECEIVED'?'Đã nhận một phần hàng. Đơn vẫn còn số lượng chưa nhận.':'Đã ghi nhận phiếu nhập hàng.');
+      else if(p.label==='Nhập hàng'){setReceiptDraft({});setReceiptNote('');setInvoiceNo('');setResult((response.replayed?'Phiếu đã được ghi nhận, không nhập trùng.':nextOrder?.status==='PARTIALLY_RECEIVED'?'Đã nhận một phần hàng. Đơn vẫn còn số lượng chưa nhận.':'Đã ghi nhận phiếu nhập hàng.')+(response.isStockSafe===false?' Tồn khả dụng còn thấp hoặc cần đối soát.':''));}
       else if(p.label==='Tạo PO')setResult('Đã tạo đơn đặt hàng từ yêu cầu được duyệt.');
       else if(p.label==='Đối soát hóa đơn')setResult('Đã đối soát hóa đơn. Chưa cấp quyền thanh toán.');
       else setResult(`Đã ghi nhận: ${p.label}.`);
@@ -241,8 +242,9 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
     }catch(e){
       const message=explanation(e);setError(message);toast.error(message);
       const code=outcome(e)?.status;
-      setUncertain(!code || code>=500 || code===408);
-      if(code && code<500 && code!==408)setPending(null);
+      const retryable=!code || code>=500 || code===408 || (p.label==='Nhập hàng' && code===429);
+      setUncertain(retryable);
+      if(!retryable)setPending(null);
     }finally{guard.current=false;setBusy(false);}
   }
   const run=(p:Pending)=>{
@@ -258,12 +260,13 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
   const receiptOrder=isAdmin?order:(staffOrder?{
     id:staffOrder.orderId,status:staffOrder.status,
     items:staffOrder.items.map(i=>({
-      id:i.purchaseOrderItemId,ingredientId:i.ingredientId,
-      quantityOrdered:i.quantityOrdered,quantityReceived:i.quantityReceived,unit:i.unit,
+      id:i.purchaseOrderItemId,ingredientId:i.ingredientId,expiryPolicy:i,
+      quantityOrdered:i.quantityOrdered,quantityReceived:i.quantityReceived,unit:i.unit,conversionToBase:i.conversionToBase,
     })),
   }:null);
   const staffPackagedBlocked=!isAdmin&&(receiptOrder?.items.some(item=>!item.ingredientId)??false);
-  const canConfirmDelivery=!!order&&order.status==='SMTP_SUBMITTED';
+  const manual=isAdmin&&order?.status==='CREATED';
+  const canConfirmDelivery=manual||(isAdmin&&order?.status==='SMTP_SUBMITTED');
   const canRejectOrder=!!order&&['CREATED','SANDBOX_SENT','DISPATCH_UNKNOWN','SMTP_SUBMITTED','CONFIRMED'].includes(order.status)&&order.items.every(i=>i.quantityReceived===0);
   const canCancelOrder=order?.status==='CREATED';
   const canRequestCancellation=!!order&&['SANDBOX_SENT','DISPATCH_UNKNOWN','SMTP_SUBMITTED','CONFIRMED','PARTIALLY_RECEIVED'].includes(order.status);
@@ -287,13 +290,16 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
     for(const [id,line] of Object.entries(receiptDraft)){
       if(!line.qty.trim()&&!line.batches.some(b=>b.quantity.trim()))continue;
       const item=receiptOrder.items.find(i=>i.id===id);
+      if(new Set(line.batches.map(b=>b.batchCode.trim())).size!==line.batches.length)
+        return setError('Mã lô trùng trên cùng dòng nhận hàng.');
       if(!item||!positiveInt(line.qty)||Number(line.qty)>remaining(item)||
-        !line.batches.length||line.batches.some(b=>!b.batchCode.trim()||!b.expirationDate||!positiveInt(b.quantity))||
+
+        !line.batches.length||line.batches.some(b=>!b.batchCode.trim()||(!item.ingredientId&&!b.expirationDate)||lotImportExpiryError("expiryPolicy" in item?item.expiryPolicy:item.requestItem?.ingredient??{},b.expirationDate)||!positiveInt(b.quantity))||
         line.batches.reduce((s,b)=>s+Number(b.quantity),0)!==Number(line.qty)){
-        setError('Tổng lô phải bằng lượng nhận, là số nguyên dương và không vượt PO còn lại. Mã lô/hạn dùng bắt buộc.');return;
+        setError('Tổng lô phải bằng lượng nhận, là số nguyên dương và không vượt PO còn lại. Kiểm tra mã lô và hạn dùng theo loại hàng.');return;
       }
       items.push({purchaseOrderItemId:id,receivedQuantity:Number(line.qty),
-        batches:line.batches.map(b=>({batchCode:b.batchCode.trim(),expirationDate:new Date(`${b.expirationDate}T00:00:00+07:00`).toISOString(),
+        batches:line.batches.map(b=>({batchCode:b.batchCode.trim(),expirationDate:b.expirationDate?new Date(receiptExpiry(b.expirationDate)).toISOString():undefined,
           quantity:Number(b.quantity)}))});
     }
     if(!items.length){setError('Chọn ít nhất một mặt hàng và lô thực nhận.');return;}
@@ -347,7 +353,7 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
         <button key={t} className={tab===t?'active':''} onClick={()=>{setTab(t);if(!pending){setConfirmed(false);setReason('');setEvidence('');}}}>{({po:'Đặt hàng & giao hàng',receipt:'Nhận hàng & nhập kho',discrepancy:'Sai lệch',return:'Trả hàng',invoice:'Hóa đơn'})[t]}</button>)}</nav>
       {tab==='po'&&isAdmin&&order&&<div className="pur-form"><h2>Tiến độ đặt hàng và giao hàng</h2>
         <PurchaseProgress order={order}/>
-        {order.status==='CREATED'&&<p className="pur-warning">Đơn mua mới được lập, chưa gửi đặt hàng. <Link to={'/admin/purchase-requests/'+encodeURIComponent(order.purchaseRequestId)} className="underline font-semibold">Xem và gửi email đặt hàng</Link> trước khi xác nhận giao hàng.</p>}
+        {order.status==='CREATED'&&<p className="pur-warning">Đơn mua mới được lập, chưa gửi đặt hàng. <Link to={'/admin/purchase-requests/'+encodeURIComponent(order.purchaseRequestId)} className="underline font-semibold">Xem và gửi email đặt hàng</Link> hoặc nhập thủ công nếu đã đặt bên ngoài.</p>}
         {['SANDBOX_SENT','DISPATCH_UNKNOWN'].includes(order.status)&&<p className="pur-warning">Chưa có kết quả gửi email thật được xác nhận. Kiểm tra trạng thái email tại đơn mua; không gửi lại hoặc xác nhận giao hàng khi chưa rõ kết quả.</p>}
         {order.status==='SMTP_SUBMITTED'&&<p>Máy chủ gửi thư đã tiếp nhận email. Chỉ xác nhận giao hàng sau khi nhà cung cấp phản hồi đồng ý cung ứng.</p>}
         {['RECEIVED','COMPLETED'].includes(order.status)&&<p className="pur-success">Đã nhận đủ hàng theo đơn mua. Xem lịch sử nhập kho và đối soát hóa đơn nếu cần. Không cần xác nhận giao hàng lại.</p>}
@@ -358,10 +364,10 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
           <label>Ghi chú xử lý<input value={reason} maxLength={1000} disabled={busy||!!pending} placeholder="Ví dụ: Nhà cung cấp đồng ý giao đủ hàng" onChange={e=>setReason(e.target.value)}/></label>
           {(canConfirmDelivery||canRejectOrder||canRequestCancellation)&&<label>Phản hồi hoặc tài liệu của nhà cung cấp
             <input value={evidence} maxLength={1000} disabled={busy||!!pending} placeholder="Ví dụ: email phản hồi, tin nhắn xác nhận, số chứng từ" onChange={e=>setEvidence(e.target.value)}/>
-            <small>Bắt buộc khi xác nhận hoặc từ chối giao hàng; có thể bổ sung khi đề nghị hủy. Không phải tải tệp hay nhập mã kỹ thuật.</small>
+            <small>Nhập thủ công chỉ cần ghi chú. Phản hồi bắt buộc khi xác nhận qua email hoặc từ chối giao hàng, có thể bổ sung khi đề nghị hủy. Không phải tải tệp hay nhập mã kỹ thuật.</small>
           </label>}
           <div className="pur-actions">
-            {canConfirmDelivery&&<button disabled={!reason.trim()||!evidence.trim()||busy||!!pending} onClick={()=>poAction('Xác nhận giao hàng',(id,requestId)=>purchasingApi.decision(id,'confirm',{requestId,reason:reason.trim(),evidenceReference:evidence.trim()}))}>Xác nhận nhà cung cấp đồng ý giao hàng</button>}
+            {canConfirmDelivery&&<button disabled={!reason.trim()||(!manual&&!evidence.trim())||busy||!!pending} onClick={()=>poAction(manual?'Xác nhận đặt hàng thủ công':'Xác nhận giao hàng',(id,requestId)=>purchasingApi.decision(id,'confirm',{requestId,reason:reason.trim(),evidenceReference:manual?reason.trim():evidence.trim()}))}>{manual?'Nhập thủ công':'Xác nhận nhà cung cấp đồng ý giao hàng'}</button>}
             {canRejectOrder&&<button disabled={!reason.trim()||!evidence.trim()||busy||!!pending} onClick={()=>poAction('Từ chối đơn mua',(id,requestId)=>purchasingApi.decision(id,'reject',{requestId,reason:reason.trim(),evidenceReference:evidence.trim()}))}>Ghi nhận từ chối đơn mua</button>}
             {canCancelOrder&&<button disabled={!reason.trim()||busy||!!pending} onClick={()=>poAction('Hủy đơn mua mới',(id,requestId)=>purchasingApi.cancellation(id,'cancel',{requestId,reason:reason.trim()}))}>Hủy đơn chưa gửi</button>}
             {canRequestCancellation&&<button disabled={!reason.trim()||busy||!!pending} onClick={()=>poAction('Đề nghị hủy phần đơn còn lại',(id,requestId)=>purchasingApi.cancellation(id,'request-cancel',{requestId,reason:reason.trim(),...(evidence.trim()?{supplierEvidenceReference:evidence.trim()}: {})}))}>Đề nghị hủy phần đơn còn lại</button>}
@@ -371,13 +377,18 @@ export function AdminPurchasingWorkspace({view='orders',onLockChange}:{view?:'or
       {tab==='receipt'&&<div className="pur-form"><h2>Nhận hàng theo lô</h2><p>Chỉ nhập kho hàng thực nhận đạt yêu cầu. Có thể nhận từng đợt, không nhập quá số lượng còn lại của đơn mua.</p>
         {staffPackagedBlocked&&<p className="pur-warning">Liên hệ quản lý để nhận hàng theo đơn mua sản phẩm đóng gói.</p>}
         {!canReceiveOrder&&!staffPackagedBlocked&&<p className={['RECEIVED','COMPLETED'].includes(receiptOrder.status)?'pur-success':'pur-warning'}>{['RECEIVED','COMPLETED'].includes(receiptOrder.status)?'Đã nhận đủ hàng. Không cần lập thêm phiếu nhập.':'Đơn mua chưa đủ điều kiện nhận thêm hàng. Xem trạng thái đặt hàng và giao hàng.'}</p>}
-        {canReceiveOrder&&<>{receiptOrder.items.filter(i=>remaining(i)>0).map(i=><fieldset key={i.id}><legend>{itemName(i)} · Còn {remaining(i)} {i.unit}</legend>
+        {canReceiveOrder&&<fieldset disabled={busy||!!pending} className="space-y-4">{receiptOrder.items.filter(i=>remaining(i)>0).map(i=><fieldset key={i.id}><legend>{itemName(i)} · Còn {remaining(i)} {i.unit}</legend>
           <label>Lượng thực nhận<input type="number" step="1" min="1" max={remaining(i)} value={receiptDraft[i.id]?.qty??''} onChange={e=>setReceiptDraft(old=>({...old,[i.id]:{id:i.id,qty:e.target.value,batches:old[i.id]?.batches??[]}}))}/></label>
-          {(receiptDraft[i.id]?.batches??[]).map((b,j)=><div className="pur-batch" key={j}><label>Mã lô<input value={b.batchCode} onChange={e=>updateLine(i.id,j,{batchCode:e.target.value})}/></label><label>Hạn sử dụng<input type="date" value={b.expirationDate} onChange={e=>updateLine(i.id,j,{expirationDate:e.target.value})}/></label><label>SL lô<input type="number" min="1" step="1" value={b.quantity} onChange={e=>updateLine(i.id,j,{quantity:e.target.value})}/></label><button type="button" onClick={()=>setReceiptDraft(old=>({...old,[i.id]:{...old[i.id],batches:old[i.id].batches.filter((_,index)=>index!==j)}}))}>Bỏ lô</button></div>)}
+          <p className="text-sm">Quy đổi {Number(i.conversionToBase).toLocaleString('vi-VN',{maximumFractionDigits:6})} đơn vị cơ sở/{i.unit}
+            {isAdmin&&'unitPrice' in i&&'currency' in i&&typeof i.currency==='string'&&<> · Đơn giá PO {Number(i.unitPrice).toLocaleString('vi-VN')} {i.currency}/{i.unit} · Tổng chi phí dự kiến {(Number(receiptDraft[i.id]?.qty||0)*Number(i.unitPrice)).toLocaleString('vi-VN',{maximumFractionDigits:2})} {i.currency}</>}</p>
+          {(receiptDraft[i.id]?.batches??[]).map((b,j)=><div className="pur-batch" key={j}><label>Mã lô<input maxLength={100} value={b.batchCode} onChange={e=>updateLine(i.id,j,{batchCode:e.target.value})}/></label><label>Hạn sử dụng<input type="date" min={minReceiptDay()} value={b.expirationDate} onChange={e=>updateLine(i.id,j,{expirationDate:e.target.value})}/>{!pending&&<small role="alert">{lotImportExpiryError("expiryPolicy" in i?i.expiryPolicy:i.requestItem?.ingredient??{},b.expirationDate)}</small>}</label><label>Số lượng ({i.unit})<input type="number" min="1" step="1" value={b.quantity} onChange={e=>updateLine(i.id,j,{quantity:e.target.value})}/></label><button type="button" onClick={()=>setReceiptDraft(old=>({...old,[i.id]:{...old[i.id],batches:old[i.id].batches.filter((_,index)=>index!==j)}}))}>Bỏ lô</button></div>)}
           <button type="button" onClick={()=>addLine(i.id)}>+ Thêm lô</button>
         </fieldset>)}
-        <label>Số hóa đơn NCC (nếu có)<input value={invoiceNo} onChange={e=>setInvoiceNo(e.target.value)}/></label><label>Ghi chú<input value={receiptNote} onChange={e=>setReceiptNote(e.target.value)}/></label>
-        <button disabled={busy||!!pending} onClick={submitReceipt}>Xác nhận nhập kho</button></>}
+        <label>Số hóa đơn NCC (nếu có)<input maxLength={1000} value={invoiceNo} onChange={e=>setInvoiceNo(e.target.value)}/></label><label>Ghi chú nhập kho<input maxLength={1000} value={receiptNote} onChange={e=>setReceiptNote(e.target.value)}/></label>
+        <div className="pur-actions justify-end">
+          <button type="button" onClick={()=>{setReceiptDraft({});setReceiptNote('');setInvoiceNo('');setError('');}}>Hủy</button>
+          <button type="button" onClick={submitReceipt}>{busy?'Đang nhập kho…':'Xác nhận nhập kho'}</button>
+        </div></fieldset>}
       </div>}
       {tab==='discrepancy'&&<div className="pur-form"><h2>05 · Sai lệch giao hàng</h2><p>Ghi nhận HELD; không tự động cộng hàng từ chối vào tồn khả dụng.</p>
         <label>Mặt hàng PO<select value={discrepancyItem} onChange={e=>setDiscrepancyItem(e.target.value)}><option value="">Chọn dòng PO</option>{receiptOrder.items.map(i=><option key={i.id} value={i.id}>{i.ingredientId} · còn {remaining(i)}</option>)}</select></label>

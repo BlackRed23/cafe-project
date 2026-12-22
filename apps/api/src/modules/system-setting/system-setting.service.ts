@@ -75,7 +75,7 @@ export const getReorderPlanningSettings = async (tx?: Pick<Prisma.TransactionCli
 };
 
 export const getAllSettings = async (): Promise<SystemSettingDto[]> => {
-    const settings = await systemSettingRepository.findMany();
+    const settings = await systemSettingRepository.findMany(getSupportedSystemSettingKeys());
     const byKey = new Map(settings.map((setting) => [setting.key, toDto(setting)]));
 
     for (const key of getSupportedSystemSettingKeys()) {

@@ -88,7 +88,8 @@ const run = {
     assert.equal(await page.locator('.agent-run-summary').count(), 0);
 
     await page.goto(url + '/admin/inventory?tab=demand-analysis', { waitUntil:'domcontentloaded' });
-    await page.getByRole('heading', { name: 'Phân tích nhu cầu nhập hàng' }).waitFor({ timeout: 10000 });
+    await page.getByRole('tab', { name: 'Kho sản phẩm đóng gói', selected: true }).waitFor({ timeout: 10000 });
+    assert.equal(await page.getByRole('tab', { name: 'Phân tích nhu cầu' }).count(), 0);
 
     role = 'STAFF';
     await page.goto(url + '/admin/agent', { waitUntil:'domcontentloaded' });
@@ -102,7 +103,7 @@ const run = {
     const result = {verdict:'BROWSER_UI_FIXTURE_PASS_NOT_BACKEND_E2E',
       screenshots:fs.readdirSync(screenshots).filter(n => n.endsWith('.png')),
       assertions:['/admin/agent redirects to /admin/agent-logs','ADMIN trace tab & run lookup','HOLD blocked execution',
-        'responsive 390px without page overflow','403 sanitized','ADMIN demand analysis in /admin/inventory','STAFF no run lookup','auth header sent'],
+        'responsive 390px without page overflow','403 sanitized','ADMIN legacy demand URL selects packaged inventory','STAFF no run lookup','auth header sent'],
       requests:requestEvidence, uncaughtPageErrors:errors, viewportMobile:overflow};
     fs.writeFileSync(path.join(screenshots,'BROWSER-UI-FIXTURE-EVIDENCE.json'),JSON.stringify(result,null,2));
     process.stdout.write(JSON.stringify(result,null,2)+'\n');

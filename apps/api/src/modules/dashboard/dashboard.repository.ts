@@ -1,7 +1,6 @@
 import {
     InventoryTransactionType,
     OrderStatus,
-    PurchaseRequestStatus,
     prisma
 } from '@cafe-project/database';
 
@@ -73,51 +72,6 @@ export const dashboardRepository = {
         });
     },
 
-    async findAllCompletedOrdersForLegacySummary() {
-        return prisma.order.findMany({
-            where: {
-                status: OrderStatus.COMPLETED
-            },
-            select: {
-                id: true,
-                status: true,
-                totalAmount: true,
-                shippingFee: true,
-                adjustmentTotal: true,
-                paymentStatus: true,
-                createdAt: true,
-                payments: {
-                    select: { status: true }
-                },
-                items: {
-                    select: {
-                        id: true,
-                        quantity: true,
-                        price: true,
-                        consumptionStatus: true,
-                        committedAt: true,
-                        replacedAt: true,
-                        attemptType: true,
-                        totalCost: true,
-                        grossProfit: true,
-                        product: {
-                            select: {
-                                costPrice: true,
-                                requiresRecipe: true
-                            }
-                        },
-                        toppings: {
-                            select: {
-                                quantity: true,
-                                price: true
-                            }
-                        }
-                    }
-                }
-            }
-        });
-    },
-
     async countOrdersByStatus(startUtc?: Date, endUtc?: Date) {
         const where =
             startUtc && endUtc
@@ -149,39 +103,32 @@ export const dashboardRepository = {
         return { total, ...counts };
     },
 
-    async findRecentOrders(take = 6) {
-        return prisma.order.findMany({
-            take,
-            orderBy: { createdAt: 'desc' },
+    async findPackagedProductsForStock() {
+        return prisma.product.findMany({
+            where: {
+                deletedAt: null,
+                isActive: true,
+                requiresRecipe: false
+            },
             select: {
                 id: true,
-                status: true,
-                paymentStatus: true,
-                totalAmount: true,
-                shippingFee: true,
-                createdAt: true,
-                user: {
+                name: true,
+                sku: true,
+                inventory: {
                     select: {
-                        name: true,
-                        email: true
-                    }
-                },
-                items: {
-                    select: {
-                        price: true,
                         quantity: true,
-                        attemptType: true,
-                        replacedAt: true,
-                        consumptionStatus: true,
-                        toppings: {
+                        reservedStock: true,
+                        minThreshold: true,
+                        batches: {
                             select: {
-                                price: true,
-                                quantity: true
+                                quantity: true,
+                                expirationDate: true
                             }
                         }
                     }
                 }
-            }
+            },
+            orderBy: { name: 'asc' }
         });
     },
 
@@ -298,147 +245,14 @@ export const dashboardRepository = {
         });
     },
 
-    async countPurchaseRequestsByStatus() {
-        const grouped = await prisma.purchaseRequest.groupBy({
-            by: ['status'],
-            _count: { _all: true }
-        });
-        const map: Record<PurchaseRequestStatus, number> = {
-            PENDING: 0,
-            APPROVED: 0,
-            SENT: 0,
-            RECEIVED: 0,
-            COMPLETED: 0,
-            REJECTED: 0,
-            MERGED: 0
-        };
-        for (const row of grouped) {
-            map[row.status] = row._count._all;
-        }
-        return map;
-    },
-
-    async countSuppliers() {
-        return prisma.supplier.count({ where: { deletedAt: null } });
-    },
-
-    async findAiMetrics(todayStartUtc: Date) {
-        const [totalLogs, todayScans, lastScanLog, totalAiPurchaseRequests] = await Promise.all([
-            prisma.agentLog.count(),
-            prisma.agentLog.count({
-                where: {
-                    action: { startsWith: 'SCAN_INVENTORY' },
-                    triggered_at: { gte: todayStartUtc }
+    async countPurchaseOrdersAwaitingReceipt() {
+        return prisma.purchaseOrder.count({
+            where: {
+                status: {
+                    in: ['CONFIRMED', 'PARTIALLY_RECEIVED']
                 }
-            }),
-            prisma.agentLog.findFirst({
-                where: { action: { startsWith: 'SCAN_INVENTORY' } },
-                orderBy: { triggered_at: 'desc' },
-                select: {
-                    triggered_at: true,
-                    reasoning: true,
-                    result: true,
-                    output: true
-                }
-            }),
-            prisma.purchaseRequest.count({ where: { aiGenerated: true } })
-        ]);
-
-        let lastSupplierName: string | null = null;
-        if (lastScanLog?.output) {
-            try {
-                const parsed = JSON.parse(lastScanLog.output) as { recommendedSupplierId?: string };
-                if (parsed.recommendedSupplierId) {
-                    const supplier = await prisma.supplier.findUnique({
-                        where: { id: parsed.recommendedSupplierId },
-                        select: { name: true }
-                    });
-                    lastSupplierName = supplier?.name ?? null;
-                }
-            } catch {
-                // Ignore malformed JSON output in historical logs
             }
-        }
-
-        return {
-            totalLogs,
-            todayScans,
-            widget: lastScanLog
-                ? {
-                      lastScanTime: lastScanLog.triggered_at,
-                      reasoning: lastScanLog.reasoning,
-                      result: lastScanLog.result,
-                      lastSupplierSelected: lastSupplierName,
-                      totalAiPurchaseRequests
-                  }
-                : null
-        };
-    },
-
-    async findRecentActivities() {
-        const [orders, imports, aiLogs, prs] = await Promise.all([
-            prisma.order.findMany({
-                take: 5,
-                orderBy: { createdAt: 'desc' },
-                select: {
-                    id: true,
-                    status: true,
-                    totalAmount: true,
-                    createdAt: true,
-                    user: { select: { name: true } }
-                }
-            }),
-            prisma.inventoryTransaction.findMany({
-                where: { type: InventoryTransactionType.IMPORT },
-                take: 5,
-                orderBy: { createdAt: 'desc' },
-                select: {
-                    id: true,
-                    quantity: true,
-                    reason: true,
-                    createdAt: true,
-                    productId: true,
-                    ingredient: { select: { name: true } }
-                }
-            }),
-            prisma.agentLog.findMany({
-                take: 5,
-                orderBy: { triggered_at: 'desc' },
-                select: {
-                    id: true,
-                    action: true,
-                    result: true,
-                    reasoning: true,
-                    triggered_at: true
-                }
-            }),
-            prisma.purchaseRequest.findMany({
-                take: 5,
-                orderBy: { createdAt: 'desc' },
-                select: {
-                    id: true,
-                    requestNumber: true,
-                    status: true,
-                    totalAmount: true,
-                    createdAt: true,
-                    supplier: { select: { name: true } }
-                }
-            })
-        ]);
-
-        const importProductIds = Array.from(
-            new Set(imports.map((i) => i.productId).filter((id): id is string => Boolean(id)))
-        );
-        const importProducts =
-            importProductIds.length > 0
-                ? await prisma.product.findMany({
-                      where: { id: { in: importProductIds } },
-                      select: { id: true, name: true }
-                  })
-                : [];
-        const productById = new Map(importProducts.map((p) => [p.id, p]));
-
-        return { orders, imports, aiLogs, prs, productById };
+        });
     }
 };
 

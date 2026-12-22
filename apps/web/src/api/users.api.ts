@@ -1,24 +1,32 @@
-import { apiClient } from "./client";
+import { apiClient, unwrapApiField, unwrapApiList } from "./client";
 import type { User } from "../types/auth.types";
+
+export type UserMutationPayload = {
+  name?: string;
+  email?: string;
+  phone?: string | null;
+  role?: "ADMIN" | "STAFF" | "CUSTOMER";
+  isActive?: boolean;
+  password?: string;
+};
 
 export const usersApi = {
   // Lấy toàn bộ danh sách users từ DB
   getUsers: async (): Promise<User[]> => {
     const response = await apiClient.get("/users");
-    // Backend trả về: { success, message, data: { users: [...] } }
-    return response.data?.data?.users ?? response.data?.users ?? [];
+    return unwrapApiList<User>(response.data, "users");
   },
 
   // Tạo user mới (Admin tạo tài khoản cho nhân viên / khách)
-  createUser: async (payload: Partial<User> & { password?: string }): Promise<User> => {
+  createUser: async (payload: UserMutationPayload): Promise<User> => {
     const response = await apiClient.post("/users", payload);
-    return response.data?.data?.user ?? response.data?.user ?? response.data;
+    return unwrapApiField<User>(response.data, "user");
   },
 
   // Cập nhật thông tin user (Admin sửa)
-  updateUser: async (id: string, payload: Partial<User>): Promise<User> => {
+  updateUser: async (id: string, payload: UserMutationPayload): Promise<User> => {
     const response = await apiClient.put(`/users/${id}`, payload);
-    return response.data?.data?.user ?? response.data?.user ?? response.data;
+    return unwrapApiField<User>(response.data, "user");
   },
 
   // Xóa user
@@ -29,6 +37,6 @@ export const usersApi = {
   // Khách hàng tự cập nhật profile của mình
   updateProfile: async (payload: { name?: string; phone?: string }): Promise<User> => {
     const response = await apiClient.patch("/auth/profile", payload);
-    return response.data?.data?.user ?? response.data?.user ?? response.data;
+    return unwrapApiField<User>(response.data, "user");
   },
 };

@@ -1,4 +1,4 @@
-import type { SystemSetting } from '@cafe-project/database';
+import type { Prisma, SystemSetting } from '@cafe-project/database';
 import { prisma } from '@cafe-project/database';
 
 export const internalAgentSettingPrefixes = ['agent.workflow.checkpoint.', 'agent.purchasing.continuation.', 'agent.inventory-alert.', 'agent.inventory-scan.'];
@@ -6,9 +6,9 @@ export const internalAgentSettingPrefixes = ['agent.workflow.checkpoint.', 'agen
 export type SystemSettingRecord = SystemSetting;
 
 export const systemSettingRepository = {
-    async findMany(): Promise<SystemSettingRecord[]> {
+    async findMany(keys: string[]): Promise<SystemSettingRecord[]> {
         return prisma.systemSetting.findMany({
-            where: { NOT: internalAgentSettingPrefixes.map(prefix => ({ key: { startsWith: prefix } })) },
+            where: { key: { in: keys } },
             orderBy: { key: 'asc' }
         });
     },
@@ -17,8 +17,21 @@ export const systemSettingRepository = {
         return prisma.systemSetting.findUnique({ where: { key } });
     },
 
-    async upsert(key: string, value: string): Promise<SystemSettingRecord> {
-        return prisma.systemSetting.upsert({
+    async withEmailActivationLock<T>(
+        work: (tx: Prisma.TransactionClient, hasAccountTable: boolean) => Promise<T>
+    ): Promise<T> {
+        return prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('po-email-account-activation'))::text`;
+            // A missing legacy table would abort the transaction even if P2021 is caught.
+            const [table] = await tx.$queryRaw<{ present: boolean }[]>`
+                SELECT to_regclass('"PurchaseOrderEmailAccount"') IS NOT NULL AS present
+            `;
+            return work(tx, table.present);
+        });
+    },
+
+    async upsert(key: string, value: string, client: Pick<Prisma.TransactionClient, 'systemSetting'> = prisma): Promise<SystemSettingRecord> {
+        return client.systemSetting.upsert({
             where: { key },
             update: { value },
             create: { key, value }

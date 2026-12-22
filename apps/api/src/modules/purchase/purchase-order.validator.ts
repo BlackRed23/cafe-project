@@ -63,10 +63,10 @@ export const poReceiptSchema = z.object({
     note: z.string().trim().max(1000).optional(),
     items: z.array(z.object({
         purchaseOrderItemId: z.string().min(1),
-        receivedQuantity: qty,
+        receivedQuantity: qty.max(2147483647),
         batches: z.array(z.object({
-            batchCode: nonempty, expirationDate: z.string().datetime({ offset: true }),
-            quantity: qty
+            batchCode: nonempty.max(100), expirationDate: z.string().datetime({ offset: true }).optional().nullable(),
+            quantity: qty.max(2147483647)
         }).strict()).min(1)
     }).strict()).min(1)
 }).strict();

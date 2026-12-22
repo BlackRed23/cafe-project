@@ -53,6 +53,20 @@ function computeDaysOfCover(
     };
 }
 
+export function ingredientStockBalance(ing: DashboardIngredientRecord, snapshotAt: Date) {
+    const lotEv = assessLotEvidence(ing.batches, snapshotAt);
+    const physical = Number(ing.quantity);
+    const reserved = Number(ing.reserved);
+    const stockValid =
+        Math.abs(physical - lotEv.totalBase) <= 0.001 &&
+        reserved >= 0 &&
+        reserved <= lotEv.usableBase;
+    const availableQty = stockValid
+        ? Number(Math.max(0, Math.min(physical, lotEv.usableBase) - reserved).toFixed(3))
+        : null;
+    return { lotEv, physical, reserved, stockValid, availableQty };
+}
+
 export function buildInventoryAnalytics(
     period: DatePeriodWindow,
     catalogProducts: DashboardCatalogProduct[],
@@ -119,17 +133,13 @@ export function buildInventoryAnalytics(
     const ingredientAvailableMap = new Map<string, { name: string; unit: string; available: number }>();
 
     const ingredientItems: IngredientInventoryItem[] = ingredients.map((ing) => {
-        const lotEv = assessLotEvidence(ing.batches, snapshotAt);
-        const physical = Number(ing.quantity);
-        const reserved = Number(ing.reserved);
+        const balance = ingredientStockBalance(ing, snapshotAt);
+        const { lotEv, physical, reserved } = balance;
+        const remainingLots = ing.batches.filter(b => toDecimal(b.quantityRemaining).gt(0));
+        const lotQuantity = remainingLots.reduce((sum, b) => sum.add(b.quantityRemaining), new Prisma.Decimal(0));
+        const stockValid = balance.stockValid && lotQuantity.equals(ing.quantity);
+        const availableQty = stockValid ? balance.availableQty : null;
         const threshold = Number(ing.minThreshold);
-        const stockValid =
-            Math.abs(physical - lotEv.totalBase) <= 0.001 &&
-            reserved >= 0 &&
-            reserved <= lotEv.usableBase;
-        const availableQty = stockValid
-            ? Number(Math.max(0, Math.min(physical, lotEv.usableBase) - reserved).toFixed(3))
-            : null;
 
         ingredientAvailableMap.set(ing.id, {
             name: ing.name,
@@ -147,16 +157,12 @@ export function buildInventoryAnalytics(
             (b) => b.qualityStatus !== 'AVAILABLE' && toDecimal(b.quantityRemaining).gt(0)
         ).length;
 
-        const batchValue = ing.batches
-            .filter((b) => toDecimal(b.quantityRemaining).gt(0))
-            .reduce(
-                (sum, b) => sum.add(toDecimal(b.quantityRemaining).mul(toDecimal(b.unitCost))),
-                new Prisma.Decimal(0)
-            );
-        const stockValueDec =
-            ing.batches.length > 0
-                ? roundMoney2(batchValue)
-                : roundMoney2(toDecimal(ing.quantity).mul(toDecimal(ing.costPerBaseUnit)));
+        const batchValue = remainingLots.reduce(
+            (sum, b) => sum.add(toDecimal(b.quantityRemaining).mul(toDecimal(b.unitCost))),
+            new Prisma.Decimal(0)
+        );
+        // Physical value includes unusable lots, never unallocated aggregate stock.
+        const stockValueDec = roundMoney2(batchValue);
         ingredientStockValueDec = ingredientStockValueDec.add(stockValueDec);
 
         const usage = ingUsage.get(ing.id);
@@ -380,7 +386,7 @@ export function buildInventoryAnalytics(
         ingredientItems.filter((i) => !i.stockValid).length;
     if (integrityCount > 0) {
         warnings.push(
-            `Phát hiện ${integrityCount} mặt hàng có lệch giữa tồn tổng và tổng lô hàng khả dụng; cần kiểm tra kho.`
+            `Phát hiện ${integrityCount} mặt hàng cần đối chiếu tồn tổng, tồn lô hoặc giữ chỗ. Giá trị nguyên liệu chỉ tính theo số lượng còn trên lô.`
         );
     }
 
@@ -412,6 +418,10 @@ export function buildInventoryAnalytics(
         }
     };
 
+    const activePackaged = packagedItems.filter((i) => i.isActive);
+    const activePrepared = preparedItems.filter((i) => i.isActive);
+    const activeIngredients = ingredientItems.filter((i) => i.isActive);
+
     return {
         metadata,
         snapshotAt: snapshotAt.toISOString(),
@@ -432,25 +442,25 @@ export function buildInventoryAnalytics(
         summary: {
             packaged: {
                 total: packagedItems.length,
-                active: packagedItems.filter((i) => i.isActive).length,
-                lowStock: packagedItems.filter((i) => i.status === 'LOW_STOCK').length,
-                outOfStock: packagedItems.filter((i) => i.status === 'OUT_OF_STOCK').length,
+                active: activePackaged.length,
+                lowStock: activePackaged.filter((i) => i.status === 'LOW_STOCK').length,
+                outOfStock: activePackaged.filter((i) => i.status === 'OUT_OF_STOCK').length,
                 nearExpiry: packagedItems.filter((i) => i.nearExpiryQty > 0).length,
                 integrityWarnings: packagedItems.filter((i) => !i.stockValid).length
             },
             prepared: {
                 total: preparedItems.length,
-                active: preparedItems.filter((i) => i.isActive).length,
-                ready: preparedItems.filter((i) => i.status === 'READY').length,
-                lowCapacity: preparedItems.filter((i) => i.status === 'LOW_CAPACITY').length,
-                unavailable: preparedItems.filter((i) => i.status === 'UNAVAILABLE').length,
-                noRecipe: preparedItems.filter((i) => i.status === 'NO_RECIPE').length
+                active: activePrepared.length,
+                ready: activePrepared.filter((i) => i.status === 'READY').length,
+                lowCapacity: activePrepared.filter((i) => i.status === 'LOW_CAPACITY').length,
+                unavailable: activePrepared.filter((i) => i.status === 'UNAVAILABLE').length,
+                noRecipe: activePrepared.filter((i) => i.status === 'NO_RECIPE').length
             },
             ingredients: {
                 total: ingredientItems.length,
-                active: ingredientItems.filter((i) => i.isActive).length,
-                lowStock: ingredientItems.filter((i) => i.status === 'LOW_STOCK').length,
-                outOfStock: ingredientItems.filter((i) => i.status === 'OUT_OF_STOCK').length,
+                active: activeIngredients.length,
+                lowStock: activeIngredients.filter((i) => i.status === 'LOW_STOCK').length,
+                outOfStock: activeIngredients.filter((i) => i.status === 'OUT_OF_STOCK').length,
                 nearExpiry: ingredientItems.filter((i) => i.nearExpiryQty > 0).length,
                 expiredLotsPresent: ingredientItems.filter((i) => i.expiredQty > 0).length,
                 integrityWarnings: ingredientItems.filter((i) => !i.stockValid).length,

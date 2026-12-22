@@ -1,5 +1,5 @@
 import { schedulePageLoad } from "../../utils/schedulePageLoad";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Plus, Search, Edit2, Trash2, LayoutGrid, Info, AlertCircle, CheckCircle } from "lucide-react";
 import { categoriesApi } from "../../api/categories.api";
 import type { Category } from "../../types/category.types";
@@ -18,6 +18,9 @@ const normalizeCategorySearch = (value: string): string =>
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/đ/g, "d");
+
+const hasReferences = (category: Category) =>
+  (category.productCount ?? 0) > 0 || !!category.products?.length || (category.ingredientCount ?? 0) > 0;
 
 export const AdminCategoriesPage: React.FC = () => {
   const { isStaff } = useAuth();
@@ -41,10 +44,13 @@ export const AdminCategoriesPage: React.FC = () => {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [categoryToDelete, setCategoryToDelete] = useState<string | null>(null);
 
+  const mutationPending = useRef(false);
+  const toastTimer = useRef<number | undefined>(undefined);
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" | "info" } | null>(null);
   const showToast = (message: string, type: "success" | "error" | "info" = "info") => {
+    window.clearTimeout(toastTimer.current);
     setToast({ message, type });
-    setTimeout(() => setToast(null), 4000);
+    toastTimer.current = window.setTimeout(() => setToast(null), 4000);
   };
 
   const fetchCategories = async () => {
@@ -61,7 +67,11 @@ export const AdminCategoriesPage: React.FC = () => {
   };
 
   useEffect(() => {
-    return schedulePageLoad(fetchCategories);
+    const cancel = schedulePageLoad(fetchCategories);
+    return () => {
+      cancel();
+      window.clearTimeout(toastTimer.current);
+    };
   }, []);
 
   const handleOpenModal = (category?: Category) => {
@@ -88,6 +98,7 @@ export const AdminCategoriesPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (mutationPending.current) return;
 
     const normalizedName = formData.name.normalize("NFC").trim().replace(/\s+/g, " ");
     if (!normalizedName) {
@@ -98,6 +109,7 @@ export const AdminCategoriesPage: React.FC = () => {
     const trimmedDescription = formData.description.normalize("NFC").trim();
     const normalizedDescription = trimmedDescription === "" ? null : trimmedDescription;
 
+    mutationPending.current = true;
     try {
       setIsSubmitting(true);
       if (editingCategory) {
@@ -119,6 +131,7 @@ export const AdminCategoriesPage: React.FC = () => {
     } catch (err) {
       showToast(getErrorMessage(err), "error");
     } finally {
+      mutationPending.current = false;
       setIsSubmitting(false);
     }
   };
@@ -134,10 +147,10 @@ export const AdminCategoriesPage: React.FC = () => {
   };
 
   const handleDelete = async () => {
-    if (!categoryToDelete) return;
+    if (!categoryToDelete || mutationPending.current) return;
+    mutationPending.current = true;
     try {
       setIsSubmitting(true);
-      showToast("Đang xoá...", "info");
       await categoriesApi.deleteCategory(categoryToDelete);
       showToast("Xoá danh mục thành công.", "success");
       handleCloseDeleteModal();
@@ -145,6 +158,7 @@ export const AdminCategoriesPage: React.FC = () => {
     } catch (err) {
       showToast(getErrorMessage(err), "error");
     } finally {
+      mutationPending.current = false;
       setIsSubmitting(false);
     }
   };
@@ -155,6 +169,13 @@ export const AdminCategoriesPage: React.FC = () => {
     : categories;
 
   if (isLoading) return <Loading message="Đang tải danh sách danh mục..." />;
+  if (error) return (
+    <div role="alert" className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-sm flex items-center gap-2">
+      <AlertCircle size={18} />
+      {error}
+      <button className="font-semibold underline" onClick={fetchCategories}>Tải lại</button>
+    </div>
+  );
 
   return (
     <>
@@ -170,13 +191,6 @@ export const AdminCategoriesPage: React.FC = () => {
           </Button>
         )}
       </div>
-
-      {error && (
-        <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-sm flex items-center gap-2">
-          <Info size={18} className="flex-shrink-0" />
-          {error}
-        </div>
-      )}
 
       {/* Toolbar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col sm:flex-row gap-4 items-center">
@@ -260,12 +274,14 @@ export const AdminCategoriesPage: React.FC = () => {
                         </button>
                         <button
                           onClick={() => handleOpenDeleteModal(cat.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                          title="Xóa"
+                          className="p-1.5 text-slate-400 disabled:cursor-not-allowed disabled:opacity-40 enabled:hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                          disabled={hasReferences(cat)}
+                          title={hasReferences(cat) ? "Danh mục đang được sử dụng" : "Xóa"}
                         >
                           <Trash2 size={16} />
                           </button>
                         </div>
+                        {hasReferences(cat) && <span className="text-xs text-slate-500">Đang được sử dụng</span>}
                       </td>
                     )}
                   </tr>
@@ -296,6 +312,7 @@ export const AdminCategoriesPage: React.FC = () => {
               <Input
                 label="Tên danh mục"
                 placeholder="Ví dụ: Cà phê đóng chai"
+                maxLength={255}
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
               />
@@ -306,6 +323,7 @@ export const AdminCategoriesPage: React.FC = () => {
                 </label>
                 <textarea
                   rows={3}
+                  maxLength={1000}
                   placeholder="Nhập mô tả cho danh mục này..."
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}

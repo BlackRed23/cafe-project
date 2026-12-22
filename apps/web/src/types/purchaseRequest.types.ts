@@ -56,6 +56,7 @@ export interface PurchaseRequestItem {
   id: string;
   inventoryId?: string | null;
   ingredientId?: string | null;
+  expiryClassification?: string | null; expiryClassificationRequired?: boolean;
   productId?: string | null;
   productName: string;
   productSku?: string | null;

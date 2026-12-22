@@ -23,6 +23,13 @@ export type ProductDto = {
     saleStatus: 'AVAILABLE' | 'TEMPORARILY_UNAVAILABLE' | 'INACTIVE' | 'PENDING_DELETE';
     saleUnavailableReason: SaleUnavailableReason | null;
     missingIngredients: string[];
+    ingredientAvailability?: {
+        recipeId: string;
+        items: Array<{
+            ingredientId: string;
+            status: 'SUFFICIENT' | 'INSUFFICIENT' | 'UNKNOWN';
+        }>;
+    } | null;
     requiresRecipe: boolean | null;
     categoryId: string;
     category: {
@@ -56,6 +63,7 @@ const toProductDto = (product: ProductRecord): ProductDto => {
     let computedInventory: ProductDto['inventory'] = null;
     let saleUnavailableReason: SaleUnavailableReason | null = null;
     const missingIngredients: string[] = [];
+    let ingredientAvailability: ProductDto['ingredientAvailability'] = null;
     if (product.requiresRecipe === true) {
         // Prepared drinks have no independent finished-stock inventory.
         const now = new Date();
@@ -70,6 +78,10 @@ const toProductDto = (product: ProductRecord): ProductDto => {
             saleUnavailableReason = 'RECIPE_INVALID';
         } else {
             servings = Number.MAX_SAFE_INTEGER;
+            ingredientAvailability = { recipeId: recipe.id, items: [] };
+            for (const item of recipe.ingredients.filter(row => row.isOptional)) {
+                ingredientAvailability.items.push({ ingredientId: item.ingredient.id, status: 'UNKNOWN' });
+            }
             for (const item of recipe.ingredients.filter(row => !row.isOptional)) {
                 const ingredient = item.ingredient;
                 const batches = ingredient.batches;
@@ -78,6 +90,7 @@ const toProductDto = (product: ProductRecord): ProductDto => {
                     .reduce((sum, batch) => sum.add(batch.quantityRemaining), new Prisma.Decimal(0));
                 if (!total.eq(ingredient.quantity) || ingredient.reserved.lt(0) || batches.some(batch => batch.quantityRemaining.lt(0))) {
                     saleUnavailableReason = 'STOCK_UNVERIFIED';
+                    ingredientAvailability.items.push({ ingredientId: ingredient.id, status: 'UNKNOWN' });
                     servings = 0;
                     continue;
                 }
@@ -86,7 +99,12 @@ const toProductDto = (product: ProductRecord): ProductDto => {
                 // Half-up rounding has an exclusive upper boundary at available + 0.0005.
                 const capacity = available.add('0.0005').mul(recipe.yieldQuantity).div(item.quantityBase).ceil().sub(1);
                 servings = Math.min(servings, Math.max(0, capacity.toNumber()));
-                if (available.lt(roundQty3(item.quantityBase.div(recipe.yieldQuantity)))) missingIngredients.push(ingredient.name);
+                const insufficient = available.lt(roundQty3(item.quantityBase.div(recipe.yieldQuantity)));
+                if (insufficient) missingIngredients.push(ingredient.name);
+                ingredientAvailability.items.push({
+                    ingredientId: ingredient.id,
+                    status: insufficient ? 'INSUFFICIENT' : 'SUFFICIENT',
+                });
             }
             if (servings === 0 && saleUnavailableReason === null) saleUnavailableReason = 'INSUFFICIENT_INGREDIENTS';
         }
@@ -127,6 +145,7 @@ const toProductDto = (product: ProductRecord): ProductDto => {
         saleStatus,
         saleUnavailableReason,
         missingIngredients,
+        ingredientAvailability,
         requiresRecipe: product.requiresRecipe,
         categoryId: product.categoryId,
         category: product.category ? {
@@ -254,14 +273,36 @@ const assertImageUrlAllowed = (imageUrl: string | null | undefined, existingUrl?
     }
 };
 
-export const getProducts = async (includeInactive = false): Promise<ProductDto[]> => {
-    const products = await productRepository.findMany(includeInactive);
-
-    return products.map(toProductDto);
+const forReader = (product: ProductDto, role?: string) => {
+    if (role === 'ADMIN') return product;
+    const { costPrice, deletedAt, createdAt, updatedAt, ...catalog } = product;
+    if (role === 'STAFF') return catalog;
+    const { pendingDeleteUntil, missingIngredients, ingredientAvailability, inventory, ...menu } = catalog;
+    return {
+        ...menu,
+        inventory: inventory && { quantity: inventory.quantity, unit: inventory.unit }
+    };
 };
 
-export const getProductById = async (id: string): Promise<ProductDto> => {
-    return toProductDto(await ensureProductExists(id, true));
+const visibleToReader = (product: ProductRecord, internal: boolean) =>
+    internal || (product.isActive && !product.deletedAt && !product.pendingDeleteUntil);
+
+export const getProducts = async (includeInactive = false, role?: string) => {
+    const internal = includeInactive && (role === 'ADMIN' || role === 'STAFF');
+    const products = await productRepository.findMany(internal);
+    return products.filter(product => visibleToReader(product, internal))
+        .map(product => forReader(toProductDto(product), role));
+};
+
+export const getProductById = async (id: string): Promise<ProductDto> =>
+    toProductDto(await ensureProductExists(id, true));
+
+export const getProductForReader = async (id: string, role: string | undefined) => {
+    const internal = role === 'ADMIN' || role === 'STAFF';
+    if (internal) return forReader(await getProductById(id), role);
+    const product = await ensureProductExists(id);
+    if (!visibleToReader(product, internal)) throw new HttpError(404, 'Product not found.');
+    return forReader(toProductDto(product), role);
 };
 
 export const createProduct = async (input: CreateProductInput, imageFile?: Express.Multer.File): Promise<ProductDto> => {
@@ -273,6 +314,9 @@ export const createProduct = async (input: CreateProductInput, imageFile?: Expre
 
     await ensureUniqueSku(sku);
 
+    if (input.requiresRecipe !== false && input.costPrice !== undefined && !new Prisma.Decimal(input.costPrice).isZero()) {
+        throw new HttpError(400, 'Chỉ sản phẩm đóng gói được khởi tạo giá vốn.');
+    }
     if (!imageFile) assertImageUrlAllowed(input.imageUrl);
     const staged = imageFile ? await stageProductImage(imageFile) : undefined;
     try {
@@ -324,6 +368,9 @@ export const updateProduct = async (id: string, input: UpdateProductInput, actor
     const sku = input.sku !== undefined ? normalizeSkuInput(input.sku) ?? (await generateUniqueSku(input.name ?? product.name, product.id)) : undefined;
     if (sku !== undefined) await ensureUniqueSku(sku, product.id);
 
+    if (input.costPrice !== undefined && !new Prisma.Decimal(input.costPrice).equals(product.costPrice)) {
+        throw new HttpError(409, 'Giá vốn được cập nhật qua nhập kho hoặc công thức.');
+    }
     if (!imageFile) assertImageUrlAllowed(input.imageUrl, product.imageUrl);
     const staged = imageFile ? await stageProductImage(imageFile) : undefined;
     try {
@@ -332,7 +379,6 @@ export const updateProduct = async (id: string, input: UpdateProductInput, actor
             ...(sku !== undefined ? { sku } : {}),
             ...(input.description !== undefined ? { description: normalizeOptionalString(input.description) } : {}),
             ...(input.price !== undefined ? { price: input.price } : {}),
-            ...(input.costPrice !== undefined ? { costPrice: input.costPrice } : {}),
             ...(input.unit !== undefined ? { servingUnit: input.unit.trim() || 'hộp' } : {}),
             ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
             ...(input.requiresRecipe !== undefined ? { requiresRecipe: input.requiresRecipe } : {}),

@@ -127,24 +127,6 @@ export interface WorkflowRunEvidence {
 }
 
 export interface WorkflowEvidencePage { runs: WorkflowRunEvidence[]; omitted: number }
-export type DemandAnalysisKind = 'INGREDIENT' | 'PRODUCT';
-export interface DemandAnalysis {
-  kind: DemandAnalysisKind; id: string; name: string; sku: string; unit: string; asOf: string;
-  stock: { physical: number; reserved: number; available: number | null; threshold: number; shortage: number | null };
-  forecast: {
-    cutoffAt: string; historyDays: number; horizonDays: 1;
-    validationStatus: 'VALIDATED_ON_OBSERVED_USAGE' | 'INSUFFICIENT_DATA' | 'ANOMALY_REVIEW_REQUIRED' | 'HISTORY_UNVERIFIED' | 'HISTORY_TRUNCATED';
-    selectedWindowDays: 7 | 14 | 30 | null; dailyRate: number | null;
-    confidence: 'LOW' | 'MEDIUM'; observedDays30d: number; unknownDays30d: number; commonOrigins: number;
-    candidates: Array<{ windowDays: 7 | 14 | 30; observedDays: number; unknownDays: number;
-      observedQuantity: number; dailyRate: number | null; referenceDailyRate: number | null;
-      metrics: { sampleCount: number; mae: number | null; wape: number | null; bias: number | null } }>;
-  };
-  daily: Array<{ day: string; quantity: number | null; movementCount: number; status: 'OBSERVED' | 'ZERO_OBSERVED' | 'UNKNOWN' }>;
-  coverageDays: number | null; inboundConfirmed: number; otherOpenOrders: boolean;
-  requests: Array<{ id: string; requestNumber: string; status: 'PENDING' | 'APPROVED' | 'SENT'; aiGenerated: boolean; notes: string | null }>;
-  requestsTruncated: boolean; warnings: string[];
-}
 export interface WorkflowVerificationReceipt {
   state: 'MODE_UNAVAILABLE' | 'DISABLED' | 'BUSY' | 'COOLDOWN' | 'RECORDED' | 'NO_EVIDENCE' | 'UNCONFIRMED';
   graphId?: string;

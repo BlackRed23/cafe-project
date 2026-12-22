@@ -29,7 +29,7 @@ export const RevenueTrendChart: React.FC<RevenueTrendChartProps> = ({
   showMovingAverages = false,
 }) => {
 
-  if (data.length === 0) {
+  if (data.length === 0 || data.every((d) => !d.hasTransactions)) {
     return (
       <div className="dash-card">
         <h3 className="dash-heading text-base">{title}</h3>
@@ -250,8 +250,7 @@ export const DailyFinanceGroupedBarChart: React.FC<{
   data: DailyFinancialPoint[];
   title: string;
 }> = ({ data, title }) => {
-  const display = data.slice(-14);
-  if (display.length === 0) {
+  if (data.length === 0 || data.every((d) => !d.hasTransactions)) {
     return (
       <div className="dash-card">
         <h3 className="dash-heading text-base">{title}</h3>
@@ -261,6 +260,31 @@ export const DailyFinanceGroupedBarChart: React.FC<{
       </div>
     );
   }
+
+  const bucketSize = data.length > 14 ? Math.ceil(data.length / 14) : 1;
+  const display =
+    bucketSize === 1
+      ? data.map((d) => ({
+          key: d.date,
+          label: shortDate(d.date),
+          rangeLabel: d.date,
+          recognizedRevenue: d.recognizedRevenue,
+          cogs: d.cogs,
+          grossProfit: d.grossProfit,
+        }))
+      : Array.from({ length: Math.ceil(data.length / bucketSize) }, (_, i) => {
+          const slice = data.slice(i * bucketSize, (i + 1) * bucketSize);
+          const first = slice[0]!;
+          const last = slice[slice.length - 1]!;
+          return {
+            key: `${first.date}_${last.date}`,
+            label: shortDate(first.date),
+            rangeLabel: first.date === last.date ? first.date : `${first.date} → ${last.date}`,
+            recognizedRevenue: slice.reduce((s, d) => s + d.recognizedRevenue, 0),
+            cogs: slice.reduce((s, d) => s + d.cogs, 0),
+            grossProfit: slice.reduce((s, d) => s + d.grossProfit, 0),
+          };
+        });
 
   const W = 680;
   const H = 240;
@@ -285,6 +309,11 @@ export const DailyFinanceGroupedBarChart: React.FC<{
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="dash-heading text-base">{title}</h3>
+          {bucketSize > 1 && (
+            <p className="text-[11px] text-[var(--admin-muted)]">
+              Tổng hợp {data.length} ngày ({bucketSize} ngày/cột)
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold">
           <span className="inline-flex items-center gap-1">
@@ -323,7 +352,7 @@ export const DailyFinanceGroupedBarChart: React.FC<{
               ["Lãi gộp", pt.grossProfit, "var(--dash-profit)"],
             ];
             return (
-              <g key={pt.date}>
+              <g key={pt.key}>
                 {series.map(([label, val, fill], sIdx) => {
                   const yTop = val >= 0 ? yAt(val) : zeroY;
                   const h = Math.max(val === 0 ? 0 : 2, Math.abs(yAt(val) - zeroY));
@@ -337,7 +366,7 @@ export const DailyFinanceGroupedBarChart: React.FC<{
                       rx={1.5}
                       fill={fill}
                     >
-                      <title>{`${pt.date} · ${label}: ${formatCurrency(val)}`}</title>
+                      <title>{`${pt.rangeLabel} · ${label}: ${formatCurrency(val)}`}</title>
                     </rect>
                   );
                 })}
@@ -350,7 +379,7 @@ export const DailyFinanceGroupedBarChart: React.FC<{
                     fontSize="10"
                     fill="var(--admin-muted)"
                   >
-                    {shortDate(pt.date)}
+                    {pt.label}
                   </text>
                 ) : null}
               </g>

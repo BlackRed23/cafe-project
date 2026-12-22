@@ -25,9 +25,14 @@ const parseProductBody: RequestHandler = (req, _res, next) => {
 const validateUpdate: RequestHandler = (req, res, next) =>
     validateBody(req.file ? updateProductFieldsSchema : updateProductSchema)(req, res, next);
 
-router.get('/', asyncHandler(listProducts));
+const authenticateReader: RequestHandler = (req, res, next) => {
+    if (req.headers.authorization) return authenticate(req, res, next);
+    next();
+};
+
+router.get('/', authenticateReader, asyncHandler(listProducts));
 router.get('/:id/deletion-eligibility', ...adminOnly, asyncHandler(checkProductDeletion));
-router.get('/:id', asyncHandler(findProduct));
+router.get('/:id', authenticateReader, asyncHandler(findProduct));
 router.post('/', ...adminOnly, receiveProductImage, parseProductBody, validateBody(createProductSchema), asyncHandler(storeProduct));
 router.put('/:id', ...adminOnly, receiveProductImage, parseProductBody, validateUpdate, asyncHandler(patchProduct));
 router.delete('/:id', ...adminOnly, asyncHandler(removeProduct));

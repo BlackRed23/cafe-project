@@ -32,7 +32,7 @@ const include = { items: { include: { requestItem: { select: {
     productId: true, inventoryId: true,
     product: { select: { name: true, sku: true } },
     inventory: { select: { unit: true, product: { select: { name: true, sku: true } } } },
-    ingredient: { select: { name: true, sku: true, baseUnit: true } }
+    ingredient: { select: { name: true, sku: true, baseUnit: true, expiryClassification: true, expiryClassificationRequired: true } }
 } } } }, events: { orderBy: { createdAt: 'asc' as const } },
     supplier: { select: { id: true, name: true, email: true, status: true, deletedAt: true, updatedAt: true } },
     receipts: { orderBy: { receivedAt: 'asc' as const } },
@@ -381,7 +381,10 @@ const captureSupplierEvidence = async (tx: DB, po: Awaited<ReturnType<typeof det
         throw new HttpError(409, 'Tài liệu nhà cung cấp cần xác định danh tính nguồn.');
     const observed = evidenceAt(po.createdAt, input);
     const sourceIdentity = input.sourceIdentity ?? 'ADMIN:' + actor.id;
-    const fingerprint = hash({ supplierId: po.supplierId, sourceIdentity: sourceIdentity.trim().toLowerCase(),
+    const fingerprint = hash({
+        ...(decision === 'CONFIRMED' && po.status === 'CREATED' && input.source === 'ADMIN_ATTESTATION'
+            ? { purchaseOrderId: po.id } : {}),
+        supplierId: po.supplierId, sourceIdentity: sourceIdentity.trim().toLowerCase(),
         evidenceReference: input.evidenceReference.trim().toLowerCase(), decision });
     await tx.purchaseSupplierEvidence.create({ data: {
         requestId: input.requestId, evidenceFingerprint: fingerprint, purchaseOrderId: po.id, decision,
@@ -996,8 +999,11 @@ export const purchaseOrderService = {
             }
             if (!['CREATED', 'SANDBOX_SENT', 'DISPATCH_UNKNOWN', 'SMTP_SUBMITTED'].includes(po.status))
                 throw new HttpError(409, 'Đơn mua đã được xác nhận, từ chối hoặc đã kết thúc.');
-            if (po.status !== 'SMTP_SUBMITTED' || !po.dispatchAttempts.some(attempt =>
-                attempt.mode === 'SMTP' && attempt.providerStatus === 'SMTP_ACCEPTED'))
+            const manual = po.status === 'CREATED' && input.source === 'ADMIN_ATTESTATION';
+            if (!input.evidenceReference.trim() || !input.reason.trim())
+                throw new HttpError(400, 'Cần ghi chú xác nhận đặt hàng.');
+            if (!manual && (po.status !== 'SMTP_SUBMITTED' || !po.dispatchAttempts.some(attempt =>
+                attempt.mode === 'SMTP' && attempt.providerStatus === 'SMTP_ACCEPTED')))
                 throw new HttpError(409, 'Chưa xác nhận được email đặt hàng đã được máy chủ gửi thư tiếp nhận. Phải gửi email từ đơn mua trước khi xác nhận giao hàng.', 'PO_EMAIL_NOT_SENT');
             const evidence = await captureSupplierEvidence(tx, po, input, actor, 'CONFIRMED');
             await event(tx, id, input.requestId, 'MANUAL_CONFIRM', actor, input,
@@ -1347,7 +1353,7 @@ export const purchaseOrderService = {
                 if (!ing) continue;
                 const rule = rules.find(r => r.ingredientId === ing.id) ??
                     rules.find(r => r.categoryId && r.categoryId === ing.categoryId);
-                if (rule && row.batches.some(b =>
+                if (rule && row.batches.some(b => b.expirationDate &&
                     new Date(b.expirationDate).getTime() < Date.now() + rule.minRemainingDays * 86400000))
                     throw new HttpError(409,
                         'BLOCKED_POLICY: lô dưới ngưỡng hạn dùng DRAFT; cần giải quyết chứng cứ trước khi nhập.');

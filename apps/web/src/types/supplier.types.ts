@@ -4,11 +4,8 @@ export interface Supplier {
   email: string;
   phone?: string;
   address?: string;
-  status?: string;
+  status?: "ACTIVE" | "INACTIVE";
   shippingFee?: number | null;
-  minimumOrderValue?: number | null;
-  freeShippingThreshold?: number | null;
-  neverFreeShipping?: boolean;
   paymentTerms?: string | null;
 }
 

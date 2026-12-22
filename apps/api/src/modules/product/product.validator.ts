@@ -15,7 +15,10 @@ export const createProductSchema = z.object({
     sku: z.string().trim().max(100, 'SKU must be at most 100 characters.').optional().nullable(),
     description: z.string().trim().max(1000, 'Description must be at most 1000 characters.').optional().nullable(),
     price: priceSchema,
-    costPrice: z.coerce.number().min(0, 'Cost price must be greater than or equal to 0.').optional(),
+    costPrice: z.union([z.number().finite(), z.string().trim()])
+        .transform(value => String(value))
+        .pipe(z.string().regex(/^0*\d{1,14}(?:\.\d{1,4})?$/, 'Invalid cost price for Decimal(18,4).'))
+        .optional(),
     unit: unitSchema.optional(),
     isActive: z.boolean().optional(),
     requiresRecipe: z.boolean().optional(),

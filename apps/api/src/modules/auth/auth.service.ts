@@ -132,7 +132,7 @@ export const changeUserPassword = async (userId: string, input: { currentPasswor
         throw new HttpError(400, 'Mật khẩu mới phải chứa ít nhất 1 chữ hoa, 1 chữ thường, 1 số và 1 ký tự đặc biệt.');
     }
 
-    if (input.currentPassword === input.newPassword) {
+    if (input.currentPassword === trimmedNew) {
         throw new HttpError(400, 'Mật khẩu mới phải khác mật khẩu hiện tại.');
     }
 

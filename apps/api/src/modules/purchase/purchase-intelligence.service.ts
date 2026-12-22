@@ -101,8 +101,8 @@ export type SupplierCandidateEvaluation = {
     orderQuantityBase: Prisma.Decimal;
     unitPrice: Prisma.Decimal;
     subtotal: Prisma.Decimal;
-    shippingFeeApplied: Prisma.Decimal;
-    totalEstimatedCost: Prisma.Decimal;
+    shippingFeeApplied: Prisma.Decimal | null;
+    totalEstimatedCost: Prisma.Decimal | null;
     isPreferred: boolean;
     supplyConfirmed: boolean;
     supplyAvailablePacks: number | null;
@@ -527,8 +527,8 @@ export async function evaluateEligibleSuppliers(
             const subtotal = unitPrice.mul(orderQuantity).toDecimalPlaces(2);
             if (unitPrice.lte(0) || subtotal.gte('10000000000')) continue;
 
-            const shippingFee = computeShippingFee(link.supplier, subtotal);
-            const totalEstimatedCost = subtotal.add(shippingFee);
+            const shippingFee = computeShippingFee(link.supplier);
+            const totalEstimatedCost = shippingFee === null ? null : subtotal.add(shippingFee);
             const orderQuantityBase = link.conversionQuantity.mul(orderQuantity);
 
             const evidence = await currentSupplyEvidence(tx, {
@@ -617,8 +617,8 @@ export async function evaluateEligibleSuppliers(
         const subtotal = unitPrice.mul(orderQuantity).toDecimalPlaces(2);
         if (unitPrice.lte(0) || subtotal.gte('10000000000')) continue;
 
-        const shippingFee = computeShippingFee(link.supplier, subtotal);
-        const totalEstimatedCost = subtotal.add(shippingFee);
+        const shippingFee = computeShippingFee(link.supplier);
+        const totalEstimatedCost = shippingFee === null ? null : subtotal.add(shippingFee);
         const orderQuantityBase = new Prisma.Decimal(orderQuantity);
         const packsCount = orderQuantity / pack;
 
@@ -671,15 +671,8 @@ export async function evaluateEligibleSuppliers(
     };
 }
 
-function computeShippingFee(
-    supplier: { shippingFee: Prisma.Decimal | null; freeShippingThreshold: Prisma.Decimal | null; neverFreeShipping: boolean },
-    subtotal: Prisma.Decimal
-): Prisma.Decimal {
-    if (!supplier.shippingFee || supplier.shippingFee.lte(0)) return new Prisma.Decimal(0);
-    if (!supplier.neverFreeShipping && supplier.freeShippingThreshold && subtotal.gte(supplier.freeShippingThreshold)) {
-        return new Prisma.Decimal(0);
-    }
-    return supplier.shippingFee;
+function computeShippingFee(supplier: { shippingFee: Prisma.Decimal | null }): Prisma.Decimal | null {
+    return supplier.shippingFee?.gte(0) ? supplier.shippingFee : null;
 }
 
 function compareSupplierCandidates(a: SupplierCandidateEvaluation, b: SupplierCandidateEvaluation): number {
@@ -687,8 +680,12 @@ function compareSupplierCandidates(a: SupplierCandidateEvaluation, b: SupplierCa
     if (a.supplyConfirmed !== b.supplyConfirmed) return a.supplyConfirmed ? -1 : 1;
     if (a.shelfLifeRisk !== b.shelfLifeRisk) return a.shelfLifeRisk ? 1 : -1;
     // 2. Lowest total estimated cost (including MOQ rounding and shipping)
-    const costCmp = a.totalEstimatedCost.cmp(b.totalEstimatedCost);
-    if (costCmp !== 0) return costCmp;
+    if (a.totalEstimatedCost === null || b.totalEstimatedCost === null) {
+        if (a.totalEstimatedCost !== b.totalEstimatedCost) return a.totalEstimatedCost === null ? 1 : -1;
+    } else {
+        const costCmp = a.totalEstimatedCost.cmp(b.totalEstimatedCost);
+        if (costCmp !== 0) return costCmp;
+    }
     // 3. Preferred supplier flag
     if (a.isPreferred !== b.isPreferred) return a.isPreferred ? -1 : 1;
     // 4. Shortest lead time
@@ -703,7 +700,7 @@ function buildSupplierReason(
     purchaseUnit: string,
     baseQty: Prisma.Decimal,
     baseUnit: string,
-    totalCost: Prisma.Decimal,
+    totalCost: Prisma.Decimal | null,
     leadTimeDays: number,
     isPreferred: boolean,
     supplyConfirmed: boolean,
@@ -711,7 +708,8 @@ function buildSupplierReason(
 ): string {
     const parts = [
         `NCC ${supplierName}: ${packs} ${purchaseUnit} (${baseQty} ${baseUnit})`,
-        `chi phí dự kiến ${totalCost.toFixed(0)} VND`,
+        totalCost === null ? 'chưa xác nhận phí vận chuyển' :
+            `chi phí dự kiến nếu đặt riêng ${totalCost.toFixed(2)} VND`,
         `giao hàng ${leadTimeDays} ngày`
     ];
     if (isPreferred) parts.push('NCC ưu tiên');
@@ -808,6 +806,7 @@ export async function assessItemReplenishment(
 
     const missingInfo: string[] = [];
     let supplierHoldReason: string | null = null;
+    if (selected.shippingFeeApplied === null) missingInfo.push('SHIPPING_FEE');
     if (!selectedDemand.hasHistory) {
         missingInfo.push('CONSUMPTION_HISTORY');
         supplierHoldReason = 'PRELIMINARY_NO_CONSUMPTION_HISTORY';
@@ -850,6 +849,7 @@ export function groupAssessmentsBySupplier(
     assessments: readonly ItemReplenishmentAssessment[]
 ): AggregatedPrGroup[] {
     const groups = new Map<string, AggregatedPrGroup>();
+    const shippingByGroup = new Map<string, Prisma.Decimal | null>();
 
     for (const item of assessments) {
         if (item.status !== 'READY' && item.status !== 'NEEDS_ADMIN_VERIFICATION') continue;
@@ -862,6 +862,13 @@ export function groupAssessmentsBySupplier(
 
         if (!Number.isSafeInteger(qty) || qty <= 0 || qty > 2147483647)
             throw new HttpError(409, 'Số lượng nhập vượt giới hạn.', 'DRAFT_AMOUNT_INVALID');
+        if (sup) {
+            const fee = shippingByGroup.get(groupKey);
+            if (fee === undefined) shippingByGroup.set(groupKey, sup.shippingFeeApplied);
+            else if (fee !== null && (sup.shippingFeeApplied === null || !fee.eq(sup.shippingFeeApplied))) {
+                shippingByGroup.set(groupKey, null);
+            }
+        }
         let group = groups.get(groupKey);
         if (!group) {
             group = {
@@ -932,10 +939,15 @@ export function groupAssessmentsBySupplier(
         const header = group.supplierId
             ? `Đề xuất nhập hàng (${group.items.length} mặt hàng) từ NCC ${group.supplierName}.`
             : `[CẦN ADMIN XÁC MINH NCC] Đề xuất nhập hàng cho ${group.items[0]?.name ?? 'mặt hàng'}.`;
+        // PR total stays merchandise-only. Quote one shipment for the whole order.
+        const fee = shippingByGroup.get(group.groupKey);
+        const costNote = fee == null ? '' :
+            ' Phí vận chuyển dự kiến ' + fee.toFixed(0) + ' đ. Tổng dự kiến cả đơn ' +
+            group.totalAmount.add(fee).toFixed(2) + ' đ.';
         const verificationNote = group.missingInfo.length > 0
             ? ` Thiếu thông tin cần ADMIN xác minh: ${group.missingInfo.join(', ')}.`
             : '';
-        group.notes = `${header}${verificationNote}\n` +
+        group.notes = `${header}${costNote}${verificationNote}\n` +
             group.items.map(i => `- ${i.name}: ${i.notes}`).join('\n');
     }
 

@@ -16,6 +16,8 @@ interface DataTableProps<T> {
   isLoading?: boolean;
   pageSize?: number;
   caption?: string;
+  isRowExpanded?: (item: T) => boolean;
+  renderExpandedRow?: (item: T) => React.ReactNode;
 }
 
 export function DataTable<T extends { id: string | number }>({
@@ -27,6 +29,8 @@ export function DataTable<T extends { id: string | number }>({
   isLoading = false,
   pageSize = 6, // 6 items per page by default
   caption = "Danh sách dữ liệu",
+  isRowExpanded,
+  renderExpandedRow,
 }: DataTableProps<T>) {
   const [currentPage, setCurrentPage] = useState(1);
   const [previousInputs, setPreviousInputs] = useState({ searchValue, dataLength: data.length });
@@ -128,9 +132,9 @@ export function DataTable<T extends { id: string | number }>({
                 </td>
               </tr>
             ) : (
-              paginatedData.map((item, rowIdx) => (
+              paginatedData.map((item) => (
+                <React.Fragment key={item.id}>
                 <tr
-                  key={item.id || rowIdx}
                   className="hover:bg-slate-50/50 dark:hover:bg-meta-4/30 transition-colors"
                 >
                   {columns.map((col, colIdx) => (
@@ -144,6 +148,12 @@ export function DataTable<T extends { id: string | number }>({
                     </td>
                   ))}
                 </tr>
+                {renderExpandedRow && isRowExpanded?.(item) && (
+                  <tr>
+                    <td colSpan={columns.length}>{renderExpandedRow(item)}</td>
+                  </tr>
+                )}
+                </React.Fragment>
               ))
             )}
           </tbody>

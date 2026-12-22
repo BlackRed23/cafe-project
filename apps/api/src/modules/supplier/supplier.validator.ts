@@ -15,33 +15,31 @@ const supplierBaseSchema = z.object({
     name: z
         .string()
         .trim()
-        .min(1, 'Supplier name is required.')
-        .max(255, 'Supplier name must be at most 255 characters.'),
+        .min(1, 'Vui lòng nhập tên nhà cung cấp.')
+        .max(255, 'Tên nhà cung cấp tối đa 255 ký tự.').transform(value => value.replace(/\s+/g, ' ')),
     email: z
         .string()
         .trim()
-        .email('Email is invalid.')
+        .email('Email không hợp lệ.')
         .optional()
         .nullable()
         .or(z.literal('')),
-    phone: z.string().trim().max(50, 'Phone must be at most 50 characters.').optional().nullable(),
+    phone: z.string().trim().max(50, 'Số điện thoại tối đa 50 ký tự.')
+        .regex(/^$|^\+?(?=.*\d)[\d ().-]+$/, 'Số điện thoại không hợp lệ.').optional().nullable(),
     contact: z
         .string()
         .trim()
-        .max(50, 'Contact must be at most 50 characters.')
+        .max(50, 'Liên hệ tối đa 50 ký tự.')
         .optional()
         .nullable(),
     address: z
         .string()
         .trim()
-        .max(1000, 'Address must be at most 1000 characters.')
+        .max(1000, 'Địa chỉ tối đa 1000 ký tự.')
         .optional()
         .nullable(),
     status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
     shippingFee: orderCostSchema,
-    minimumOrderValue: orderCostSchema,
-    freeShippingThreshold: orderCostSchema,
-    neverFreeShipping: z.boolean().optional(),
     paymentTerms: z.string().trim().max(500, 'Điều khoản thanh toán tối đa 500 ký tự.').nullable().optional()
 });
 
@@ -52,7 +50,7 @@ export const createSupplierSchema = supplierBaseSchema;
 export const updateSupplierSchema = supplierBaseSchema
     .partial()
     .refine((data) => Object.keys(data).length > 0, {
-        message: 'At least one field is required.'
+        message: 'Vui lòng cung cấp ít nhất một trường.'
     });
 
 // ─── Supplier Product ─────────────────────────────────────────────────────────
@@ -60,30 +58,22 @@ export const updateSupplierSchema = supplierBaseSchema
 // Base object schema WITHOUT any .refine() / .superRefine().
 // This lets us safely call .partial() for the update schema.
 const supplierProductBaseSchema = z.object({
-    supplierId: z.string().trim().min(1, 'Supplier is required.'),
-    productId: z.string().trim().min(1, 'Product is required.'),
-    price: z.coerce.number().min(0, 'Price must be greater than or equal to 0.'),
+    supplierId: z.string().trim().min(1, 'Vui lòng chọn nhà cung cấp.'),
+    productId: z.string().trim().min(1, 'Vui lòng chọn mặt hàng.'),
+    price: z.number({ message: 'Giá phải là số.' }).finite().positive('Giá phải lớn hơn 0.')
+        .max(9999999999.99, 'Giá vượt giới hạn.').multipleOf(0.01, 'Giá chỉ được có tối đa 2 chữ số thập phân.'),
     termsBasis: z.literal('PURCHASE_UNIT').optional(),
     supplierSku: z.string().trim().optional().nullable(),
-    minOrderQuantity: z.coerce
-        .number()
-        .int()
-        .min(1, 'Min order quantity must be at least 1.')
-        .optional(),
-    leadTimeDays: z.preprocess(
-        value => value === null || (typeof value === 'string' && !value.trim()) ? undefined : value,
-        z.coerce.number({ message: 'Vui lòng nhập thời gian giao hàng dự kiến (số ngày).' })
-            .int('Thời gian giao hàng phải là số nguyên.')
-            .min(0, 'Thời gian giao hàng không được âm.')
-            .max(2147483647, 'Thời gian giao hàng vượt giới hạn cho phép.')
-            .optional()
-    ),
-    isPreferred: z.coerce.boolean().optional(),
+    minOrderQuantity: z.number({ message: 'MOQ phải là số.' }).int('MOQ phải là số nguyên.')
+        .min(1, 'MOQ phải lớn hơn 0.').max(2147483647, 'MOQ vượt giới hạn.').optional(),
+    leadTimeDays: z.number({ message: 'Vui lòng nhập thời gian giao hàng.' })
+        .int('Thời gian giao hàng phải là số nguyên.')
+        .min(0, 'Thời gian giao hàng không được âm.').max(365, 'Thời gian giao hàng tối đa 365 ngày.'),
+    isPreferred: z.boolean({ message: 'Trạng thái ưu tiên không hợp lệ.' }).optional(),
     // Backend derives the target from the actual inventory item.
     purchaseUnit: unitSchema.optional().nullable(),
-    conversionQuantity: z.coerce
-        .number()
-        .positive('Conversion quantity must be greater than 0.')
+    conversionQuantity: z.number({ message: 'Hệ số quy đổi phải là số.' }).finite()
+        .positive('Hệ số quy đổi phải lớn hơn 0.')
         .optional()
         .nullable(),
     conversionTargetUnit: unitSchema.optional().nullable()
@@ -140,7 +130,7 @@ const supplierProductPartialSchema = supplierProductBaseSchema.partial();
 export const updateSupplierProductSchema = supplierProductPartialSchema
     .superRefine(validateConversionFields)
     .refine((data) => Object.keys(data).length > 0, {
-        message: 'At least one field is required.'
+        message: 'Vui lòng cung cấp ít nhất một trường.'
     });
 
 // ─── Inferred types ──────────────────────────────────────────────────────────

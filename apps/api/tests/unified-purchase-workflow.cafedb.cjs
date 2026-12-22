@@ -8,7 +8,7 @@ assert.equal(process.env.NODE_ENV, 'test');
 assert.ok(process.env.CAFE_REGRESSION_PG_URL && process.env.DATABASE_URL === process.env.CAFE_REGRESSION_PG_URL);
 assert.equal(new URL(process.env.DATABASE_URL).hostname, '127.0.0.1');
 
-const { prisma, Prisma } = require('@cafe-project/database');
+const { prisma, Prisma, prepareInventoryAlert } = require('@cafe-project/database');
 const {
     createUnifiedPurchaseRequests,
     planUnifiedPurchaseRequests
@@ -82,7 +82,7 @@ test('PR-01 to PR-17 Unified Purchase Intelligence, Supplier Aggregation, Idempo
             const ing = await prisma.ingredient.create({
                 data: {
                     name: `${prefix}_${code}`, sku: `${prefix}_${code}`.toUpperCase(),
-                    baseUnit: 'g', quantity: new Prisma.Decimal(qty), reserved: new Prisma.Decimal(0),
+                    baseUnit: 'g', expiryClassification:'PERISHABLE', quantity: new Prisma.Decimal(qty), reserved: new Prisma.Decimal(0),
                     minThreshold: new Prisma.Decimal(minThreshold), costPerBaseUnit: new Prisma.Decimal(pricePerBase),
                     isActive: true
                 }
@@ -276,9 +276,45 @@ test('PR-01 to PR-17 Unified Purchase Intelligence, Supplier Aggregation, Idempo
             purchaseRequestId: sup1Pr.purchaseRequestId }, actor);
         assert.equal(mixed.order.items.length, 3);
         assert.equal(mixed.order.status, 'CREATED');
-        await assert.rejects(purchaseOrderService.confirm(mixed.order.id, {
-            requestId: randomUUID(), reason:'QA', evidenceReference:prefix, source:'ADMIN_ATTESTATION'
-        },actor), {code:'PO_EMAIL_NOT_SENT'});
+        const manual = { requestId: randomUUID(), reason:'QA', evidenceReference:prefix, source:'ADMIN_ATTESTATION' };
+        await assert.rejects(purchaseOrderService.confirm(mixed.order.id, manual, { ...actor, role:'STAFF' }), {statusCode:403});
+        await assert.rejects(purchaseOrderService.confirm(mixed.order.id, { ...manual, evidenceReference:' ' }, actor), {statusCode:400});
+        if (process.env.CAFE_TEST_SMTP !== 'loopback') {
+            const confirmed = await purchaseOrderService.confirm(mixed.order.id, manual, actor);
+            assert.equal(confirmed.order.status, 'CONFIRMED');
+            assert.equal(confirmed.order.confirmedById, actor.id);
+            assert.ok(confirmed.order.confirmedAt);
+            assert.equal((await purchaseOrderService.confirm(mixed.order.id, manual, actor)).replayed, true);
+            const pr = await prisma.purchaseRequest.findUniqueOrThrow({where:{id:sup1Pr.purchaseRequestId}});
+            assert.equal(pr.status,'SENT');
+            assert.equal(pr.emailSentAt,null);
+            const line = mixed.order.items.find(i => i.ingredientId === iC.id);
+            const receipt = {requestId:randomUUID(),items:[{purchaseOrderItemId:line.id,receivedQuantity:1,
+                batches:[{batchCode:prefix+'_no_date',quantity:1}]}]};
+            await assert.rejects(purchaseOrderService.receive(mixed.order.id,receipt,actor), {statusCode:400});
+            assert.equal(await prisma.goodsReceipt.count({where:{idempotencyKey:receipt.requestId}}),0);
+            await prisma.ingredient.update({where:{id:iC.id},data:{expiryClassification:'NON_PERISHABLE'}});
+            const partial = await purchaseOrderService.receive(mixed.order.id,receipt,actor);
+            assert.equal(partial.order.status,'PARTIALLY_RECEIVED');
+            const replay = await purchaseOrderService.receive(mixed.order.id,receipt,actor);
+            assert.equal(replay.replayed,true);
+            assert.equal(replay.isStockSafe,false);
+            const lots = await prisma.ingredientBatch.findMany({where:{ingredientId:iC.id,batchCode:prefix+'_no_date'}});
+            assert.equal(lots.length,1);
+            assert.equal(lots[0].expirationDate,null);
+            const first = await prisma.goodsReceipt.findUniqueOrThrow({where:{idempotencyKey:receipt.requestId}});
+            const a = {triggerType:'PURCHASE_RECEIVED',sourceId:first.id,actorId:admin.id};
+            await prepareInventoryAlert(prisma,'INGREDIENT',iC.id,a);
+            const { ingredientService } = require('../dist/modules/ingredient/ingredient.service');
+            const imported = await ingredientService.importStock(iC.id,{
+                requestId:randomUUID(),batchCode:prefix+'_direct',quantity:1,unitCost:80
+            },admin.id);
+            const b = {triggerType:'INGREDIENT_IMPORTED',sourceId:imported.batch.id,actorId:admin.id};
+            await prepareInventoryAlert(prisma,'INGREDIENT',iC.id,b);
+            assert.equal(await prepareInventoryAlert(prisma,'INGREDIENT',iC.id,a),false);
+            const state = await prisma.systemSetting.findUniqueOrThrow({where:{key:'agent.inventory-alert.v1.INGREDIENT.'+iC.id}});
+            assert.equal(JSON.parse(state.value).eventKey,JSON.stringify([b.triggerType,b.sourceId,b.actorId]));
+        }
         if (process.env.CAFE_TEST_SMTP === 'loopback') {
             const smtp = require('node:net').createServer(socket => {
                 socket.setEncoding('utf8');
@@ -302,11 +338,13 @@ test('PR-01 to PR-17 Unified Purchase Intelligence, Supplier Aggregation, Idempo
             let delivered = 0;
             smtp.listen(0,'127.0.0.1');
             await require('node:events').once(smtp,'listening');
+            let fixtureEmail;
             try {
                 Object.assign(process.env,{SMTP_HOST:'127.0.0.1',SMTP_PORT:String(smtp.address().port),
                     SMTP_USER:'orders@cafe.local',SMTP_PASS:randomUUID(),SMTP_FROM:'orders@cafe.local',PURCHASE_ORDER_SMTP_ENABLED:'YES'});
                 assert.equal(await prisma.purchaseOrderEmailAccount.count(),0);
-                await prisma.systemSetting.create({data:{key:'store.email',value:'orders@cafe.local'}});
+                const setting = await prisma.systemSetting.create({data:{key:'store.email',value:'orders@cafe.local'}});
+                fixtureEmail = setting.key;
                 const id = mixed.order.id;
                 const preview = await purchaseOrderService.emailPreview(id,actor);
                 assert.ok(preview.canSend,preview.blockedReason);
@@ -325,7 +363,10 @@ test('PR-01 to PR-17 Unified Purchase Intelligence, Supplier Aggregation, Idempo
                 const saved = await prisma.purchaseOrderItem.findUniqueOrThrow({where:{id:line.id}});
                 assert.equal(saved.quantityReceived,1);
                 console.log('Loopback SMTP and partial receipt replay verified',id);
-            } finally {smtp.close();}
+            } finally {
+                smtp.close();
+                if (fixtureEmail) await prisma.systemSetting.deleteMany({where:{key:fixtureEmail,value:'orders@cafe.local'}});
+            }
         }
         // PR-16 & PR-17: Approve sup2 PR -> Create PO -> Partial receipt
         await prisma.ingredient.update({ where: { id: iD.id }, data: { quantity: new Prisma.Decimal(100), rowVersion: { increment: 1 } } });
@@ -336,6 +377,17 @@ test('PR-01 to PR-17 Unified Purchase Intelligence, Supplier Aggregation, Idempo
             purchaseRequestId: sup2Pr.purchaseRequestId
         }, { id: admin.id, role: 'ADMIN' });
         assert.equal(poRes.order.status, 'CREATED');
+        await purchaseOrderService.confirm(poRes.order.id,{...manual,requestId:randomUUID()},actor);
+        await prisma.ingredient.update({where:{id:iD.id},data:{reserved:100}});
+        const receiveD = {requestId:randomUUID(),items:[{purchaseOrderItemId:poRes.order.items[0].id,
+            receivedQuantity:1,batches:[{batchCode:prefix+'_reserved',quantity:1,expirationDate:futureExpiry.toISOString()}]}]};
+        const receivedD = await purchaseOrderService.receive(poRes.order.id,receiveD,actor);
+        assert.equal(receivedD.isStockSafe,false);
+        const stockD = await prisma.ingredient.findUniqueOrThrow({where:{id:iD.id}});
+        assert.ok(stockD.quantity.gt(stockD.minThreshold));
+        assert.ok(stockD.quantity.minus(stockD.reserved).eq(stockD.minThreshold));
+        await prisma.ingredient.update({where:{id:iD.id},data:{reserved:0}});
+        assert.equal((await purchaseOrderService.receive(poRes.order.id,receiveD,actor)).isStockSafe,true);
 
         // PR-13: Reject noSupPr and verify new replenishment is allowed
         await purchaseService.reject(noSupPr.purchaseRequestId, { reason: 'Test reset' }, admin.id);

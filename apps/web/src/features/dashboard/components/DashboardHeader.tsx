@@ -21,7 +21,7 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
         </h1>
         {isStaff && (
           <p className="text-xs sm:text-sm text-[var(--admin-muted)]">
-            Theo dõi đơn hàng trong ngày, cảnh báo tồn kho và phiếu nhập chờ nhận.
+            Theo dõi đơn hàng trong ngày, cảnh báo tồn kho và đơn mua chờ nhận.
           </p>
         )}
       </div>

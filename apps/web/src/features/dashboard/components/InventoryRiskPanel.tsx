@@ -31,7 +31,7 @@ export const InventoryRiskPanel: React.FC<InventoryRiskPanelProps> = ({ snapshot
       icon: Coffee,
       metrics: [
         { label: "Món không thể pha", val: snapshot.preparedUnavailable, danger: snapshot.preparedUnavailable > 0 },
-        { label: "SP đang bán / tổng", val: `${snapshot.activeProducts}/${snapshot.totalProducts}`, danger: false },
+        { label: "Món có thể pha", val: `${snapshot.preparedReady}/${snapshot.preparedActive}`, danger: false },
       ],
       link: "/admin/products",
       linkText: "Xem công thức & SP",
@@ -56,6 +56,9 @@ export const InventoryRiskPanel: React.FC<InventoryRiskPanelProps> = ({ snapshot
             <AlertTriangle size={16} className="text-[var(--admin-accent)]" />
             Cảnh báo tồn kho hiện tại & khả năng phục vụ
           </h3>
+          <p className="text-xs text-[var(--admin-muted)]">
+            Sản phẩm đang bán trong danh mục: {snapshot.activeProducts}/{snapshot.totalProducts}
+          </p>
         </div>
         <Link
           to="/admin/purchase-requests"

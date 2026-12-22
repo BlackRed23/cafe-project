@@ -19,7 +19,96 @@ import { EmptyState } from "../../components/common/EmptyState";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { DataTable } from "../../components/admin/DataTable";
 import { useAuth } from "../../contexts/AuthContext";
-import { Plus, Edit2, Trash2, Coffee, RefreshCw, Pause } from "lucide-react";
+import { Plus, Edit2, Trash2, RefreshCw, Pause, ChevronRight, ChevronDown } from "lucide-react";
+import { recipesApi } from "../../api/recipes.api";
+import type { Recipe, RecipeIngredientItem } from "../../types/recipe.types";
+
+type RecipeDetail = Recipe | "loading" | "empty" | "denied" | "error";
+type PendingRecipes = Map<string, Promise<void>>;
+
+function RecipeIngredients({ productId, pending, availability }: {
+  productId: string;
+  pending: PendingRecipes;
+  availability: Product["ingredientAvailability"];
+}) {
+  const [detail, setDetail] = useState<RecipeDetail>("loading");
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    async function load() {
+      try {
+        const recipe = await recipesApi.getActiveRecipe(productId);
+        if (current) setDetail(recipe.productId === productId && recipe.isActive ? recipe : "error");
+      } catch (error) {
+        if (!current) return;
+        // The client rejects successful null responses as well as malformed recipes.
+        if (error instanceof Error && error.message === "Recipe response not confirmed") {
+          const versions = await recipesApi.getRecipesByProduct(productId);
+          if (current) setDetail(versions.every(v => v.productId === productId && v.isActive === false) ? "empty" : "error");
+          return;
+        }
+        throw error;
+      }
+    }
+
+    // Wait for a previous mount's request without reusing its possibly stale result.
+    const request = Promise.resolve(pending.get(productId))
+      .then(() => current ? load() : undefined)
+      .catch((error) => {
+        const status = error?.response?.status;
+        if (current) setDetail(status === 401 || status === 403 ? "denied" : "error");
+      })
+      .finally(() => {
+        if (pending.get(productId) === request) pending.delete(productId);
+      });
+    pending.set(productId, request);
+    return () => { current = false; };
+  }, [productId, pending, attempt]);
+
+  const statuses = typeof detail === "object" && availability && availability.recipeId === detail.id
+    ? new Map(availability.items.map(item => [item.ingredientId, item.status] as const))
+    : null;
+
+  return (
+    <section className="product-ingredients" aria-live="polite">
+      <strong>Nguyên liệu trong công thức</strong>
+      {detail === "loading" && <p>Đang tải công thức…</p>}
+      {detail === "empty" && <p>Chưa có công thức đang áp dụng.</p>}
+      {(detail === "error" || detail === "denied") && (
+        <p>
+          {detail === "denied" ? "Không có quyền truy cập." : "Không thể tải công thức."}{" "}
+          <button type="button" className="underline" onClick={() => {
+            setDetail("loading");
+            setAttempt(value => value + 1);
+          }}>Thử lại</button>
+        </p>
+      )}
+      {typeof detail === "object" && (
+        <>
+          <p>Sản lượng công thức: {detail.yieldQuantity}. Tình trạng tính cho 1 sản phẩm.</p>
+          {!detail.ingredients.length ? <p>Công thức không có nguyên liệu.</p> : (
+            <ul>
+              {detail.ingredients.map((item: RecipeIngredientItem) => {
+                const status = statuses?.get(item.ingredientId) ?? "UNKNOWN";
+                return (
+                  <li key={item.id ?? item.ingredientId}>
+                    <span>{item.ingredientName || item.ingredientSku || item.ingredientId}</span>
+                    <span className="text-right tabular-nums">{item.quantity}</span>
+                    <span>{item.unit}</span>
+                    <span data-status={status}>
+                      {status === "SUFFICIENT" ? "Đủ để pha chế" : status === "INSUFFICIENT" ? "Thiếu nguyên liệu" : "Chưa xác định"}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
 
 type AdminProductView = "products" | "recipes";
 
@@ -27,16 +116,30 @@ export const AdminProductsPage: React.FC<{ view?: AdminProductView }> = ({ view 
   <LegacyAdminProductsPage view={view} />
 );
 
+const saleStates = ["AVAILABLE", "TEMPORARILY_UNAVAILABLE", "INACTIVE", "PENDING_DELETE"] as const;
+type SaleState = typeof saleStates[number];
+
+const saleState = (product: Product): SaleState => {
+  if (product.saleStatus && saleStates.includes(product.saleStatus)) return product.saleStatus;
+  if (product.pendingDeleteUntil) return "PENDING_DELETE";
+  if (product.deletedAt || product.isActive === false || product.is_active === false) return "INACTIVE";
+  return isProductOutOfStock(product) ? "TEMPORARILY_UNAVAILABLE" : "AVAILABLE";
+};
+
 const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view }) => {
   const navigate = useNavigate();
   const isRecipeView = view === "recipes";
   const { isStaff } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
+  const [categoryError, setCategoryError] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
   const [recipeProduct, setRecipeProduct] = useState<Product | null>(null);
   const [recipeBusy, setRecipeBusy] = useState(false);
+  const recipeChanged = useRef(false);
+  const [expanded, setExpanded] = useState(() => new Set<string>());
+  const [pendingRecipes] = useState<PendingRecipes>(() => new Map());
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "TEMPORARY" | "INACTIVE" | "PENDING_DELETE">("ALL");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | SaleState>("ALL");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
   const [productGroup, setProductGroup] = useState<"PACKAGED" | "PREPARED">(() =>
     isRecipeView || new URLSearchParams(window.location.search).get("group") === "PREPARED" ? "PREPARED" : "PACKAGED");
@@ -65,11 +168,12 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
       setError(null);
       const [productsData, categoriesData] = await Promise.all([
         productsApi.getProducts({ includeInactive: true }),
-        categoriesApi.getCategories({ kind: "PRODUCT" }).catch(() => [] as Category[])
+        categoriesApi.getCategories({ kind: "PRODUCT" }).catch(() => null)
       ]);
       setProducts(productsData);
       setStale(false);
-      setCategories(categoriesData.filter((c) => !c.kind || c.kind === "PRODUCT"));
+      setCategoryError(categoriesData === null);
+      if (categoriesData !== null) setCategories(categoriesData.filter((c) => !c.kind || c.kind === "PRODUCT"));
     } catch (err) {
       setError(productFailure(err, "read").message);
     } finally {
@@ -167,26 +271,21 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
   const preparedProducts = products.filter(p => p.requiresRecipe === true);
   const unclassifiedProducts = products.filter(p => p.requiresRecipe !== true && p.requiresRecipe !== false);
   // Preserve unclassified products in the ADMIN list without marking them as finished stock.
-  const visibleProducts = isRecipeView || productGroup === "PREPARED"
+  const showRecipes = isRecipeView || productGroup === "PREPARED";
+  const visibleProducts = showRecipes
     ? preparedProducts
     : [...packagedProducts, ...unclassifiedProducts];
-  const activeProducts = visibleProducts.filter(p => !isProductOutOfStock(p));
-  const temporaryProducts = visibleProducts.filter(p => p.isActive !== false && !p.pendingDeleteUntil && isProductOutOfStock(p));
-  const inactiveProducts = visibleProducts.filter(p => p.isActive === false && !p.pendingDeleteUntil);
-  const pendingDeleteProducts = visibleProducts.filter(p => !!p.pendingDeleteUntil);
+  const counts: Record<SaleState, number> = {
+    AVAILABLE: 0, TEMPORARILY_UNAVAILABLE: 0, INACTIVE: 0, PENDING_DELETE: 0,
+  };
+  for (const product of visibleProducts) counts[saleState(product)]++;
 
   const filteredProducts = visibleProducts.filter((p) => {
-    if (statusFilter === "ACTIVE" && isProductOutOfStock(p)) return false;
-    if (statusFilter === "TEMPORARY" && (p.isActive === false || !!p.pendingDeleteUntil || !isProductOutOfStock(p))) return false;
-    if (statusFilter === "INACTIVE" && (p.isActive !== false || !!p.pendingDeleteUntil)) return false;
-    if (statusFilter === "PENDING_DELETE" && !p.pendingDeleteUntil) return false;
+    if (statusFilter !== "ALL" && saleState(p) !== statusFilter) return false;
     if (categoryFilter !== "ALL" && p.categoryId !== categoryFilter && p.category_id !== categoryFilter) return false;
     if (search.trim() && !`${p.name} ${p.sku ?? ""}`.toLocaleLowerCase("vi").includes(search.trim().toLocaleLowerCase("vi"))) return false;
     return true;
-  }).sort((a, b) => {
-    const rank = (p: Product) => p.pendingDeleteUntil ? 3 : p.isActive === false ? 2 : isProductOutOfStock(p) ? 1 : 0;
-    return rank(a) - rank(b);
-  });
+  }).sort((a, b) => saleStates.indexOf(saleState(a)) - saleStates.indexOf(saleState(b)));
 
   if (isLoading) {
     return (
@@ -196,7 +295,27 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
     );
   }
 
+  const expandable = !isRecipeView && productGroup === "PREPARED";
   const columns = [
+    ...(expandable ? [{
+      header: "",
+      className: "product-expand-cell",
+      render: (product: Product) => {
+        if (product.requiresRecipe !== true) return null;
+        const open = expanded.has(product.id);
+        return (
+          <button type="button" aria-expanded={open}
+            aria-label={`${open ? "Thu gọn" : "Xem"} nguyên liệu của ${product.name}`}
+            onClick={() => setExpanded(previous => {
+              const next = new Set(previous);
+              if (!next.delete(product.id)) next.add(product.id);
+              return next;
+            })}>
+            {open ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
+          </button>
+        );
+      },
+    }] : []),
     {
       header: "Ảnh",
       render: (product: Product) => {
@@ -219,6 +338,9 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
         <div>
           <p className="font-semibold text-slate-800">{product.name}</p>
           <p className="product-help">{product.sku || "Chưa có mã SKU"}</p>
+          {product.requiresRecipe == null && (
+            <span className="product-classification" data-review="pending">Chưa phân loại</span>
+          )}
           {product.description && (
             <p className="text-xs text-slate-400 truncate max-w-[180px] mt-0.5">
               {product.description}
@@ -247,33 +369,34 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
         <span className="text-slate-500 text-xs">{product.unit || "hộp"}</span>
       ),
     },
-    {
+    ...(showRecipes ? [{
       header: "Công thức",
-      render: (product: Product) => <span className="product-classification" data-review={product.requiresRecipe === null || product.requiresRecipe === undefined ? 'pending' : 'reviewed'}>{product.requiresRecipe === true ? 'Cần công thức' : product.requiresRecipe === false ? 'Không cần công thức' : 'Chưa đánh giá'}</span>,
-    },
+      render: () => <span className="product-classification">Cần công thức</span>,
+    }] : []),
     {
       header: "Trạng thái",
       render: (product: Product) => {
-        if (product.pendingDeleteUntil) {
-          const daysLeft = Math.ceil((new Date(product.pendingDeleteUntil).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+        const status = saleState(product);
+        if (status === "PENDING_DELETE") {
+          const daysLeft = product.pendingDeleteUntil ? Math.ceil((new Date(product.pendingDeleteUntil).getTime() - Date.now()) / (1000 * 60 * 60 * 24)) : null;
           return (
             <div className="flex flex-col gap-1">
               <span className="inline-flex w-fit items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-50 border border-rose-100 text-rose-700">
                 Chờ xoá
               </span>
               <span className="text-[10px] text-slate-500">
-                {daysLeft > 0 ? `Còn ${daysLeft} ngày` : 'Đã hết thời hạn chờ'}
+                {daysLeft === null ? null : daysLeft > 0 ? `Còn ${daysLeft} ngày` : 'Đã hết thời hạn chờ'}
               </span>
             </div>
           );
         }
-        if (product.isActive !== false && isProductOutOfStock(product)) return (
+        if (status === "TEMPORARILY_UNAVAILABLE") return (
           <div className="flex flex-col gap-1">
             <span className="inline-flex w-fit items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">Tạm ngưng bán</span>
             <span className="max-w-48 text-xs text-[var(--admin-muted)]">{saleUnavailableMessage(product)}</span>
           </div>
         );
-        return product.isActive !== false ? (
+        return status === "AVAILABLE" ? (
           <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 border border-emerald-100 text-emerald-700">
             ● Đang bán
           </span>
@@ -347,7 +470,10 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
     <>
     <div className="product-workspace flex flex-col gap-6">
       <div className="product-heading">
-        <div><p className="product-eyebrow">COFFEE INV / Danh mục kinh doanh</p><h1>{isRecipeView ? "Thực đơn pha chế" : "Quản lý sản phẩm"}</h1><p>{isRecipeView ? "Các món cần công thức và định lượng. Chọn Công thức để xem hoặc quản lý phiên bản." : "Thông tin rõ ràng. Hương vị nhất quán."}</p></div>
+        <div>
+          <h1>{isRecipeView ? "Thực đơn pha chế" : "Quản lý sản phẩm"}</h1>
+          {isRecipeView && <p>Các món cần công thức và định lượng. Chọn Công thức để xem hoặc quản lý phiên bản.</p>}
+        </div>
         <Button variant="outline" onClick={fetchData} disabled={isDeleting || isDeactivating || isCheckingDeletion || !!busyId}><RefreshCw size={16} /> Tải lại</Button>
       </div>
       {!isRecipeView && (
@@ -362,6 +488,7 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
               role="tab"
               aria-selected={productGroup === group.key}
               onClick={() => {
+                if (group.key !== productGroup) setExpanded(new Set());
                 setProductGroup(group.key);
                 navigate(`/admin/products?group=${group.key}`, { replace: true });
                 setStatusFilter("ALL");
@@ -379,16 +506,6 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
       )}
       {/* Page action bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <Coffee size={16} className="text-amber-800" />
-          <span className="text-sm font-semibold text-slate-600">
-            {isRecipeView
-                ? String(visibleProducts.length) + " món cần công thức"
-                : productGroup === "PACKAGED"
-                  ? packagedProducts.length + " sản phẩm đóng gói · " + unclassifiedProducts.length + " chưa phân loại"
-                  : preparedProducts.length + " sản phẩm pha chế"}
-          </span>
-        </div>
         {!isStaff && !isRecipeView && (
           <Link to="/admin/products/create">
             <Button className="flex items-center gap-1.5 w-full sm:w-auto">
@@ -411,7 +528,7 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
         <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
           <div className="flex flex-col lg:flex-row lg:items-center gap-4">
             <div className="flex overflow-x-auto space-x-1 bg-slate-100 p-1 rounded-xl scrollbar-hide">
-              {(["ALL", "ACTIVE", "TEMPORARY", "INACTIVE", "PENDING_DELETE"] as const).map((status) => (
+              {(["ALL", ...saleStates] as const).map((status) => (
                 <button
                   key={status}
                   aria-pressed={statusFilter === status}
@@ -423,10 +540,10 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
                   }`}
                 >
                   {status === "ALL" && `Tất cả (${visibleProducts.length})`}
-                  {status === "ACTIVE" && `Đang bán (${activeProducts.length})`}
-                  {status === "TEMPORARY" && `Tạm ngưng (${temporaryProducts.length})`}
-                  {status === "INACTIVE" && `Ngưng bán (${inactiveProducts.length})`}
-                  {status === "PENDING_DELETE" && `Chờ xoá (${pendingDeleteProducts.length})`}
+                  {status === "AVAILABLE" && `Đang bán (${counts[status]})`}
+                  {status === "TEMPORARILY_UNAVAILABLE" && `Tạm ngưng (${counts[status]})`}
+                  {status === "INACTIVE" && `Ngưng bán (${counts[status]})`}
+                  {status === "PENDING_DELETE" && `Chờ xoá (${counts[status]})`}
                 </button>
               ))}
             </div>
@@ -442,6 +559,7 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
               </select>
+              {categoryError && <p role="alert" className="product-help">Không tải được danh mục. Hãy bấm Tải lại.</p>}
             </div>
           </div>
         </div>
@@ -459,6 +577,11 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
           key={isRecipeView ? "recipes" : productGroup}
           columns={columns}
           data={filteredProducts}
+          isRowExpanded={product => expandable && product.requiresRecipe === true && expanded.has(product.id) && recipeProduct?.id !== product.id}
+          renderExpandedRow={product => (
+            <RecipeIngredients productId={product.id} pending={pendingRecipes}
+              availability={stale ? null : product.ingredientAvailability} />
+          )}
           caption={isRecipeView || productGroup === "PREPARED"
             ? "Sản phẩm pha chế · định lượng và công thức"
             : "Sản phẩm đóng gói và chưa phân loại · danh sách sản phẩm"}
@@ -468,7 +591,14 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
         />
       )}
 
-      <Modal isOpen={!!recipeProduct && recipeProduct.requiresRecipe === true} onClose={() => { if (!recipeBusy) setRecipeProduct(null); }} title={`Công thức · ${recipeProduct?.name ?? ''}`} size="xl">
+      <Modal isOpen={!!recipeProduct && recipeProduct.requiresRecipe === true} onClose={() => {
+        if (recipeBusy) return;
+        setRecipeProduct(null);
+        if (recipeChanged.current) {
+          recipeChanged.current = false;
+          void fetchData();
+        }
+      }} title={`Công thức · ${recipeProduct?.name ?? ''}`} size="xl">
         {recipeProduct && recipeProduct.requiresRecipe === true && (
           <RecipeManager
             key={recipeProduct.id}
@@ -476,7 +606,10 @@ const LegacyAdminProductsPage: React.FC<{ view: AdminProductView }> = ({ view })
             productName={recipeProduct.name}
             requiresRecipe={recipeProduct.requiresRecipe}
             onBusyChange={setRecipeBusy}
-            onChanged={() => setStale(true)}
+            onChanged={() => {
+              recipeChanged.current = true;
+              setStale(true);
+            }}
           />
         )}
       </Modal>

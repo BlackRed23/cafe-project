@@ -11,7 +11,7 @@ import {
     roundQty3,
     toDecimal
 } from '../../common/ingredient-cost.utils';
-import { convertToBaseQuantity } from '../../common/unit-conversion';
+import { convertToBaseQuantity, getUnitConversionFactor } from '../../common/unit-conversion';
 import { scanCommittedBusinessEvent } from '../agent/agent.client';
 import { recalculateCostsForIngredient } from '../recipe/recipe.service';
 import {
@@ -40,10 +40,12 @@ export const toIngredientDto = (ingredient: IngredientRecord) => {
     const qty = toDecimal(ingredient.quantity);
     const reserved = toDecimal(ingredient.reserved);
     const now = new Date();
-    const expired = (ingredient.batches ?? []).reduce((sum, batch) =>
-        isIngredientBatchUsable(batch, now) ? sum : sum.add(batch.quantityRemaining),
-        new Prisma.Decimal(0));
-    const available = roundQty3(Prisma.Decimal.max(0, qty.sub(expired).sub(reserved)));
+    const lots = (ingredient.batches ?? []).filter(b => b.quantityRemaining.gt(0));
+    const lotQuantity = lots.reduce((sum, b) => sum.add(b.quantityRemaining), new Prisma.Decimal(0));
+    const usable = lots.reduce((sum, b) => isIngredientBatchUsable(b, now)
+        ? sum.add(b.quantityRemaining) : sum, new Prisma.Decimal(0));
+    const stockValid = qty.equals(lotQuantity) && reserved.gte(0) && reserved.lte(usable);
+    const available = roundQty3(Prisma.Decimal.max(0, Prisma.Decimal.min(qty, usable).sub(Prisma.Decimal.max(0, reserved))));
     const minThreshold = toDecimal(ingredient.minThreshold);
     const costPerBaseUnit = toDecimal(ingredient.costPerBaseUnit);
 
@@ -68,13 +70,11 @@ export const toIngredientDto = (ingredient: IngredientRecord) => {
         };
     });
 
-    const batchStockValue = (ingredient.batches ?? []).reduce(
+    const batchStockValue = lots.reduce(
         (sum, b) => sum.add(toDecimal(b.quantityRemaining).mul(toDecimal(b.unitCost))),
         new Prisma.Decimal(0)
     );
-    const stockValue = (ingredient.batches && ingredient.batches.length > 0)
-        ? roundMoney2(batchStockValue)
-        : roundMoney2(qty.mul(costPerBaseUnit));
+    const stockValue = roundMoney2(batchStockValue);
 
     return {
         id: ingredient.id,
@@ -86,7 +86,9 @@ export const toIngredientDto = (ingredient: IngredientRecord) => {
         costPerBaseUnit: Number(costPerBaseUnit),
         quantity: Number(qty),
         physicalQuantity: Number(qty),
-        usableQuantity: Number(Prisma.Decimal.max(0, qty.sub(expired))),
+        lotQuantity: Number(lotQuantity),
+        stockValid,
+        usableQuantity: Number(usable),
         reserved: Number(reserved),
         availableQuantity: Number(available),
         minThreshold: Number(minThreshold),
@@ -272,6 +274,13 @@ export const ingredientService = {
                 input.costPerBaseUnit !== undefined &&
                 !roundCost4(toDecimal(input.costPerBaseUnit)).equals(toDecimal(existing.costPerBaseUnit));
 
+            if (costChanged && await tx.ingredient.findFirst({
+                where: { id, OR: [{ quantity: { not: 0 } }, { reserved: { not: 0 } },
+                    { batches: { some: {} } }, { transactions: { some: {} } },
+                    { purchaseItems: { some: {} } }, { stockCountItems: { some: {} } }] },
+                select: { id: true }
+            })) throw new HttpError(409, 'Giá vốn đã được quản lý qua nhập kho.');
+
             const validatedCategoryId =
                 input.categoryId !== undefined
                     ? await ensureIngredientCategory(input.categoryId, tx)
@@ -284,8 +293,8 @@ export const ingredientService = {
                     ...(input.name !== undefined ? { name: input.name.trim() } : {}),
                     ...(validatedCategoryId !== undefined ? { categoryId: validatedCategoryId } : {}),
                     ...(input.baseUnit !== undefined ? { baseUnit: input.baseUnit.trim() } : {}),
-                    ...(input.costPerBaseUnit !== undefined
-                        ? { costPerBaseUnit: roundCost4(toDecimal(input.costPerBaseUnit)) }
+                    ...(costChanged
+                        ? { costPerBaseUnit: roundCost4(toDecimal(input.costPerBaseUnit!)) }
                         : {}),
                     ...(input.minThreshold !== undefined
                         ? { minThreshold: roundQty3(toDecimal(input.minThreshold)) }
@@ -348,11 +357,14 @@ export const ingredientService = {
             }
 
             const inputUnit = input.unit?.trim() || ingredient.baseUnit;
-            const importQtyBase = convertToBaseQuantity(input.quantity, inputUnit, ingredient.baseUnit);
+            const importQtyBase = toDecimal(input.quantity).mul(getUnitConversionFactor(inputUnit, ingredient.baseUnit));
+            if (importQtyBase.decimalPlaces() > 3) {
+                throw new HttpError(400, 'Số lượng sau quy đổi vượt 3 chữ số thập phân.');
+            }
             // A valid input unit can still overflow DECIMAL(14,3) after kg/l to g/ml
             // conversion, or when added to the existing physical balance.
             const physicalLimit = new Prisma.Decimal('99999999999.999');
-            if (importQtyBase.gt(physicalLimit) || ingredient.quantity.add(importQtyBase).gt(physicalLimit)) {
+            if (importQtyBase.lte(0) || importQtyBase.gt(physicalLimit) || ingredient.quantity.add(importQtyBase).gt(physicalLimit)) {
                 throw new HttpError(400, 'Số lượng sau quy đổi vượt giới hạn lưu trữ tồn kho.');
             }
 
@@ -363,19 +375,20 @@ export const ingredientService = {
                 throw new HttpError(400, 'PERISHABLE ingredient requires an explicit valid expirationDate.');
             }
 
-            let unitCostPerBase: Prisma.Decimal;
-            let totalCostMoney: Prisma.Decimal;
+            if ((input.unitCost === undefined) === (input.totalCost === undefined)) {
+                throw new HttpError(400, 'Nhập đơn giá hoặc tổng tiền.');
+            }
+            let actualCost: Prisma.Decimal;
 
             if (input.totalCost !== undefined) {
-                totalCostMoney = roundMoney2(toDecimal(input.totalCost));
-                unitCostPerBase = roundCost4(totalCostMoney.div(importQtyBase));
+                actualCost = toDecimal(input.totalCost);
             } else {
                 // input.unitCost là đơn giá theo đơn vị nhập (inputUnit)
-                const costPerInputUnit = toDecimal(input.unitCost ?? 0);
-                const totalRaw = costPerInputUnit.mul(toDecimal(input.quantity));
-                totalCostMoney = roundMoney2(totalRaw);
-                unitCostPerBase = roundCost4(totalRaw.div(importQtyBase));
+                const costPerInputUnit = toDecimal(input.unitCost!);
+                actualCost = costPerInputUnit.mul(toDecimal(input.quantity));
             }
+            const totalCostMoney = roundMoney2(actualCost);
+            const unitCostPerBase = roundCost4(actualCost.div(importQtyBase));
 
             let expirationDate: Date | null = null;
             if (input.expirationDate) {
@@ -387,56 +400,56 @@ export const ingredientService = {
                     calendarDay.toISOString().slice(0, 10) !== datePart) {
                     throw new HttpError(400, 'Ngày hết hạn của lô nguyên liệu không hợp lệ.');
                 }
-            } else if (ingredient.shelfLifeDays) {
-                expirationDate = new Date();
-                expirationDate.setDate(expirationDate.getDate() + ingredient.shelfLifeDays);
+            }
+            if (unitCostPerBase.gte('1e14') || totalCostMoney.gte('1e12')) {
+                throw new HttpError(400, 'Chi phí nhập vượt giới hạn lưu trữ.');
             }
 
             // Idempotency is enforced by the persisted unique ledger key under the
-            // Ingredient row lock. Existing clients can continue without requestId;
-            // new callers should send one stable UUID per physical receipt.
-            const requestKey = input.requestId ? `ingredient-import:${input.requestId}` : null;
-            if (requestKey) {
-                const previous = await tx.inventoryTransaction.findUnique({
-                    where: { idempotencyKey: requestKey },
-                    include: { batch: true }
-                });
-                if (previous) {
-                    const original = previous.batch;
-                    const samePayload = previous.type === InventoryTransactionType.IMPORT &&
-                        previous.ingredientId === ingredient.id && previous.performedBy === userId &&
-                        previous.referenceType === 'ManualImport' && previous.referenceId === original?.id &&
-                        previous.quantity.equals(importQtyBase) && previous.unitCost.equals(unitCostPerBase) &&
-                        previous.totalCost.equals(totalCostMoney) &&
-                        original?.receivedQty?.equals(roundQty3(toDecimal(input.quantity))) &&
-                        original.receivedUnit === inputUnit &&
-                        original.supplierId === (input.supplierId || null) &&
-                        original.note === (input.note?.trim() || null) &&
-                        (!input.batchCode || original.batchCode === input.batchCode.trim()) &&
-                        (!input.expirationDate || original.expirationDate?.getTime() === expirationDate?.getTime());
-                    if (!samePayload) {
-                        throw new HttpError(409, 'Mã yêu cầu nhập kho đã được sử dụng với nội dung hoặc người thực hiện khác.');
-                    }
-                    return {
-                        ingredient: toIngredientDto(ingredient),
-                        batch: {
-                            id: original.id,
-                            batchCode: original.batchCode,
-                            importedQuantityBase: Number(importQtyBase),
-                            unitCostPerBase: Number(unitCostPerBase),
-                            totalCost: Number(totalCostMoney)
-                        },
-                        recalculatedProductCount: 0,
-                        replayed: true
-                    };
+            // Ingredient row lock. One stable UUID identifies each physical receipt.
+            const requestKey = `ingredient-import:${input.requestId}`;
+            const previous = await tx.inventoryTransaction.findUnique({
+                where: { idempotencyKey: requestKey },
+                include: { batch: true }
+            });
+            if (previous) {
+                const original = previous.batch;
+                const samePayload = previous.type === InventoryTransactionType.IMPORT &&
+                    previous.ingredientId === ingredient.id && previous.performedBy === userId &&
+                    previous.referenceType === 'ManualImport' && previous.referenceId === original?.id &&
+                    previous.quantity.equals(importQtyBase) && previous.unitCost.equals(unitCostPerBase) &&
+                    previous.totalCost.equals(totalCostMoney) &&
+                    original?.receivedQty?.equals(roundQty3(toDecimal(input.quantity))) &&
+                    original.receivedUnit === inputUnit &&
+                    original.supplierId === (input.supplierId || null) &&
+                    original.note === (input.note?.trim() || null) &&
+                    (!input.batchCode || original.batchCode === input.batchCode.trim()) &&
+                    original.expirationDate?.getTime() === expirationDate?.getTime();
+                if (!samePayload) {
+                    throw new HttpError(409, 'Mã yêu cầu nhập kho đã được sử dụng với nội dung hoặc người thực hiện khác.');
                 }
+                return {
+                    ingredient: toIngredientDto(ingredient),
+                    batch: {
+                        id: original.id,
+                        batchCode: original.batchCode,
+                        importedQuantityBase: Number(importQtyBase),
+                        unitCostPerBase: Number(unitCostPerBase),
+                        totalCost: Number(totalCostMoney)
+                    },
+                    recalculatedProductCount: 0,
+                    replayed: true
+                };
             }
 
+            if (expirationDate && expirationDate.getTime() <= Date.now()) {
+                throw new HttpError(400, 'Lô nhập đã hết hạn.');
+            }
             const newMovingAvgCost = calculateMovingAverageCost(
                 ingredient.quantity,
                 ingredient.costPerBaseUnit,
                 importQtyBase,
-                unitCostPerBase
+                actualCost.div(importQtyBase)
             );
 
             const batchCode =

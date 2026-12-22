@@ -22,7 +22,7 @@ import { ErrorState } from "../../components/common/ErrorState";
 import { ingredientPatch, ingredientError, availableStock } from "../../features/ingredients/ingredientFeedback";
 import { knownAgentReasonText, purchasingConditionText, runStatusLabel } from "../../features/agent/agentWorkspace.presentation";
 import "../../features/ingredients/ingredients.css";
-import { lotError, lotImportExpiryError } from "../../features/inventory/lotFeedback";
+import { lotExpiryDate, qualityLabels, lotError, lotImportExpiryError, minReceiptDay, receiptExpiry } from "../../features/inventory/lotFeedback";
 import { useRef } from "react";
 import { useToast } from "../../contexts/ToastContext";
 import { useAuth } from "../../contexts/AuthContext";
@@ -351,7 +351,7 @@ export const AdminIngredientsPage: React.FC = () => {
     e.preventDefault();
     if (submitLock.current || !isAdmin) return;
     setFormError("");
-    if (!name.trim() || !baseUnit.trim() || !Number.isFinite(Number(costPerBaseUnit)) || Number(costPerBaseUnit) < 0 || !Number.isFinite(Number(minThreshold)) || Number(minThreshold) < 0 || (shelfLifeDays && (!Number.isInteger(Number(shelfLifeDays)) || Number(shelfLifeDays) <= 0))) {
+    if (!name.trim() || !baseUnit.trim() || !costPerBaseUnit.trim() || !Number.isFinite(Number(costPerBaseUnit)) || Number(costPerBaseUnit) < 0 || !Number.isFinite(Number(minThreshold)) || Number(minThreshold) < 0 || (shelfLifeDays && (!Number.isInteger(Number(shelfLifeDays)) || Number(shelfLifeDays) <= 0))) {
       setFormError("Kiểm tra tên, đơn vị, giá vốn và ngưỡng không âm; hạn bảo quản phải là số nguyên dương.");
       return;
     }
@@ -364,7 +364,7 @@ export const AdminIngredientsPage: React.FC = () => {
         name: name.trim(),
         sku: sku.trim() || undefined,
         baseUnit: baseUnit.trim() || "g",
-        costPerBaseUnit: Number(costPerBaseUnit) || 0,
+        costPerBaseUnit: editingIng ? editingIng.costPerBaseUnit : Number(costPerBaseUnit),
         minThreshold: Number(minThreshold) || 0,
         shelfLifeDays: shelfLifeDays ? Number(shelfLifeDays) : null,
       };
@@ -404,7 +404,7 @@ export const AdminIngredientsPage: React.FC = () => {
     e.preventDefault();
     if (!importTarget || submitLock.current) return;
     const expiryError = lotImportExpiryError(importTarget, importExpiry);
-    if (expiryError) { toast.error(expiryError); return; }
+    if (!importIntent.current && expiryError) { toast.error(expiryError); return; }
     const qty = Number(importQty);
     const cost = Number(importCostVal);
     if (!Number.isFinite(qty) || qty <= 0) {
@@ -426,7 +426,7 @@ export const AdminIngredientsPage: React.FC = () => {
     const conversionNote=packaged?"Quy cách: 1 "+chosenUnit+" = "+factor+" "+importTarget.baseUnit+"; "+qty+" "+chosenUnit+" = "+baseQuantity+" "+importTarget.baseUnit+".":"";
     const fullNote=[conversionNote,importNote.trim()].filter(Boolean).join(" | ");
     if(fullNote.length>1000){toast.error("Ghi chú và quy cách vượt 1000 ký tự.");return;}
-    const convertedCost=packaged&&importCostMode==="unitCost"?cost*qty:cost;
+    const convertedCost=packaged&&importCostMode==="unitCost"?Number((cost*qty).toFixed(2)):cost;
     if(!Number.isFinite(convertedCost)||convertedCost<0){toast.error("Chi phí quy đổi không hợp lệ.");return;}
     submitLock.current = true;
     setSubmittingImport(true);
@@ -437,7 +437,7 @@ export const AdminIngredientsPage: React.FC = () => {
         unit: packaged?importTarget.baseUnit:chosenUnit,
         ...(packaged?{totalCost:convertedCost}:importCostMode==="totalCost"?{totalCost:cost}:{unitCost:cost}),
         batchCode: importBatchCode.trim() || undefined,
-        expirationDate: importExpiry || undefined,
+        expirationDate: importExpiry ? receiptExpiry(importExpiry) : undefined,
         note: fullNote || undefined,
       };
       importIntent.current ??= { ingredientId: importTarget.id, payload };
@@ -445,15 +445,15 @@ export const AdminIngredientsPage: React.FC = () => {
       if (!res.batch?.id) throw new Error('Unconfirmed inventory receipt');
       importIntent.current = null;
       setImportUncertain(false);
-      toast.success(
-        `Đã nhập kho ${res.batch.importedQuantityBase} ${importTarget.baseUnit}. Đã cập nhật giá vốn cho ${res.recalculatedProductCount} món.`
+      toast.success(res.replayed ? "Phiếu đã được ghi nhận. Không nhập kho lần nữa." :
+        `Đã nhập kho ${res.batch.importedQuantityBase.toLocaleString("vi-VN")} ${importTarget.baseUnit}. Đã cập nhật giá vốn cho ${res.recalculatedProductCount} món.`
       );
       setImportTarget(null);
       await loadData();
     } catch (err) {
       toast.error(lotError(err));
       const status = (err as { response?: { status?: number } })?.response?.status;
-      if (!status || status >= 500 || status === 408) {
+      if (!status || status >= 500 || status === 408 || status === 429) {
         setImportUncertain(true);
       } else {
         importIntent.current = null;
@@ -541,7 +541,10 @@ export const AdminIngredientsPage: React.FC = () => {
                       đ / {ing.baseUnit}
                     </td>
                     <td className="py-3.5 px-4 text-right font-bold text-emerald-700">
-                      {formatCurrency(ing.stockValue)}
+                      {ing.stockValid === false && !ing.lotQuantity ? "—" : formatCurrency(ing.stockValue)}
+                      {ing.stockValid === false && <p className="text-xs font-medium text-[var(--admin-ink)]">
+                        Cần đối chiếu · Tồn tổng {ing.quantity.toLocaleString("vi-VN")} · Tồn lô {ing.lotQuantity?.toLocaleString("vi-VN")} · Giữ chỗ {ing.reserved.toLocaleString("vi-VN")} {ing.baseUnit}
+                      </p>}
                     </td>
                     <td className="py-3.5 px-4 text-center">
                       {ing.status === "OUT_OF_STOCK" ? (
@@ -620,28 +623,29 @@ export const AdminIngredientsPage: React.FC = () => {
     [pageIngredients, isAdmin, isScanningAgent, openImportModal, openWasteModal, handleScanIngredients, openEditModal]
   );
 
-  const totalInventoryValue = ingredients.reduce((s, i) => s + (i.stockValue || 0), 0);
+  const previewFactor = !importTarget || importUnit === importTarget.baseUnit ? 1
+    : packagingConversion(importTarget.baseUnit, importUnit) ? Number(packFactor)
+    : importUnit === "kg" || importUnit === "l" ? 1000 : 0.001;
+  const previewQty = Number(importQty) * previewFactor;
+  const previewTotal = Number(importCostVal) * (importCostMode === "unitCost" ? Number(importQty) : 1);
+  const previewAverage = importTarget && previewQty > 0 && importCostVal.trim() && previewTotal >= 0
+    ? (importTarget.quantity * importTarget.costPerBaseUnit + previewTotal) / (importTarget.quantity + previewQty)
+    : null;
+
+  const totalInventoryValue = ingredients.reduce((s, i) => s + i.stockValue, 0);
   const lowStockCount = ingredients.filter(
     (i) => i.status === "LOW_STOCK" || i.status === "OUT_OF_STOCK"
   ).length;
 
   return (
     <div className="inventory-workspace ingredients-workspace flex flex-col gap-5">
-      <label className="ingredient-confirm"><input type="checkbox" checked={includeInactive} onChange={e => { setIncludeInactive(e.target.checked); setCurrentPage(1); }} />Hiển thị cả nguyên liệu ngừng hoạt động</label>
       {/* Header */}
       <div className="inventory-heading ingredients-heading flex flex-col gap-4">
         <div>
-          <span className="ingredients-eyebrow">Quản lý kho</span>
-          <h1>
-            Nguyên liệu & Giá vốn
-          </h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Quản lý tồn kho nguyên liệu pha chế, lô nhập FIFO và đơn giá vốn bình quân gia quyền
-          </p>
+          <h1>Nguyên liệu & Giá vốn</h1>
         </div>
         {isAdmin && (
           <div className="ingredients-actions flex flex-wrap items-center gap-2">
-            <span className="text-sm text-slate-500">Quét AI để phân tích mới; Kết quả AI để xem lại phiên đã lưu.</span>
             <Button
               onClick={openCreateModal}
               className="ingredients-create-action flex items-center gap-1.5"
@@ -673,10 +677,11 @@ export const AdminIngredientsPage: React.FC = () => {
           </div>
           <div>
             <span className="text-xs font-bold uppercase text-slate-400">
-              Giá trị tồn đang hiển thị
+              Giá trị tồn theo lô đang hiển thị
             </span>
             <p className="text-2xl font-black text-emerald-700 font-serif">
               {formatCurrency(totalInventoryValue)}
+              {ingredients.some(i => i.stockValid === false) && <span className="block text-sm font-normal text-[var(--admin-ink)]">Có chênh lệch cần đối chiếu. Chỉ tính phần tồn có lô.</span>}
             </p>
           </div>
         </div>
@@ -716,6 +721,7 @@ export const AdminIngredientsPage: React.FC = () => {
             onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }}
           />
         </div>
+      <label className="ingredients-low-stock inline-flex items-center gap-2 text-sm font-medium cursor-pointer"><input type="checkbox" className="ingredients-stock-checkbox" checked={includeInactive} onChange={e => { setIncludeInactive(e.target.checked); setCurrentPage(1); }} />Hiện cả nguyên liệu ngừng hoạt động</label>
         <label className="ingredients-low-stock inline-flex items-center gap-2 text-sm font-medium cursor-pointer">
           <input
             type="checkbox"
@@ -836,13 +842,15 @@ export const AdminIngredientsPage: React.FC = () => {
               <option value="NON_PERISHABLE">Không — không bắt buộc nhập ngày hết hạn</option>
             </select>
           </label>
-          <p className="text-xs leading-relaxed text-[var(--ing-muted)]">Chọn Không nghĩa là không bắt buộc nhập ngày hết hạn. Nếu vẫn khai báo hạn bảo quản, hệ thống có thể tự tính ngày hết hạn cho lô nhập.</p>
+          <p className="text-xs leading-relaxed text-[var(--ing-muted)]">Thời hạn bảo quản chỉ để tham khảo. Hạn sử dụng được nhập riêng cho từng lô.</p>
           <div className="grid grid-cols-3 gap-3">
             <Input
               label={`Giá vốn / 1 ${baseUnit} (đ)`}
               type="number"
               step="0.0001"
               value={costPerBaseUnit}
+              disabled={!!editingIng}
+              required
               onChange={(e) => setCostPerBaseUnit(e.target.value)}
             />
             <Input
@@ -873,6 +881,7 @@ export const AdminIngredientsPage: React.FC = () => {
       <Modal
         isOpen={!!importTarget}
         onClose={() => { if (!submittingImport && !importIntent.current) setImportTarget(null); }}
+        size="lg"
         title={`Nhập kho nguyên liệu: ${importTarget?.name ?? ""}`}
       >
         {importTarget && (
@@ -881,22 +890,12 @@ export const AdminIngredientsPage: React.FC = () => {
               Hạn dùng: {importTarget.expiryClassification === "PERISHABLE" ? "Có — bắt buộc nhập ngày hết hạn." :
                 importTarget.expiryClassification === "NON_PERISHABLE" ? "Không — không bắt buộc nhập ngày hết hạn." :
                   "Chưa phân loại — cần xác định chính sách trước khi nhập."}
-              {importTarget.shelfLifeDays ? " Đã lưu hạn bảo quản " + importTarget.shelfLifeDays + " ngày; hệ thống vẫn có thể tự tính hạn dùng." : ""}
+              {importTarget.shelfLifeDays ? " Đã lưu hạn bảo quản " + importTarget.shelfLifeDays + " ngày." : ""}
               {" "}Nếu chưa rõ kết quả nhập, hãy thử lại bằng mã yêu cầu cũ.
             </p>
             {importUncertain && <p role="status" className="ingredient-error">Chưa rõ kết quả nhập kho. Mã yêu cầu và nội dung đã khóa; thử lại cùng mã, không tạo lần nhập mới.</p>}
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
-              Tồn hiện tại: <b>{importTarget.quantity.toLocaleString("vi-VN")} {importTarget.baseUnit}</b> •
-              Giá vốn BQGQ hiện tại:{" "}
-              <b>
-                {importTarget.costPerBaseUnit.toLocaleString("vi-VN", {
-                  maximumFractionDigits: 4,
-                })}
-                đ/{importTarget.baseUnit}
-              </b>
-            </div>
-            <fieldset disabled={submittingImport || importUncertain}>
-            <div className="grid grid-cols-2 gap-3">
+            <fieldset className="space-y-4" disabled={submittingImport || importUncertain}>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Input
                 label="Số lượng nhập"
                 type="number"
@@ -921,13 +920,13 @@ export const AdminIngredientsPage: React.FC = () => {
 
             {packagingConversion(importTarget.baseUnit,importUnit) && (
               <div className="rounded-md border border-[var(--ing-line)] bg-[var(--ing-soft)] p-3">
-                <label className="block text-sm font-medium">Quy cách: 1 {importUnit} = bao nhieu {importTarget.baseUnit}?
+                <label className="block text-sm font-medium">Quy cách: 1 {importUnit} = bao nhiêu {importTarget.baseUnit}?
                   <input type="number" min="0.001" step="0.001" required value={packFactor} onChange={e=>setPackFactor(e.target.value)} className="mt-2 w-full rounded-md border border-[var(--ing-line)] bg-[var(--ing-paper)] px-3 py-2.5 text-[var(--ing-ink)]" />
                 </label>
                 <p className="mt-2 text-xs leading-relaxed text-[var(--ing-muted)]">Phải nhập tỷ lệ quy đổi theo quy cách thực tế. {Number(packFactor)>0&&Number(importQty)>0&&"Quy đổi: "+importQty+" "+importUnit+" = "+(Number(importQty)*Number(packFactor)).toLocaleString("vi-VN",{maximumFractionDigits:3})+" "+importTarget.baseUnit+"."}</p>
               </div>
             )}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">
                   Cách tính giá nhập
@@ -950,25 +949,28 @@ export const AdminIngredientsPage: React.FC = () => {
                     : `Đơn giá / 1 ${importUnit} (VND)`
                 }
                 type="number"
-                step="0.01"
+                step={importCostMode === "unitCost" ? "0.0001" : "0.01"}
+                required min="0"
                 placeholder="VD: 350000"
+                error={importCostVal && (!Number.isFinite(Number(importCostVal)) || Number(importCostVal) < 0) ? "Chi phí phải là số không âm." : undefined}
                 value={importCostVal}
                 onChange={(e) => setImportCostVal(e.target.value)}
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Input
                 label="Mã lô (tùy chọn)"
                 placeholder="Tự sinh nếu để trống"
-                value={importBatchCode}
+                maxLength={100} value={importBatchCode}
                 onChange={(e) => setImportBatchCode(e.target.value)}
               />
               <Input
                 label={importTarget.expiryClassification === 'PERISHABLE' ? 'Hạn sử dụng (bắt buộc)' : 'Hạn sử dụng (tùy chọn)'}
                 required={importTarget.expiryClassification === 'PERISHABLE'}
-                type="date"
+                type="date" min={minReceiptDay()}
                 value={importExpiry}
+                error={!importUncertain ? lotImportExpiryError(importTarget, importExpiry) || undefined : undefined}
                 onChange={(e) => setImportExpiry(e.target.value)}
               />
             </div>
@@ -980,6 +982,12 @@ export const AdminIngredientsPage: React.FC = () => {
               onChange={(e) => setImportNote(e.target.value)}
             />
             </fieldset>
+            {previewAverage !== null && Number.isFinite(previewAverage) && (
+              <p className="text-sm">
+                Tổng chi phí dự kiến {previewTotal.toLocaleString("vi-VN", { maximumFractionDigits: 2 })} đ · Giá vốn dự kiến{" "}
+                {previewAverage.toLocaleString("vi-VN", { maximumFractionDigits: 4 })} đ/{importTarget.baseUnit}
+              </p>
+            )}
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
               <Button
@@ -1012,7 +1020,7 @@ export const AdminIngredientsPage: React.FC = () => {
                 {wasteTarget.availableQuantity.toLocaleString("vi-VN")}{" "}
                 {wasteTarget.baseUnit}
               </b>{" "}
-              (Hệ thống tự động trừ theo lô FIFO hạn dùng sớm nhất nếu không chọn lô cụ thể)
+              Ưu tiên lô có hạn sử dụng gần nhất khi không chọn lô.
             </div>
             <div className="grid grid-cols-2 gap-3">
               <Input
@@ -1043,18 +1051,19 @@ export const AdminIngredientsPage: React.FC = () => {
             {wasteTarget.batches && wasteTarget.batches.length > 0 && (
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                  Chọn lô (để trống để tự trừ FIFO)
+                  Chọn lô (để trống để xuất theo FEFO)
                 </label>
                 <select
                   value={wasteBatchId}
                   onChange={(e) => setWasteBatchId(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
                 >
-                  <option value="">Tự động trừ theo FIFO hạn dùng</option>
+                  <option value="">Tự động xuất theo FEFO</option>
                   {wasteTarget.batches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.batchCode} — Còn {b.quantityRemaining} {wasteTarget.baseUnit} (HSD:{" "}
-                      {b.expirationDate ? formatDate(b.expirationDate) : "KGH"})
+                      {b.expirationDate ? lotExpiryDate(b.expirationDate) : wasteTarget.expiryClassification === "NON_PERISHABLE" ? "Không có hạn dùng" : "Chưa xác định"})
+                      {" · "}{qualityLabels[b.qualityStatus ?? "UNKNOWN"] ?? "Chưa xác minh"}
                     </option>
                   ))}
                 </select>

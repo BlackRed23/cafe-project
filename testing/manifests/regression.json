@@ -9813,7 +9813,7 @@
     },
     {
       "file": "apps/web/tests/agent-workspace.test.cjs",
-      "sha256": "5310d25eadb3e971da4867e2e830ba2a88f7ae93d10a3104f011ff43ec3131d9",
+      "sha256": "e366a4eceb996c990597837f6bf8d376e756e09b3ab59417ae6664a48bec7535",
       "tiers": [
         "module",
         "full"

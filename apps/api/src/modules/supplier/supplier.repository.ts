@@ -25,17 +25,17 @@ export const supplierRepository = {
     async findSupplierById(id: string, db: Prisma.TransactionClient = prisma): Promise<SupplierRecord | null> { return db.supplier.findUnique({ where: { id }, include: supplierInclude }); },
     async createSupplier(data: Prisma.SupplierCreateInput): Promise<SupplierRecord> { return prisma.supplier.create({ data, include: supplierInclude }); },
     async updateSupplier(id: string, data: Prisma.SupplierUpdateInput, db: Prisma.TransactionClient = prisma): Promise<SupplierRecord> { return db.supplier.update({ where: { id }, data, include: supplierInclude }); },
-    async deleteSupplier(id: string): Promise<SupplierRecord> {
-        return prisma.supplier.delete({
+    async deleteSupplier(id: string, db: Prisma.TransactionClient): Promise<SupplierRecord> {
+        return db.supplier.delete({
             where: { id },
             include: supplierInclude
         });
     },
-    async countPurchaseRequests(supplierId: string): Promise<number> {
-        return prisma.purchaseRequest.count({ where: { supplierId } });
+    async countPurchaseRequests(supplierId: string, db: Prisma.TransactionClient): Promise<number> {
+        return db.purchaseRequest.count({ where: { supplierId } });
     },
-    async countAgentLogs(supplierId: string): Promise<number> {
-        return prisma.agentLog.count({
+    async countAgentLogs(supplierId: string, db: Prisma.TransactionClient): Promise<number> {
+        return db.agentLog.count({
             where: {
                 OR: [
                     { input: { contains: supplierId } },

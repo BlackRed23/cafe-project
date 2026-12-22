@@ -11,40 +11,6 @@ import type {
   TrendAnalyticsResponse,
 } from "../features/dashboard/dashboard.types";
 
-export interface DailyProfitPoint {
-  date: string;
-  revenue: number;
-  cogs: number;
-  grossProfit: number;
-}
-
-export interface ProductMarginStat {
-  productId: string;
-  productName: string;
-  productSku: string;
-  currentPrice: number;
-  currentCostPrice: number;
-  soldQty: number;
-  revenue: number;
-  cogs: number;
-  grossProfit: number;
-  marginPercent: number;
-}
-
-export interface IngredientUsageStat {
-  ingredientId: string;
-  ingredientName: string;
-  ingredientSku: string;
-  baseUnit: string;
-  costPerBaseUnit: number;
-  consumeQty: number;
-  consumeCost: number;
-  wasteQty: number;
-  wasteCost: number;
-  currentQuantity: number;
-  currentStockValue: number;
-}
-
 export interface AnalyticsQueryParams {
   period?: DashboardPeriodPreset;
   from?: string;
@@ -52,24 +18,10 @@ export interface AnalyticsQueryParams {
   productType?: ProductTypeFilter;
 }
 
-interface DashboardSummary {
-  products?: { total?: number; active?: number; inactive?: number };
-  orders?: {
-    total?: number;
-    today?: number;
-    pending?: number;
-    completed?: number;
-    cancelled?: number;
-    totalRevenue?: number;
-    shippingRevenue?: number;
-    grossOrderValue?: number;
-    totalCogs?: number;
-    grossProfit?: number;
-    grossMarginPercent?: number;
-  };
+interface StaffSummaryPayload {
+  orders?: { today?: number };
   inventory?: { lowStockCount?: number; outOfStockCount?: number };
-  purchaseRequests?: { pending?: number; pendingReceive?: number };
-  [key: string]: unknown;
+  purchaseRequests?: { pendingReceive?: number };
 }
 
 function buildAnalyticsParams(params?: AnalyticsQueryParams) {
@@ -87,27 +39,9 @@ function buildAnalyticsParams(params?: AnalyticsQueryParams) {
 }
 
 export const dashboardApi = {
-  // Legacy methods (preserved, with accurate totalOrders mapping)
-  getStats: async () => {
-    const response = await apiClient.get("/dashboard/summary");
-    const summary = unwrapApiData<DashboardSummary>(response.data);
-
-    return {
-      ...summary,
-      totalProducts: summary?.products?.total ?? 0,
-      totalOrders: summary?.orders?.total ?? 0,
-      lowStockCount: summary?.inventory?.lowStockCount ?? 0,
-      pendingPRsCount: summary?.purchaseRequests?.pending ?? 0,
-      totalRevenue: summary?.orders?.totalRevenue ?? 0,
-      totalCogs: summary?.orders?.totalCogs ?? 0,
-      grossProfit: summary?.orders?.grossProfit ?? 0,
-      grossMarginPercent: summary?.orders?.grossMarginPercent ?? 0,
-    };
-  },
-
   getStaffStats: async (signal?: AbortSignal): Promise<StaffDashboardSummary> => {
     const response = await apiClient.get("/dashboard/staff-summary", { signal });
-    const summary = unwrapApiData<DashboardSummary>(response.data);
+    const summary = unwrapApiData<StaffSummaryPayload>(response.data);
 
     return {
       todayOrders: summary?.orders?.today ?? 0,
@@ -117,26 +51,7 @@ export const dashboardApi = {
     };
   },
 
-  getProfit: async (days = 30): Promise<DailyProfitPoint[]> => {
-    const response = await apiClient.get("/dashboard/profit", { params: { days } });
-    return unwrapApiData<DailyProfitPoint[]>(response.data) ?? [];
-  },
-
-  getProductMargins: async (days = 30): Promise<ProductMarginStat[]> => {
-    const response = await apiClient.get("/dashboard/product-margins", {
-      params: { days },
-    });
-    return unwrapApiData<ProductMarginStat[]>(response.data) ?? [];
-  },
-
-  getIngredientUsage: async (days = 30): Promise<IngredientUsageStat[]> => {
-    const response = await apiClient.get("/dashboard/ingredient-usage", {
-      params: { days },
-    });
-    return unwrapApiData<IngredientUsageStat[]>(response.data) ?? [];
-  },
-
-  // New Business Data Analytics methods (ADMIN only, strictly READ-ONLY)
+  // Business Data Analytics methods (ADMIN only, strictly READ-ONLY)
   getAnalyticsOverview: async (
     params: AnalyticsQueryParams,
     signal?: AbortSignal

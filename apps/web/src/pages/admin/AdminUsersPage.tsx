@@ -1,5 +1,5 @@
 import { schedulePageLoad } from "../../utils/schedulePageLoad";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { usersApi } from "../../api/users.api";
 import type { User } from "../../types/auth.types";
 import { Button } from "../../components/common/Button";
@@ -10,10 +10,12 @@ import { Input } from "../../components/common/Input";
 import { Select } from "../../components/common/Select";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { DataTable } from "../../components/admin/DataTable";
+import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { Plus, Edit2, Trash2, Users, Shield, User as UserIcon } from "lucide-react";
 
 export const AdminUsersPage: React.FC = () => {
+  const { user: currentUser } = useAuth();
   const toast = useToast();
   const [users, setUsers] = useState<User[]>([]);
   const [search, setSearch] = useState("");
@@ -26,7 +28,7 @@ export const AdminUsersPage: React.FC = () => {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [role, setRole] = useState<"ADMIN" | "CUSTOMER" | "USER" | "STAFF">("CUSTOMER");
+  const [role, setRole] = useState<"ADMIN" | "STAFF" | "CUSTOMER">("CUSTOMER");
   const [isActiveUser, setIsActiveUser] = useState(true);
   const [password, setPassword] = useState("");
   const [modalLoading, setModalLoading] = useState(false);
@@ -34,14 +36,18 @@ export const AdminUsersPage: React.FC = () => {
   // Delete confirm dialog states
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const isSubmittingRef = useRef(false);
+  const isDeletingRef = useRef(false);
 
   const fetchUsers = async () => {
     try {
       setIsLoading(true);
+      setError(null);
       const data = await usersApi.getUsers();
       setUsers(data);
-    } catch {
-      setError("Không thể tải danh sách thành viên.");
+    } catch (err) {
+      const msg = (err as { friendlyMessage?: string })?.friendlyMessage;
+      setError(msg || "Không thể tải danh sách thành viên.");
     } finally {
       setIsLoading(false);
     }
@@ -56,9 +62,9 @@ export const AdminUsersPage: React.FC = () => {
       setSelectedUser(user);
       setName(user.name);
       setEmail(user.email);
-      setRole(user.role as typeof role);
+      setRole((user.role === "ADMIN" || user.role === "STAFF" || user.role === "CUSTOMER" ? user.role : "CUSTOMER"));
       setPhone(user.phone || "");
-      setIsActiveUser(user.is_active !== false && user.isActive !== false);
+      setIsActiveUser(user.isActive !== false);
       setPassword("");
     } else {
       setSelectedUser(null);
@@ -79,18 +85,34 @@ export const AdminUsersPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !email) {
+    if (modalLoading || isSubmittingRef.current) return;
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim();
+    const trimmedPhone = phone.trim();
+
+    if (!trimmedName || !trimmedEmail) {
       toast.warning("Thiếu thông tin", "Vui lòng điền đầy đủ Tên và Email.");
       return;
     }
 
+    if (trimmedPhone && !/^\+?[0-9]{10,15}$/.test(trimmedPhone)) {
+      toast.warning("Số điện thoại không hợp lệ", "Số điện thoại phải gồm 10–15 chữ số.");
+      return;
+    }
+
+    const trimmedPassword = password.trim();
+    if (!selectedUser && trimmedPassword.length < 6) {
+      toast.warning("Mật khẩu không hợp lệ", "Mật khẩu phải có ít nhất 6 ký tự.");
+      return;
+    }
+
+    isSubmittingRef.current = true;
     setModalLoading(true);
     const payload = {
-      name,
-      email,
+      name: trimmedName,
+      email: trimmedEmail,
       role,
-      phone,
-      is_active: isActiveUser,
+      phone: trimmedPhone || null,
       isActive: isActiveUser,
     };
 
@@ -101,35 +123,35 @@ export const AdminUsersPage: React.FC = () => {
         toast.success("Cập nhật thành công", `Thông tin "${payload.name}" đã được cập nhật.`);
       } else {
         // Create User - need password
-        if (!password) {
-          toast.warning("Thiếu thông tin", "Vui lòng nhập mật khẩu cho tài khoản mới.");
-          setModalLoading(false);
-          return;
-        }
-        await usersApi.createUser({ ...payload, password });
+        await usersApi.createUser({ ...payload, password: trimmedPassword });
         toast.success("Tạo thành công", `Tài khoản "${payload.name}" đã được thêm mới.`);
       }
       handleCloseModal();
       // Reload từ DB để đồng bộ chính xác
       await fetchUsers();
-    } catch {
-      toast.error("Thao tác thất bại", "Đã xảy ra lỗi khi lưu thông tin.");
+    } catch (err) {
+      const msg = (err as { friendlyMessage?: string })?.friendlyMessage;
+      toast.error("Thao tác thất bại", msg || "Đã xảy ra lỗi khi lưu thông tin.");
     } finally {
+      isSubmittingRef.current = false;
       setModalLoading(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!deleteId) return;
+    if (!deleteId || isDeleting || isDeletingRef.current) return;
+    isDeletingRef.current = true;
     setIsDeleting(true);
     try {
       await usersApi.deleteUser(deleteId);
       setUsers((prev) => prev.filter((u) => u.id !== deleteId));
       setDeleteId(null);
-      toast.success("Xóa thành công", "Nhân viên đã được xóa khỏi hệ thống.");
-    } catch {
-      toast.error("Xóa thất bại", "Đã xảy ra lỗi khi xóa nhân viên.");
+      toast.success("Xóa thành công", "Thành viên đã được xóa khỏi hệ thống.");
+    } catch (err) {
+      const msg = (err as { friendlyMessage?: string })?.friendlyMessage;
+      toast.error("Xóa thất bại", msg || "Đã xảy ra lỗi khi xóa thành viên.");
     } finally {
+      isDeletingRef.current = false;
       setIsDeleting(false);
     }
   };
@@ -196,7 +218,7 @@ export const AdminUsersPage: React.FC = () => {
     {
       header: "Trạng thái",
       render: (u: User) => {
-        const active = u.is_active !== false && u.isActive !== false;
+        const active = u.isActive !== false;
         return active ? (
           <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 border border-emerald-100 text-emerald-700">
             ● Hoạt động
@@ -211,26 +233,38 @@ export const AdminUsersPage: React.FC = () => {
     {
       header: "Hành động",
       className: "text-right",
-      render: (u: User) => (
-        <div className="flex items-center justify-end gap-1.5">
-          <button
-            onClick={() => handleOpenModal(u)}
-            className="p-2 text-slate-400 hover:text-amber-800 hover:bg-amber-50 rounded-lg transition-all"
-            title="Chỉnh sửa thông tin"
-          >
-            <Edit2 size={15} />
-          </button>
-          <button
-            onClick={() => setDeleteId(u.id)}
-            className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"
-            title="Xóa tài khoản"
-          >
-            <Trash2 size={15} />
-          </button>
-        </div>
-      ),
+      render: (u: User) => {
+        const isSelf = u.id === currentUser?.id;
+        return (
+          <div className="flex items-center justify-end gap-1.5">
+            <button
+              onClick={() => handleOpenModal(u)}
+              className="p-2 text-slate-400 hover:text-amber-800 hover:bg-amber-50 rounded-lg transition-all"
+              title="Chỉnh sửa thông tin"
+            >
+              <Edit2 size={15} />
+            </button>
+            <button
+              onClick={() => {
+                if (!isSelf) setDeleteId(u.id);
+              }}
+              disabled={isSelf}
+              className={`p-2 rounded-lg transition-all ${
+                isSelf
+                  ? "text-slate-300 cursor-not-allowed"
+                  : "text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+              }`}
+              title={isSelf ? "Không thể tự xóa tài khoản đang đăng nhập" : "Xóa tài khoản"}
+            >
+              <Trash2 size={15} />
+            </button>
+          </div>
+        );
+      },
     },
   ];
+
+  const isEditingSelf = Boolean(selectedUser && currentUser && selectedUser.id === currentUser.id);
 
   if (isLoading) {
     return (
@@ -255,13 +289,14 @@ export const AdminUsersPage: React.FC = () => {
         </Button>
       </div>
 
-      {error && (
-        <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium rounded-xl">
-          {error}
+      {error ? (
+        <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium rounded-xl flex items-center justify-between gap-4">
+          <span>{error}</span>
+          <Button variant="outline" size="sm" onClick={fetchUsers}>
+            Thử lại
+          </Button>
         </div>
-      )}
-
-      {users.length === 0 ? (
+      ) : users.length === 0 ? (
         <EmptyState
           title="Chưa có thành viên"
           description="Hệ thống chưa có tài khoản nào được đăng ký. Nhấn nút để thêm tài khoản mới."
@@ -320,7 +355,7 @@ export const AdminUsersPage: React.FC = () => {
             ]}
             value={role}
             onChange={(e) => setRole(e.target.value as typeof role)}
-            disabled={modalLoading}
+            disabled={modalLoading || isEditingSelf}
           />
           <Select
             label="Trạng thái tài khoản"
@@ -330,8 +365,13 @@ export const AdminUsersPage: React.FC = () => {
             ]}
             value={isActiveUser ? "true" : "false"}
             onChange={(e) => setIsActiveUser(e.target.value === "true")}
-            disabled={modalLoading}
+            disabled={modalLoading || isEditingSelf}
           />
+          {isEditingSelf && (
+            <p className="text-xs text-amber-700 -mt-2">
+              Không thể tự thay đổi quyền hoặc tự khóa tài khoản đang đăng nhập.
+            </p>
+          )}
 
           {/* Password field - only show when creating new user */}
           {!selectedUser && (

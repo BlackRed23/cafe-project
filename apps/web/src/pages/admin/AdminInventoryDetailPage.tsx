@@ -1,7 +1,8 @@
 import { schedulePageLoad } from "../../utils/schedulePageLoad";
 import { AdjustmentBatchSelect } from "../../features/inventory/AdjustmentBatchSelect";
 import { eligibleAdjustmentBatches } from "../../features/inventory/eligibleAdjustmentBatches";
-import React, { useState, useEffect, useCallback } from "react";
+import { lotImportExpiryError, minReceiptDay, receiptExpiry } from "../../features/inventory/lotFeedback";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { inventoryApi } from "../../api/inventory.api";
 import { suppliersApi } from "../../api/suppliers.api";
@@ -35,6 +36,15 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
   const [adjustmentBatchId, setAdjustmentBatchId] = useState("");
   const [batchCode, setBatchCode] = useState("");
   const [expirationDate, setExpirationDate] = useState("");
+  const [receiptCost, setReceiptCost] = useState("");
+  const [costMode, setCostMode] = useState<"unitCost" | "totalCost">("totalCost");
+  const [importMode, setImportMode] = useState<"internal" | "supplier">("internal");
+  const [importUncertain, setImportUncertain] = useState(false);
+  const [activeImportRequestId, setActiveImportRequestId] = useState("");
+  const [pendingReconcileId, setPendingReconcileId] = useState<string | null>(null);
+  const importLock = useRef(false);
+  const importIntent = useRef<Parameters<typeof inventoryApi.importInventory>[0] | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [prQuantity, setPrQuantity] = useState<number>(0);
   const [prSupplierId, setPrSupplierId] = useState<string>("");
   const [modalLoading, setModalLoading] = useState(false);
@@ -43,14 +53,21 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" | "info" | "warning" } | null>(null);
 
   const showToast = (message: string, type: "success" | "error" | "info" | "warning" = "info") => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast({ message, type });
-    setTimeout(() => setToast(null), 3000);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3500);
   };
 
-  const fetchData = useCallback(async () => {
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const fetchData = useCallback(async (options?: { silent?: boolean; throwOnError?: boolean }) => {
     if (!inventoryId) return;
     try {
-      setIsLoading(true);
+      if (!options?.silent) setIsLoading(true);
       // Fallback to getInventories to get all computed fields (safetyStock, PR info, etc.)
       const [inventories, suppliers] = await Promise.all([
         inventoryApi.getInventories(),
@@ -65,15 +82,17 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
         }
       }
       if (!found) {
-        setError("Không tìm thấy tồn kho.");
+        if (!options?.silent) setError("Không tìm thấy tồn kho.");
+        if (options?.throwOnError) throw new Error("Không tìm thấy tồn kho.");
       } else {
         setInventory(found);
         setSupplierProducts(suppliers.filter((sp) => sp.productId === found.productId));
       }
-    } catch {
-      setError("Không thể tải dữ liệu chi tiết.");
+    } catch (err) {
+      if (!options?.silent) setError("Không thể tải dữ liệu chi tiết.");
+      if (options?.throwOnError) throw err;
     } finally {
-      setIsLoading(false);
+      if (!options?.silent) setIsLoading(false);
     }
   }, [inventoryId, isStaff]);
 
@@ -109,10 +128,22 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
   };
 
   const handleOpenModal = async (type: "import" | "adjust" | "threshold" | "create_pr") => {
-    if (!inventory) return;
+    if (!inventory || importLock.current) return;
+    if (importIntent.current) {
+      setModalType("import");
+      setImportUncertain(true);
+      return;
+    }
     setModalType(type);
     setInputValue(type === "threshold" ? (inventory.minThreshold ?? inventory.min_threshold ?? 0) : type === "adjust" ? inventory.quantity : 0);
     setInputNote("");
+    if (type === "import") {
+      setBatchCode("");
+      setExpirationDate("");
+      setReceiptCost("");
+      setCostMode("totalCost");
+      setImportMode("internal");
+    }
     
     if (type === "create_pr") {
       if (supplierProducts.length > 0) {
@@ -140,16 +171,49 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
     }
   };
 
+  const resetImportForm = () => {
+    setImportUncertain(false);
+    setActiveImportRequestId("");
+    importIntent.current = null;
+    setBatchCode("");
+    setExpirationDate("");
+    setReceiptCost("");
+    setCostMode("totalCost");
+    setImportMode("internal");
+  };
+
   const handleCloseModal = () => {
+    if (importLock.current) return;
+    if (modalType === "import" && (importUncertain || importIntent.current)) return;
+    resetImportForm();
     setModalType(null);
     setAdjustmentBatchId("");
     setInputValue(0);
     setInputNote("");
-    setBatchCode("");
-    setExpirationDate("");
     setPrQuantity(0);
     setPrSupplierId("");
     setThresholdSuggestion(null);
+  };
+
+  const handleConfirmReconciledAndReset = () => {
+    if (importLock.current) return;
+    if (importIntent.current) {
+      setPendingReconcileId(importIntent.current.requestId);
+    }
+    resetImportForm();
+    setInputValue(0);
+    setInputNote("");
+    showToast("Đã giải phóng phiên nhập kho cũ sau đối soát. Bạn có thể nhập dữ liệu mới với mã yêu cầu mới.", "info");
+  };
+
+  const handleRefreshForReconcile = async () => {
+    if (importLock.current) return;
+    try {
+      await fetchData({ silent: true, throwOnError: true });
+      showToast("Đã tải lại dữ liệu tồn kho và lô hàng. Vui lòng đối chiếu trước khi thử lại hoặc tạo giao dịch mới.", "info");
+    } catch (err) {
+      showToast(getErrorMessage(err) || "Chưa tải lại được dữ liệu để đối chiếu.", "error");
+    }
   };
 
   const handleSaveSuggestedThreshold = async () => {
@@ -160,8 +224,8 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
         minThreshold: thresholdSuggestion.recommendedThreshold,
       });
       showToast("Đã lưu ngưỡng đề xuất.", "success");
-      await fetchData();
       handleCloseModal();
+      await fetchData({ silent: true });
     } catch (err) {
       showToast(getErrorMessage(err) || "Không thể lưu ngưỡng.", "error");
     } finally {
@@ -173,7 +237,7 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
     e.preventDefault();
     if (!inventory) return;
 
-    if (modalType === "import" && inputValue <= 0) {
+    if (modalType === "import" && !importIntent.current && inputValue <= 0) {
       showToast("Số lượng nhập phải lớn hơn 0", "error");
       return;
     }
@@ -213,8 +277,9 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
         } else {
           showToast("Tạo yêu cầu thành công.", "success");
           handleCloseModal();
-          await fetchData();
+          await fetchData({ silent: true });
         }
+        window.dispatchEvent(new CustomEvent("refresh-notifications"));
       } catch (err) {
         showToast(getErrorMessage(err) || "Không thể tạo yêu cầu.", "error");
       } finally {
@@ -223,17 +288,137 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
       return;
     }
 
+    if (modalType === "import") {
+      if (importLock.current) return;
+      importLock.current = true;
+      setModalLoading(true);
+      try {
+        const wasRetry = Boolean(importIntent.current);
+        let currentIntent = importIntent.current;
+        let supplierModeSummary: { purchaseQuantity: number; purchaseUnit: string; finalQuantity: number; inventoryUnit: string } | null = null;
+
+        if (!currentIntent) {
+          const primarySupplierProduct = supplierProducts[0];
+          const hasSupplierConversion = Boolean(
+            primarySupplierProduct?.purchaseUnit &&
+            primarySupplierProduct?.conversionQuantity &&
+            primarySupplierProduct?.conversionTargetUnit
+          );
+          const inventoryUnit = inventory.unit || inventory.product?.unit || "đơn vị";
+          const conversionWarning = hasSupplierConversion && primarySupplierProduct?.conversionTargetUnit !== inventoryUnit;
+          const isSupplierMode = importMode === "supplier" && hasSupplierConversion && !conversionWarning;
+
+          if (importMode === "supplier" && !isSupplierMode) {
+            showToast("Quy cách nhập đã thay đổi. Chọn lại đơn vị nhập kho.", "error");
+            return;
+          }
+
+          const finalQuantity = isSupplierMode ? inputValue * primarySupplierProduct!.conversionQuantity! : inputValue;
+          if (!Number.isSafeInteger(finalQuantity) || finalQuantity <= 0 || finalQuantity > 2147483647) {
+            showToast("Số lượng tồn sau quy đổi phải là số nguyên dương.", "error");
+            return;
+          }
+
+          const expiryError = lotImportExpiryError({}, expirationDate);
+          if (!expirationDate || expiryError) {
+            showToast(expiryError || "Vui lòng nhập ngày hết hạn", "error");
+            return;
+          }
+
+          const numericCost = Number(receiptCost);
+          if (!receiptCost.trim() || !Number.isFinite(numericCost) || numericCost < 0) {
+            showToast("Vui lòng nhập chi phí hợp lệ.", "error");
+            return;
+          }
+          if (costMode === "unitCost" && !/^\d{1,14}(?:\.\d{1,4})?$/.test(String(numericCost))) {
+            showToast("Đơn giá tối đa 14 chữ số nguyên và 4 chữ số thập phân.", "error");
+            return;
+          }
+          if (costMode === "totalCost" && !/^\d{1,12}(?:\.\d{1,2})?$/.test(String(numericCost))) {
+            showToast("Tổng tiền tối đa 12 chữ số nguyên và 2 chữ số thập phân.", "error");
+            return;
+          }
+
+          if (isSupplierMode) {
+            supplierModeSummary = {
+              purchaseQuantity: inputValue,
+              purchaseUnit: primarySupplierProduct!.purchaseUnit!,
+              finalQuantity,
+              inventoryUnit,
+            };
+          }
+
+          const generatedRequestId = crypto.randomUUID();
+          setActiveImportRequestId(generatedRequestId);
+          currentIntent = {
+            productId: inventory.productId,
+            requestId: generatedRequestId,
+            ...(isSupplierMode
+              ? { purchaseQuantity: inputValue, supplierId: primarySupplierProduct!.supplierId }
+              : { quantity: finalQuantity }),
+            ...(costMode === "unitCost" ? { unitCost: numericCost } : { totalCost: numericCost }),
+            note: inputNote.trim() || undefined,
+            batchCode: batchCode.trim() || undefined,
+            expirationDate: receiptExpiry(expirationDate),
+          };
+          importIntent.current = currentIntent;
+        }
+
+        const res = await inventoryApi.importInventory(currentIntent);
+        const minThreshold = res.minThreshold ?? res.min_threshold ?? 0;
+        const warning = res.warnings?.[0]?.message;
+
+        // Commit confirmed: release intent and close modal BEFORE refreshing UI
+        setPendingReconcileId(null);
+        resetImportForm();
+        setModalType(null);
+        setInputValue(0);
+        setInputNote("");
+        setInventory((prev) => (prev ? { ...prev, ...res.inventory, product: res.inventory.product ?? prev.product } : res.inventory));
+
+        let successMessage = "Nhập kho thành công.";
+        if (supplierModeSummary) {
+          successMessage = `Đã nhập ${supplierModeSummary.purchaseQuantity} ${supplierModeSummary.purchaseUnit}, quy đổi thành ${supplierModeSummary.finalQuantity} ${supplierModeSummary.inventoryUnit}.`;
+        } else if (res.message) {
+          successMessage = res.message;
+        }
+
+        if (wasRetry || importUncertain) {
+          showToast(warning ? `Đã xác nhận phiếu nhập kho theo mã yêu cầu cũ. ${warning}` : "Đã xác nhận phiếu nhập kho theo mã yêu cầu cũ.", warning ? "warning" : "success");
+        } else if (res.quantity <= minThreshold) {
+          showToast(warning || "Nhập kho thành công nhưng số lượng sau nhập vẫn thấp hơn ngưỡng tối thiểu.", "warning");
+        } else {
+          showToast(successMessage, "success");
+        }
+
+        window.dispatchEvent(new CustomEvent("refresh-notifications"));
+        window.dispatchEvent(new CustomEvent("inventory-updated"));
+        try {
+          await fetchData({ silent: true, throwOnError: true });
+        } catch {
+          showToast("Nhập kho đã thành công nhưng chưa tải lại được dữ liệu mới nhất. Vui lòng tải lại trang.", "warning");
+        }
+      } catch (err) {
+        const msg = getErrorMessage(err);
+        const status = (err as { response?: { status?: number } })?.response?.status;
+        if (status && status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429) {
+          importIntent.current = null;
+          setActiveImportRequestId("");
+          setImportUncertain(false);
+        } else {
+          setImportUncertain(Boolean(importIntent.current));
+        }
+        showToast(msg || "Không thể nhập kho, vui lòng thử lại.", "error");
+      } finally {
+        importLock.current = false;
+        setModalLoading(false);
+      }
+      return;
+    }
+
     setModalLoading(true);
     try {
-      if (modalType === "import") {
-        if (!expirationDate) {
-          showToast("Vui lòng nhập ngày hết hạn", "error");
-          setModalLoading(false);
-          return;
-        }
-        await inventoryApi.importInventory({ productId: inventory.productId, quantity: inputValue, note: inputNote.trim() || undefined, batchCode: batchCode.trim() || undefined, expirationDate });
-        showToast("Nhập kho thành công.", "success");
-      } else if (modalType === "adjust") {
+      if (modalType === "adjust") {
         const batch = eligibleAdjustmentBatches(inventory).find(item => item.id === adjustmentBatchId);
         if (!batch) throw new Error("Vui lòng chọn lô còn hạn để điều chỉnh.");
         if (!Number.isInteger(inputValue) || inputValue < 0) throw new Error("Số lượng thực tế của lô phải là số nguyên không âm.");
@@ -241,7 +426,6 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
         if (diff === 0) {
           showToast("Không có thay đổi.", "success");
           handleCloseModal();
-          setModalLoading(false);
           return;
         }
         await inventoryApi.adjustInventory({ productId: inventory.productId, quantity: diff, batchId: adjustmentBatchId, note: inputNote.trim() || undefined });
@@ -250,8 +434,13 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
         await inventoryApi.updateInventory(inventory.productId, { minThreshold: inputValue });
         showToast("Cập nhật ngưỡng thành công.", "success");
       }
-      await fetchData();
       handleCloseModal();
+      window.dispatchEvent(new CustomEvent("refresh-notifications"));
+      try {
+        await fetchData({ silent: true, throwOnError: true });
+      } catch {
+        showToast("Thao tác đã lưu nhưng chưa tải lại được chi tiết tồn kho.", "warning");
+      }
     } catch (err) {
       showToast(getErrorMessage(err) || "Có lỗi xảy ra.", "error");
     } finally {
@@ -295,6 +484,12 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
       {toast && (
         <div className={`fixed top-4 right-4 z-50 p-4 rounded-lg shadow-lg border ${toast.type === "success" ? "bg-emerald-50 border-emerald-200 text-emerald-800" : toast.type === "error" ? "bg-rose-50 border-rose-200 text-rose-800" : toast.type === "warning" ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-blue-50 border-blue-200 text-blue-800"}`}>
           {toast.message}
+        </div>
+      )}
+
+      {pendingReconcileId && (
+        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Đã đóng phiên nhập kho sau đối soát (mã yêu cầu cũ: <code className="font-mono text-xs">{pendingReconcileId}</code>). Hãy kiểm tra bảng lô hàng hoặc <Link to="/admin/inventory/transactions" className="font-semibold underline">Lịch sử kho</Link> trước khi gửi phiếu mới.
         </div>
       )}
 
@@ -535,7 +730,7 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
       {modalType && inventory && (
         <Modal
           isOpen={true}
-          onClose={handleCloseModal}
+          onClose={() => { if (!importLock.current && !(modalType === "import" && (importUncertain || importIntent.current))) handleCloseModal(); }}
           title={
             modalType === "import"
               ? `Nhập thêm kho: ${inventory.product?.name}`
@@ -545,7 +740,7 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
                   ? `Cập nhật ngưỡng tối thiểu: ${inventory.product?.name}`
                   : `Tạo yêu cầu nhập hàng: ${inventory.product?.name}`
           }
-          size={modalType === "threshold" ? "md" : "sm"}
+          size={modalType === "import" ? "lg" : modalType === "threshold" ? "md" : "sm"}
         >
           <form onSubmit={handleModalSubmit} className="space-y-4">
             {modalType === "threshold" && (
@@ -654,16 +849,142 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
               </div>
             )}
 
-            {(modalType === "import" || modalType === "adjust" || modalType === "threshold") && (
+            {modalType === "import" && (() => {
+              const primarySupplierProduct = supplierProducts[0];
+              const hasSupplierConversion = Boolean(
+                primarySupplierProduct?.purchaseUnit &&
+                primarySupplierProduct?.conversionQuantity &&
+                primarySupplierProduct?.conversionTargetUnit
+              );
+              const inventoryUnit = inventory.unit || inventory.product?.unit || "đơn vị";
+              const conversionWarning = hasSupplierConversion && primarySupplierProduct?.conversionTargetUnit !== inventoryUnit;
+              const isSupplierMode = importMode === "supplier" && hasSupplierConversion && !conversionWarning;
+
+              return (
+                <fieldset className="min-w-0 space-y-4" disabled={modalLoading || importUncertain}>
+                  <div className="bg-slate-50 p-3 rounded-lg border border-slate-200 text-sm flex items-center justify-between">
+                    <span className="text-slate-600 font-medium">Đơn vị tồn kho nội bộ:</span>
+                    <span className="font-bold text-slate-900">{inventoryUnit}</span>
+                  </div>
+
+                  {hasSupplierConversion && (
+                    <div className="space-y-2 border-b border-slate-100 pb-4">
+                      <label className="block text-sm font-semibold text-slate-800 mb-1">Nhập theo</label>
+                      <div className="flex gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setImportMode("internal")}
+                          className={`flex-1 py-2 px-3 border rounded-lg text-sm font-medium transition-colors ${importMode === "internal" ? "border-amber-700 bg-amber-700 text-white" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}
+                        >
+                          Đơn vị tồn kho nội bộ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setImportMode("supplier")}
+                          disabled={conversionWarning}
+                          className={`flex-1 py-2 px-3 border rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${importMode === "supplier" ? "border-amber-700 bg-amber-700 text-white" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}
+                        >
+                          Quy cách nhà cung cấp
+                        </button>
+                      </div>
+
+                      {conversionWarning && (
+                        <div className="flex items-start gap-1.5 mt-2 text-xs text-rose-600 bg-rose-50 p-2 rounded border border-rose-100">
+                          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                          <span>Quy cách nhà cung cấp chưa khớp đơn vị tồn kho nội bộ, vui lòng kiểm tra lại.</span>
+                        </div>
+                      )}
+
+                      {!conversionWarning && isSupplierMode && (
+                        <div className="text-xs font-medium text-slate-700 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200 flex items-center gap-2">
+                          <Info size={14} />
+                          Quy đổi: 1 {primarySupplierProduct!.purchaseUnit} = {primarySupplierProduct!.conversionQuantity} {primarySupplierProduct!.conversionTargetUnit}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div>
+                    <Input
+                      label={isSupplierMode ? `Số lượng nhập theo NCC (${primarySupplierProduct!.purchaseUnit})` : `Số lượng nhập thêm (${inventoryUnit})`}
+                      type="number"
+                      min={isSupplierMode ? 0 : 1}
+                      step={isSupplierMode ? "any" : "1"}
+                      error={inputValue < 0 ? "Số lượng nhập phải lớn hơn 0." : undefined}
+                      value={inputValue}
+                      onChange={(e) => setInputValue(Number(e.target.value))}
+                      required
+                    />
+                    {isSupplierMode && inputValue > 0 ? (
+                      <p className="text-sm font-bold text-slate-800 mt-2 bg-slate-50 px-3 py-2 rounded border border-slate-200">
+                        Số lượng sẽ cộng vào kho: {inputValue * primarySupplierProduct!.conversionQuantity!} {inventoryUnit}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-slate-500 mt-1.5 italic">
+                        Số lượng này sẽ được cộng trực tiếp vào tồn kho nội bộ.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label className="text-sm font-medium text-slate-700">
+                      Cách tính chi phí
+                      <select
+                        className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-700/20"
+                        value={costMode}
+                        onChange={(e) => setCostMode(e.target.value === "unitCost" ? "unitCost" : "totalCost")}
+                      >
+                        <option value="totalCost">Tổng chi phí</option>
+                        <option value="unitCost">Đơn giá nhập</option>
+                      </select>
+                    </label>
+                    <Input
+                      label={costMode === "totalCost" ? "Tổng chi phí (đ)" : `Đơn giá (đ/${isSupplierMode ? primarySupplierProduct!.purchaseUnit : inventoryUnit})`}
+                      type="number"
+                      min="0"
+                      step={costMode === "totalCost" ? "0.01" : "0.0001"}
+                      error={receiptCost && (!Number.isFinite(Number(receiptCost)) || Number(receiptCost) < 0) ? "Chi phí phải là số không âm." : undefined}
+                      required
+                      value={receiptCost}
+                      onChange={(e) => setReceiptCost(e.target.value)}
+                    />
+                  </div>
+
+                  <Input
+                    label="Mã lô (Tùy chọn, để trống sẽ tự sinh)"
+                    maxLength={100}
+                    value={batchCode}
+                    onChange={(e) => setBatchCode(e.target.value)}
+                  />
+
+                  <Input
+                    label="Ngày hết hạn (bắt buộc)"
+                    type="date"
+                    min={minReceiptDay()}
+                    value={expirationDate}
+                    error={importUncertain ? undefined : lotImportExpiryError({}, expirationDate) || undefined}
+                    onChange={(e) => setExpirationDate(e.target.value)}
+                    required
+                  />
+
+                  <Input
+                    label="Ghi chú (tùy chọn)"
+                    maxLength={1000}
+                    value={inputNote}
+                    onChange={(e) => setInputNote(e.target.value)}
+                  />
+                </fieldset>
+              );
+            })()}
+
+            {(modalType === "adjust" || modalType === "threshold") && (
               <>
                 {modalType === "adjust" && <AdjustmentBatchSelect inventory={inventory} value={adjustmentBatchId} onChange={id => { setAdjustmentBatchId(id); setInputValue(inventory.batches?.find(batch => batch.id === id)?.quantity ?? 0); }} />}
                 <Input
                   label={
-                    modalType === "import"
-                      ? `Số lượng nhập thêm (${inventory.product?.unit || "đơn vị"})`
-                      : modalType === "adjust"
-                        ? `Số lượng thực tế của lô (${inventory.product?.unit || "đơn vị"})`
-                        : `Ngưỡng tối thiểu mới (${inventory.product?.unit || "đơn vị"})`
+                    modalType === "adjust"
+                      ? `Số lượng thực tế của lô (${inventory.product?.unit || "đơn vị"})`
+                      : `Ngưỡng tối thiểu mới (${inventory.product?.unit || "đơn vị"})`
                   }
                   type="number"
                   value={inputValue}
@@ -671,24 +992,47 @@ const LegacyAdminInventoryDetailPage: React.FC = () => {
                   required
                   min={modalType === "adjust" ? 0 : 1}
                 />
-                {(modalType === "import" || modalType === "adjust") && (
+                {modalType === "adjust" && (
                   <Input label="Ghi chú (tùy chọn)" value={inputNote} onChange={(e) => setInputNote(e.target.value)} />
-                )}
-                {modalType === "import" && (
-                  <>
-                    <Input label="Mã lô (Tùy chọn, để trống sẽ tự sinh)" value={batchCode} onChange={(e) => setBatchCode(e.target.value)} />
-                    <Input label="Ngày hết hạn" type="date" value={expirationDate} onChange={(e) => setExpirationDate(e.target.value)} required />
-                  </>
                 )}
               </>
             )}
 
-            <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
-              <Button type="button" variant="outline" onClick={handleCloseModal} disabled={modalLoading}>
+            {modalType === "import" && importUncertain && (
+              <div role="status" className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                <p className="font-semibold">
+                  Chưa xác nhận được kết quả giao dịch nhập kho từ máy chủ. Dữ liệu và mã yêu cầu đã được khóa để tránh cộng tồn hai lần.
+                </p>
+                {activeImportRequestId && (
+                  <p>
+                    Mã yêu cầu đang giữ: <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">{activeImportRequestId}</code>
+                  </p>
+                )}
+                <p className="text-amber-800">
+                  Bấm <strong>Thử lại cùng mã nhập kho</strong> để gửi lại an toàn. Nếu muốn thay đổi thông tin để tạo phiếu mới, hãy tải lại đối chiếu tồn kho/lô hàng trước rồi xác nhận mở phiên mới.
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button type="button" size="sm" variant="outline" disabled={modalLoading} onClick={handleRefreshForReconcile}>
+                    Tải lại tồn kho để đối chiếu
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" disabled={modalLoading} onClick={handleConfirmReconciledAndReset}>
+                    Đã đối soát — sửa dữ liệu &amp; tạo mã mới
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-slate-100">
+              {modalType === "import" && receiptCost && inputValue > 0 && Number.isFinite(Number(receiptCost)) && Number(receiptCost) >= 0 && (
+                <span className="mr-auto text-sm text-slate-600">
+                  Tổng chi phí dự kiến: <strong className="text-slate-900">{Number(Number(receiptCost) * (costMode === "unitCost" ? inputValue : 1)).toLocaleString("vi-VN", { maximumFractionDigits: 2 })} đ</strong>
+                </span>
+              )}
+              <Button type="button" variant="outline" onClick={handleCloseModal} disabled={modalLoading || (modalType === "import" && importUncertain)}>
                 Hủy
               </Button>
-              <Button type="submit" disabled={modalLoading} className="bg-emerald-600 hover:bg-emerald-700 text-white">
-                {modalLoading ? "Đang xử lý..." : "Xác nhận"}
+              <Button type="submit" isLoading={modalLoading} disabled={modalLoading} className="bg-emerald-600 hover:bg-emerald-700 text-white">
+                {modalType === "import" && importUncertain ? "Thử lại cùng mã nhập kho" : "Xác nhận"}
               </Button>
             </div>
           </form>

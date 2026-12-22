@@ -97,6 +97,7 @@ export async function runLiveProductReadOnlyGraph(scope: ReadOnlyGraphScope, act
         ['inventory.read', 'inventory.recommend'], () => new Date(), true);
     const prior = await store.atomic(state => state.graphRuns?.[graphId]);
     if (prior && prior.status !== 'RUNNING') throw new Error('REPLAYED_EVENT');
+    // đây là yêu cầu khởi tạo workflow
     const result = await workflow.runLangGraph({
         requestId, actorId,
         prompt: 'Read-only product inventory analysis, scope=' +

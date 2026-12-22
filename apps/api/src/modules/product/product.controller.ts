@@ -1,18 +1,18 @@
 import type { Request, Response } from 'express';
 import { sendSuccess } from '../../common/response';
-import { createProduct, deleteProduct, getProductById, getProducts, updateProduct, scheduleDelete, restore, purge, getProductDeletionEligibility } from './product.service';
+import { createProduct, deleteProduct, getProductForReader, getProducts, updateProduct, scheduleDelete, restore, purge, getProductDeletionEligibility } from './product.service';
 import type { CreateProductInput, UpdateProductInput } from './product.validator';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
 
-export const listProducts = async (req: Request, res: Response): Promise<void> => {
+export const listProducts = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     const includeInactive = req.query.includeInactive === 'true';
-    const products = await getProducts(includeInactive);
+    const products = await getProducts(includeInactive, req.user?.role);
 
     sendSuccess(res, 200, 'Get products successfully.', { products });
 };
 
-export const findProduct = async (req: Request, res: Response): Promise<void> => {
-    const product = await getProductById(req.params.id);
+export const findProduct = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    const product = await getProductForReader(req.params.id, req.user?.role);
 
     sendSuccess(res, 200, 'Get product successfully.', { product });
 };

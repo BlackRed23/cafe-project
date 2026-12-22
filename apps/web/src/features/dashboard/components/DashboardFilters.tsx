@@ -107,7 +107,7 @@ export const DashboardFilters: React.FC<DashboardFiltersProps> = ({
           </label>
           {customIncomplete && (
             <span className="text-xs font-semibold text-[var(--dash-danger-ink)]">
-              Vui lòng chọn ngày bắt đầu ≤ ngày kết thúc.
+              Chọn đủ hai ngày theo thứ tự từ sớm đến muộn, tối đa 365 ngày.
             </span>
           )}
         </div>

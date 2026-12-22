@@ -9,6 +9,7 @@ import {
   DashboardSectionSkeleton,
 } from "../../features/dashboard/components/DashboardKpiCards";
 import {
+  getVnBusinessDate,
   useDashboardAnalytics,
   useStaffDashboard,
 } from "../../features/dashboard/hooks/useDashboardAnalytics";
@@ -20,27 +21,6 @@ import type {
   DashboardTabKey,
 } from "../../features/dashboard/dashboard.types";
 import "../../features/dashboard/dashboard.css";
-
-function getTodayVnInputDate(): string {
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-  return formatter.format(new Date());
-}
-
-function getPastVnInputDate(daysAgo: number): string {
-  const d = new Date(Date.now() - daysAgo * 86_400_000);
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-  return formatter.format(d);
-}
 
 const StaffOperationalDashboard: React.FC = () => {
   const navigate = useNavigate();
@@ -69,11 +49,11 @@ const StaffOperationalDashboard: React.FC = () => {
       warn: (data?.lowStockCount ?? 0) + (data?.outOfStockCount ?? 0) > 0,
     },
     {
-      title: "PR chờ nhận hàng",
+      title: "Đơn mua chờ nhận hàng",
       val: data?.pendingReceivePRsCount ?? 0,
-      desc: "Phiếu nhập đang về kho (SENT)",
+      desc: "Đơn mua đã xác nhận hoặc nhận một phần",
       icon: FileSpreadsheet,
-      path: "/admin/purchase-requests",
+      path: "/admin/purchase-requests?tab=orders",
       trend:
         (data?.pendingReceivePRsCount ?? 0) > 0
           ? "Cần đối chiếu nhận hàng"
@@ -135,12 +115,12 @@ const StaffOperationalDashboard: React.FC = () => {
 export const AdminDashboardPage: React.FC = () => {
   const { isStaff, user } = useAuth();
   const [activeTab, setActiveTab] = useState<DashboardTabKey>("overview");
-  const [filters, setFilters] = useState<DashboardFilterState>({
+  const [filters, setFilters] = useState<DashboardFilterState>(() => ({
     period: "30d",
-    from: getPastVnInputDate(29),
-    to: getTodayVnInputDate(),
+    from: getVnBusinessDate(new Date(Date.now() - 29 * 86_400_000)),
+    to: getVnBusinessDate(),
     productType: "ALL",
-  });
+  }));
 
   const userScope = user ? `${user.id}:${user.role}` : "anonymous";
   const analytics = useDashboardAnalytics(activeTab, filters, !isStaff, userScope);
@@ -177,7 +157,7 @@ export const AdminDashboardPage: React.FC = () => {
         customIncomplete={analytics.customIncomplete}
       />
 
-      <main role="tabpanel" aria-label={`Nội dung tab ${activeTab}`}>
+      {!analytics.customIncomplete && <main role="tabpanel" aria-label={`Nội dung tab ${activeTab}`}>
         {activeTab === "overview" && (
           <OverviewTab
             data={analytics.overview.data}
@@ -213,7 +193,7 @@ export const AdminDashboardPage: React.FC = () => {
             onRetrySection={analytics.retrySection}
           />
         )}
-      </main>
+      </main>}
     </div>
   );
 };

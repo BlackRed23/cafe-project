@@ -5,7 +5,6 @@ import {
     createCategory,
     deleteCategory,
     getCategories,
-    getCategoryById,
     getStorefrontCategories,
     updateCategory
 } from './category.service';
@@ -30,12 +29,6 @@ export const listCategories = async (req: Request, res: Response): Promise<void>
     const categories = await getCategories(parsed.data);
 
     sendSuccess(res, 200, 'Lấy danh sách danh mục thành công.', { categories });
-};
-
-export const findCategory = async (req: Request, res: Response): Promise<void> => {
-    const category = await getCategoryById(req.params.id);
-
-    sendSuccess(res, 200, 'Lấy thông tin danh mục thành công.', { category });
 };
 
 export const storeCategory = async (req: Request, res: Response): Promise<void> => {

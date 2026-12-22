@@ -183,12 +183,12 @@ test('UI-01..10: accessible server render for ADMIN/STAFF; purchase review is AD
   const inventoryFactory = (isAdmin, search = '') => load('src/pages/admin/AdminInventoryPage.tsx', {
     'react-router-dom': makeRouter(search), 'lucide-react': mockIcons,
     '../../utils/schedulePageLoad': { schedulePageLoad: () => () => {} },
+    '../../features/inventory/lotFeedback': load('src/features/inventory/lotFeedback.ts'),
     '../../features/inventory/AdjustmentBatchSelect': { AdjustmentBatchSelect: () => null },
     '../../features/inventory/eligibleAdjustmentBatches': { eligibleAdjustmentBatches: () => [] },
     '../../api/inventory.api': { inventoryApi: {} },
     '../../api/ingredients.api': { ingredientsApi: {} },
     '../../features/inventory/InventoryAnalysisPanel': { InventoryAnalysisPanel: ({ purpose }) => React.createElement('section', { 'data-purpose': purpose }, 'Phân tích tồn kho AI') },
-    '../../features/agent/AgentDemandAnalysisPanel': { AgentDemandAnalysisPanel: () => React.createElement('section', null, 'Phân tích nhu cầu nhập hàng') },
     '../../features/inventory/StockReconciliation': { StockReconciliation: () => null },
     './AdminStocktakesPage': { AdminStocktakesPage: () => null },
     '../../features/agent/agent-workspace.css': {},
@@ -205,8 +205,8 @@ test('UI-01..10: accessible server render for ADMIN/STAFF; purchase review is AD
     '../../contexts/ToastContext': { useToast: () => ({ success: () => {}, error: () => {}, warning: () => {}, info: () => {} }) }
   }).AdminInventoryPage;
   const adminInv = renderToStaticMarkup(React.createElement(inventoryFactory(true, 'tab=demand-analysis')));
-  assert.match(adminInv, /Phân tích nhu cầu/);
-  assert.match(adminInv, /Phân tích nhu cầu nhập hàng/);
+  assert.doesNotMatch(adminInv, /Phân tích nhu cầu/);
+  assert.match(adminInv, /PACKAGED_INVENTORY_ANALYSIS/);
   const staffInv = renderToStaticMarkup(React.createElement(inventoryFactory(false, 'tab=demand-analysis')));
   assert.doesNotMatch(staffInv, /Phân tích nhu cầu/);
   const adminPackaged = renderToStaticMarkup(React.createElement(inventoryFactory(true, '')));

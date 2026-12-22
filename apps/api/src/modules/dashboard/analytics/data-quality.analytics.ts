@@ -15,7 +15,7 @@ export function detectDashboardAnomalies(
     trends: TrendAnalyticsResponse
 ): AnomalyItem[] {
     const anomalies: AnomalyItem[] = [];
-    const { summary, comparison } = finance;
+    const { summary } = finance;
 
     // 1. Financial accounting identity mismatch check
     if (Math.abs(summary.reconciledIdentityGap) > 1) {
@@ -140,26 +140,6 @@ export function detectDashboardAnomalies(
                 modulePath: '/admin/ingredients'
             });
         }
-    }
-
-    // 7. Sharp revenue drop vs previous period (> 25% decline when previous > 0)
-    if (
-        comparison.recognizedRevenue.growthPercent !== null &&
-        comparison.recognizedRevenue.growthPercent <= -25
-    ) {
-        anomalies.push({
-            id: 'anomaly-revenue-drop',
-            category: 'BUSINESS',
-            code: 'SHARP_REVENUE_DROP',
-            severity: 'WARNING',
-            title: 'Doanh thu ghi nhận giảm mạnh so với kỳ trước',
-            description: `Doanh thu kỳ hiện tại (${fmtVnd(summary.recognizedRevenue)}) giảm ${Math.abs(comparison.recognizedRevenue.growthPercent).toFixed(1)}% so với kỳ trước (${fmtVnd(comparison.recognizedRevenue.previous ?? 0)}).`,
-            subject: 'Doanh thu sản phẩm ghi nhận',
-            currentValue: `${comparison.recognizedRevenue.growthPercent.toFixed(1)}%`,
-            expectedOrThreshold: 'Giảm không quá 25% so với kỳ trước cùng độ dài',
-            detectionRule: 'PreviousRevenue > 0 AND GrowthRate <= -25% (ngưỡng nghiệp vụ)',
-            modulePath: '/admin/orders'
-        });
     }
 
     // 8. Waste cost spike (> 10% of ingredient consumption cost)

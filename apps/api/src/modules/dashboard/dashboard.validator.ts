@@ -17,10 +17,6 @@ const analyticsQuerySchema = z.object({
     productType: z.enum(['ALL', 'PACKAGED', 'PREPARED']).optional()
 });
 
-const legacyDaysSchema = z.object({
-    days: z.coerce.number().int().min(1).max(365).default(30)
-});
-
 export function vnDayStartUtc(dateStr: string): Date {
     const [y, m, d] = dateStr.split('-').map(Number);
     if (!y || !m || !d) {
@@ -55,31 +51,19 @@ export function enumerateVnDays(startUtc: Date, days: number): string[] {
     return result;
 }
 
-export function parseLegacyDaysQuery(query: Record<string, unknown>, fallback = 30): number {
-    const rawDays = query.days;
-    if (rawDays === undefined || rawDays === '') {
-        return fallback;
-    }
-    const parsed = legacyDaysSchema.safeParse({ days: rawDays });
-    if (!parsed.success) {
-        throw new HttpError(400, 'Tham số days phải là số nguyên từ 1 đến 365.');
-    }
-    return parsed.data.days;
-}
-
 export function parseDashboardAnalyticsQuery(
     query: Record<string, unknown>,
     now = new Date()
 ): { period: DatePeriodWindow; productType: ProductTypeFilter } {
     const parsed = analyticsQuerySchema.safeParse({
-        period: typeof query.period === 'string' && query.period ? query.period : undefined,
+        period: query.period === '' ? undefined : query.period,
         days: query.days !== undefined && query.days !== '' ? query.days : undefined,
-        from: typeof query.from === 'string' && query.from ? query.from : undefined,
-        to: typeof query.to === 'string' && query.to ? query.to : undefined,
+        from: query.from === '' ? undefined : query.from,
+        to: query.to === '' ? undefined : query.to,
         productType:
             typeof query.productType === 'string' && query.productType
                 ? query.productType.toUpperCase()
-                : undefined
+                : query.productType === '' ? undefined : query.productType
     });
 
     if (!parsed.success) {
@@ -91,7 +75,11 @@ export function parseDashboardAnalyticsQuery(
     const todayStr = businessDay(now);
     const todayStartUtc = vnDayStartUtc(todayStr);
 
-    if (rawPeriod === 'custom' || (from && to)) {
+    if (rawPeriod && rawPeriod !== 'custom' && (from || to)) {
+        throw new HttpError(400, 'Không thể kết hợp kỳ định sẵn với khoảng ngày tùy chọn.');
+    }
+
+    if (rawPeriod === 'custom' || (!rawPeriod && (from || to))) {
         if (!from || !to) {
             throw new HttpError(400, 'Khoảng thời gian tùy chọn yêu cầu cả ngày bắt đầu (from) và ngày kết thúc (to).');
         }

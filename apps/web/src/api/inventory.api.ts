@@ -190,10 +190,15 @@ export const inventoryApi = {
     throw new Error("Invalid payload for updateInventory");
   },
 
-  importInventory: async (payload: { productId: string; quantity: number; note?: string; batchCode?: string; expirationDate?: string }) => {
+  importInventory: async (payload: { productId: string; requestId: string; quantity?: number; purchaseQuantity?: number; supplierId?: string; unitCost?: number; totalCost?: number; note?: string; batchCode?: string; expirationDate: string }) => {
     const response = await apiClient.post("/inventories/import", {
       inventoryId: await resolveInventoryId(payload.productId),
+      requestId: payload.requestId,
       quantity: payload.quantity,
+      purchaseQuantity: payload.purchaseQuantity,
+      supplierId: payload.supplierId,
+      unitCost: payload.unitCost,
+      totalCost: payload.totalCost,
       note: payload.note,
       batchCode: payload.batchCode,
       expirationDate: payload.expirationDate,

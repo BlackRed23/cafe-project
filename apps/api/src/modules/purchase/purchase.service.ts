@@ -2,6 +2,7 @@ import { PurchaseRequestStatus, Prisma, prisma,
     loadVerifiedReconciliationProposals, computeLiveReconciliationStateVersion,
     clearPurchaseReconciliationProposal, purchaseReconciliationKey,
     type VerifiedPurchaseReconciliationProposal, type StoredPurchaseReconciliationProposal } from '@cafe-project/database';
+import { readVerifiedStockState } from './purchase-intelligence.service';
 import { HttpError } from '../../common/http-error';
 
 // sử lý yêu cầu nhập hàng 
@@ -192,8 +193,23 @@ const purchaseConversionForItem = (request: PurchaseConversionRequest, item: Pur
     };
 };
 
+async function receiptStockSafe(request: PurchaseRequestRecord): Promise<boolean> {
+    try {
+        for (const item of request.items) {
+            const id = item.ingredientId ?? item.productId ?? item.inventory?.productId;
+            if (!id) return false;
+            const stock = await readVerifiedStockState(prisma, item.ingredientId ? 'INGREDIENT' : 'PRODUCT', id);
+            if (!stock.valid || stock.available.lte(stock.threshold)) return false;
+        }
+        return request.items.length > 0;
+    } catch (error) {
+        console.error('[PURCHASE] Không thể xác minh tồn khả dụng sau nhận hàng', request.id, error);
+        return false;
+    }
+}
+
 const emailStatusForRequest = (request: Pick<PurchaseRequestRecord, 'status' | 'emailSentAt' | 'lastEmailError'>): string => {
-    if (request.status === PurchaseRequestStatus.SENT || request.emailSentAt) return 'Đã gửi';
+    if (request.emailSentAt) return 'Đã gửi';
     if (request.lastEmailError) return 'Gửi lỗi';
     return 'Chưa gửi';
 };
@@ -296,6 +312,8 @@ const toDto = async (
             id: item.id,
             inventoryId: item.inventoryId,
             ingredientId: item.ingredientId,
+            expiryClassification: item.ingredient?.expiryClassification,
+            expiryClassificationRequired: item.ingredient?.expiryClassificationRequired,
             productId: item.productId,
             productName: getItemDisplayName(item),
             productSku: getItemDisplaySku(item),
@@ -724,7 +742,7 @@ export const purchaseService = {
                 if (existingReceipt.purchaseRequestId !== id || existingReceipt.receivedBy !== userId ||
                     existingReceipt.requestHash !== h)
                     throw new HttpError(409, 'Mã nhận hàng đã được dùng với nội dung khác.');
-                return { purchaseRequest: await toDto(request), isStockSafe: true, replayed: true };
+                return { purchaseRequest: await toDto(request), isStockSafe: await receiptStockSafe(request), replayed: true };
             }
         }
 
@@ -753,29 +771,17 @@ export const purchaseService = {
         }
 
         if (request.status !== PurchaseRequestStatus.SENT && !request.emailSentAt) {
-            throw new HttpError(400, 'Chỉ có thể nhận hàng sau khi đã gửi email đặt hàng cho nhà cung cấp.');
+            throw new HttpError(400, 'Chỉ có thể nhận hàng sau khi xác nhận đặt hàng.');
         }
         try {
             const received = await purchaseRepository.receive(request, input, userId);
 
-            let isStockSafe = true;
-            for (const item of received.items) {
-                if (item.productId) {
-                    const inventory = await prisma.inventory.findUnique({ where: { productId: item.productId } });
-                    const minThreshold = inventory?.minThreshold || 0;
-                    if (inventory && inventory.quantity <= minThreshold) {
-                        isStockSafe = false;
-                        break;
-                    }
-                } else if (item.ingredientId) {
-                    const ing = await prisma.ingredient.findUnique({ where: { id: item.ingredientId } });
-                    if (ing && Number(ing.quantity) <= Number(ing.minThreshold)) {
-                        isStockSafe = false;
-                        break;
-                    }
-                }
+            if ('receiptId' in received && typeof received.receiptId === 'string') {
+                scanCommittedBusinessEvent('PURCHASE_RECEIVED', received.receiptId, userId).catch((error) => {
+                    console.error('[AI_AGENT] Failed to scan inventory after purchase receive', error);
+                });
             }
-
+            const isStockSafe = await receiptStockSafe(received);
             const isPartial = received.status !== PurchaseRequestStatus.RECEIVED && received.status !== PurchaseRequestStatus.COMPLETED;
             
             const productNames = received.items.map(getItemDisplayName).join(', ');
@@ -801,11 +807,6 @@ export const purchaseService = {
                 }
             });
 
-            if ('receiptId' in received && typeof received.receiptId === 'string') {
-                scanCommittedBusinessEvent('PURCHASE_RECEIVED', received.receiptId, userId).catch((error) => {
-                    console.error('[AI_AGENT] Failed to scan inventory after purchase receive', error);
-                });
-            }
             return { purchaseRequest: await toDto(received), isStockSafe };
         } catch (error) {
             if (error instanceof HttpError) throw error;
