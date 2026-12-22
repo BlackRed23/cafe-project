@@ -94,7 +94,7 @@ export const scheduleProductPurgeCron = () => {
 
 export const schedulePaymentExpirationCron = () => {
   const enabled = process.env.ENABLE_PAYMENT_EXPIRE_CRON !== 'false';
-  const schedule = process.env.PAYMENT_EXPIRE_CRON_SCHEDULE || '*/5 * * * *';
+  const schedule = process.env.PAYMENT_EXPIRE_CRON_SCHEDULE || '* * * * *';
 
   if (enabled) {
     cron.schedule(schedule, () => {

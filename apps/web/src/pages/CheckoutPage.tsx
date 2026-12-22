@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
+import { useAuth } from "../contexts/AuthContext";
 import { useCart } from "../contexts/CartContext";
 import { getOrderErrorMessage, ordersApi } from "../api/orders.api";
 import { paymentsApi } from "../api/payments.api";
@@ -48,18 +49,88 @@ const VN_PHONE_REGEX = /^(0|\+84)(3|5|7|8|9)\d{8}$/;
 const HAS_LETTER_REGEX = /\p{L}/u;
 const normalizePhone = (value: string) => value.replace(/[\s.-]+/g, "").trim();
 
+const CHECKOUT_DRAFT_TTL_MS = 10 * 60 * 1000; // 10 phút
+
+type CheckoutDraft = {
+  shippingName: string;
+  shippingPhone: string;
+  selectedProvinceCode: number | "";
+  selectedDistrictCode: number | "";
+  selectedWardCode: number | "";
+  address: string;
+  note: string;
+  paymentMethod: PaymentMethod;
+  savedAt: number;
+};
+
+const getCheckoutDraftKey = (userId?: string): string | null =>
+  userId ? `checkout_draft_${userId}` : null;
+
+const parseAreaCode = (value: unknown): number | "" => {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  return "";
+};
+
+const readCheckoutDraft = (storageKey: string | null): CheckoutDraft | null => {
+  if (!storageKey) return null;
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CheckoutDraft>;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      typeof parsed.savedAt !== "number" ||
+      Date.now() - parsed.savedAt > CHECKOUT_DRAFT_TTL_MS
+    ) {
+      localStorage.removeItem(storageKey);
+      return null;
+    }
+    const method: PaymentMethod =
+      parsed.paymentMethod === "VIET_QR" || parsed.paymentMethod === "CASH"
+        ? parsed.paymentMethod
+        : "CASH";
+    return {
+      shippingName: typeof parsed.shippingName === "string" ? parsed.shippingName : "",
+      shippingPhone: typeof parsed.shippingPhone === "string" ? parsed.shippingPhone : "",
+      selectedProvinceCode: parseAreaCode(parsed.selectedProvinceCode),
+      selectedDistrictCode: parseAreaCode(parsed.selectedDistrictCode),
+      selectedWardCode: parseAreaCode(parsed.selectedWardCode),
+      address: typeof parsed.address === "string" ? parsed.address : "",
+      note: typeof parsed.note === "string" ? parsed.note : "",
+      paymentMethod: method,
+      savedAt: parsed.savedAt,
+    };
+  } catch {
+    localStorage.removeItem(storageKey);
+    return null;
+  }
+};
+
 export const CheckoutPage: React.FC = () => {
+  const { user } = useAuth();
   const { items, totalAmount: subtotal, clearCart } = useCart();
   const navigate = useNavigate();
   const toast = useToast();
 
-  const [shippingName, setShippingName] = useState("");
-  const [shippingPhone, setShippingPhone] = useState("");
-  const [address, setAddress] = useState("");
-  const [note, setNote] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
+  const draftKey = getCheckoutDraftKey(user?.id);
+  const [initialDraft] = useState<CheckoutDraft | null>(() => readCheckoutDraft(draftKey));
+
+  const [shippingName, setShippingName] = useState(() => initialDraft?.shippingName ?? "");
+  const [shippingPhone, setShippingPhone] = useState(() => initialDraft?.shippingPhone ?? "");
+  const [address, setAddress] = useState(() => initialDraft?.address ?? "");
+  const [note, setNote] = useState(() => initialDraft?.note ?? "");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    () => initialDraft?.paymentMethod ?? "CASH"
+  );
   const [vietqrEnabled, setVietqrEnabled] = useState(false);
   const [vietQrOrderId, setVietQrOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (vietQrOrderId) {
+      window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+    }
+  }, [vietQrOrderId]);
 
   useEffect(() => {
     let active = true;
@@ -73,9 +144,14 @@ export const CheckoutPage: React.FC = () => {
           Boolean(cfg.accountNumber?.trim()) &&
           Boolean(cfg.accountName?.trim());
         setVietqrEnabled(ready);
+        if (!ready) {
+          setPaymentMethod((prev) => (prev === "VIET_QR" ? "CASH" : prev));
+        }
       })
       .catch(() => {
-        if (active) setVietqrEnabled(false);
+        if (!active) return;
+        setVietqrEnabled(false);
+        setPaymentMethod((prev) => (prev === "VIET_QR" ? "CASH" : prev));
       });
     return () => {
       active = false;
@@ -92,12 +168,83 @@ export const CheckoutPage: React.FC = () => {
   const [districts, setDistricts] = useState<AdministrativeArea[]>([]);
   const [wards, setWards] = useState<AdministrativeArea[]>([]);
 
-  const [selectedProvinceCode, setSelectedProvinceCode] = useState<number | "">("");
-  const [selectedDistrictCode, setSelectedDistrictCode] = useState<number | "">("");
-  const [selectedWardCode, setSelectedWardCode] = useState<number | "">("");
+  const [selectedProvinceCode, setSelectedProvinceCode] = useState<number | "">(
+    () => initialDraft?.selectedProvinceCode ?? ""
+  );
+  const [selectedDistrictCode, setSelectedDistrictCode] = useState<number | "">(
+    () => initialDraft?.selectedDistrictCode ?? ""
+  );
+  const [selectedWardCode, setSelectedWardCode] = useState<number | "">(
+    () => initialDraft?.selectedWardCode ?? ""
+  );
   const [locationError, setLocationError] = useState<string | null>(null);
   const [locationReloadKey, setLocationReloadKey] = useState(0);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+
+  const hasDraftContent = Boolean(
+    shippingName.trim() ||
+      shippingPhone.trim() ||
+      selectedProvinceCode ||
+      selectedDistrictCode ||
+      selectedWardCode ||
+      address.trim() ||
+      note.trim() ||
+      paymentMethod !== "CASH"
+  );
+
+  useEffect(() => {
+    if (!draftKey || vietQrOrderId) return;
+    if (!hasDraftContent) {
+      localStorage.removeItem(draftKey);
+      return;
+    }
+    const draft: CheckoutDraft = {
+      shippingName,
+      shippingPhone,
+      selectedProvinceCode,
+      selectedDistrictCode,
+      selectedWardCode,
+      address,
+      note,
+      paymentMethod,
+      savedAt: Date.now(),
+    };
+    try {
+      localStorage.setItem(draftKey, JSON.stringify(draft));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    draftKey,
+    vietQrOrderId,
+    hasDraftContent,
+    shippingName,
+    shippingPhone,
+    selectedProvinceCode,
+    selectedDistrictCode,
+    selectedWardCode,
+    address,
+    note,
+    paymentMethod,
+  ]);
+
+  const handleClearDraft = () => {
+    setShippingName("");
+    setShippingPhone("");
+    setSelectedProvinceCode("");
+    setSelectedDistrictCode("");
+    setSelectedWardCode("");
+    setDistricts([]);
+    setWards([]);
+    setAddress("");
+    setNote("");
+    setPaymentMethod("CASH");
+    setFieldErrors({});
+    if (draftKey) {
+      localStorage.removeItem(draftKey);
+    }
+    toast.info("Đã xóa thông tin đặt hàng đã lưu.");
+  };
 
   const clearFieldError = (field: CheckoutField) => {
     setFieldErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev));
@@ -283,6 +430,9 @@ export const CheckoutPage: React.FC = () => {
 
     try {
       const createdOrder = await ordersApi.createOrder(payload);
+      if (draftKey) {
+        localStorage.removeItem(draftKey);
+      }
       clearCart();
 
       if (paymentMethod === "VIET_QR") {
@@ -304,26 +454,25 @@ export const CheckoutPage: React.FC = () => {
 
   if (vietQrOrderId) {
     return (
-      <div className="flex flex-col gap-10 pb-24">
-        <section className="relative bg-[#1e130e] text-white py-14 px-4 text-center overflow-hidden">
-          <div
-            className="absolute inset-0 opacity-10 mix-blend-overlay bg-cover bg-center"
-            style={{ backgroundImage: "url('/images/page-header-bg.jpg')" }}
-          ></div>
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full relative z-10 flex flex-col items-center gap-2">
-            <span className="text-[#c49b76] text-xs font-bold uppercase tracking-widest flex items-center gap-1">
-              <Sparkles size={12} /> Chuyển khoản ngân hàng
-            </span>
-            <h1 className="text-3xl sm:text-4xl font-extrabold font-serif">
-              Thanh Toán VietQR
-            </h1>
-            <p className="text-sm text-amber-200/60 font-light max-w-md">
-              Quét mã QR ngay tại đây, hệ thống sẽ tự động xác nhận ngay khi nhận được tiền
-            </p>
+      <div className="py-6 sm:py-8 pb-16">
+        <div className="max-w-4xl w-full mx-auto px-4 sm:px-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-widest text-[var(--color-cafe-brand)] flex items-center gap-1">
+                <Sparkles size={12} /> Chuyển khoản ngân hàng
+              </p>
+              <h1 className="text-xl sm:text-2xl font-extrabold text-[var(--color-cafe-ink)]">
+                Hoàn tất thanh toán VietQR
+              </h1>
+            </div>
+            <Link
+              to="/my-orders"
+              className="text-xs font-semibold text-[var(--color-cafe-muted)] hover:text-[var(--color-cafe-brand)] hover:underline transition-colors"
+            >
+              Xem đơn hàng của tôi →
+            </Link>
           </div>
-        </section>
 
-        <div className="max-w-3xl w-full mx-auto px-4 sm:px-6 lg:px-8">
           <VietQrPaymentPanel
             orderId={vietQrOrderId}
             onViewOrders={() => navigate("/my-orders")}
@@ -392,9 +541,20 @@ export const CheckoutPage: React.FC = () => {
 
             {/* Shipping Info Section */}
             <div className="space-y-5">
-              <h3 className="text-lg font-bold text-slate-800 border-b border-amber-900/5 pb-4 flex items-center gap-2 uppercase tracking-wider">
-                <ShoppingBag size={20} className="text-amber-800" /> Thông tin giao hàng
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-900/5 pb-4">
+                <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2 uppercase tracking-wider">
+                  <ShoppingBag size={20} className="text-amber-800" /> Thông tin giao hàng
+                </h3>
+                {hasDraftContent && (
+                  <button
+                    type="button"
+                    onClick={handleClearDraft}
+                    className="text-xs font-semibold text-[var(--color-cafe-muted)] hover:text-rose-600 hover:underline transition-colors cursor-pointer"
+                  >
+                    Xóa thông tin đã lưu
+                  </button>
+                )}
+              </div>
 
               {/* Shipping Name */}
               <div>

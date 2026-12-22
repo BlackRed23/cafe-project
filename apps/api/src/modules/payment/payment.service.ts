@@ -13,7 +13,8 @@ import type { JwtUserPayload } from '../auth/auth.service';
 import { systemSettingRepository } from '../system-setting/system-setting.repository';
 import { getVNPayConfig } from './payment-gateway.config';
 import { createVNPayUrl, verifyVNPaySignature, type VNPayIpnQuery } from './vnpay.gateway';
-import { paymentRepository, type PaymentRecord } from './payment.repository';
+import { paymentRepository, resolveVietQRPaymentExpireMinutes, type PaymentRecord } from './payment.repository';
+import { orderRepository } from '../order/order.repository';
 import type {
     CreatePaymentUrlInput,
     MarkRefundedInput,
@@ -52,7 +53,20 @@ export interface OrderVietQRDto {
     orderStatus: OrderStatus;
     orderId: string;
     paymentId: string;
+    demoConfirmEnabled: boolean;
+    expiresAt: string | null;
+    serverNow: string;
+    expired: boolean;
 }
+
+export { resolveVietQRPaymentExpireMinutes };
+
+export const isVietQRDemoConfirmEnabled = (): boolean => {
+    if ((process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production') {
+        return false;
+    }
+    return (process.env.VIETQR_DEMO_CONFIRM_ENABLED ?? '').trim().toLowerCase() === 'true';
+};
 
 const readOptionalSettingValue = async (key: string): Promise<string> => {
     const record = await systemSettingRepository.findByKey(key);
@@ -93,10 +107,42 @@ export const getOrderVietQR = async (orderId: string, user: JwtUserPayload): Pro
         throw new HttpError(400, 'Phương thức thanh toán VietQR hiện chưa được bật hoặc chưa cấu hình đầy đủ.');
     }
 
+    const now = new Date();
+    const effectiveExpiresAt =
+        payment.expiresAt ??
+        new Date(payment.createdAt.getTime() + resolveVietQRPaymentExpireMinutes() * 60 * 1000);
+
+    let currentOrderStatus = payment.order.status;
+    let currentPaymentStatus = payment.order.paymentStatus;
+    const isExpired =
+        payment.status === TransactionStatus.EXPIRED ||
+        (currentPaymentStatus === PaymentStatus.PENDING && effectiveExpiresAt <= now);
+
+    if (isExpired && currentPaymentStatus === PaymentStatus.PENDING && currentOrderStatus !== OrderStatus.CANCELLED) {
+        await paymentRepository.markVietQRPaymentExpired(payment.id);
+        const fullOrder = await orderRepository.findById(payment.orderId);
+        if (fullOrder && fullOrder.status !== OrderStatus.CANCELLED) {
+            const cancelledOrder = await orderRepository.updateStatus(
+                fullOrder,
+                OrderStatus.CANCELLED,
+                null,
+                PaymentStatus.FAILED
+            );
+            currentOrderStatus = cancelledOrder.status;
+            currentPaymentStatus = cancelledOrder.paymentStatus;
+        } else {
+            currentOrderStatus = OrderStatus.CANCELLED;
+            currentPaymentStatus = PaymentStatus.FAILED;
+        }
+    }
+
     const amount = Math.round(Number(payment.amount));
     const merchantRef = payment.merchantRef?.trim() || `CF${payment.orderId.slice(-8).toUpperCase()}`;
     const memo = `Thanh toan don hang ${merchantRef}`;
-    const src = `https://img.vietqr.io/image/${bankName}-${accountNumber}-compact2.png?amount=${amount}&addInfo=${encodeURIComponent(memo)}&accountName=${encodeURIComponent(accountName)}`;
+    const demoConfirmEnabled = isVietQRDemoConfirmEnabled();
+    const src = isExpired
+        ? ''
+        : `https://img.vietqr.io/image/${bankName}-${accountNumber}-compact2.png?amount=${amount}&addInfo=${encodeURIComponent(memo)}&accountName=${encodeURIComponent(accountName)}`;
 
     return {
         src,
@@ -105,10 +151,71 @@ export const getOrderVietQR = async (orderId: string, user: JwtUserPayload): Pro
         accountName,
         amount,
         memo,
-        paymentStatus: payment.order.paymentStatus,
-        orderStatus: payment.order.status,
+        paymentStatus: currentPaymentStatus,
+        orderStatus: currentOrderStatus,
         orderId: payment.orderId,
-        paymentId: payment.id
+        paymentId: payment.id,
+        demoConfirmEnabled,
+        expiresAt: effectiveExpiresAt.toISOString(),
+        serverNow: now.toISOString(),
+        expired: isExpired
+    };
+};
+
+export const confirmOrderVietQRDemo = async (
+    orderId: string,
+    user: JwtUserPayload
+): Promise<OrderVietQRDto> => {
+    if (!isVietQRDemoConfirmEnabled()) {
+        throw new HttpError(
+            403,
+            'Chức năng xác nhận thanh toán VietQR (Demo/Test) hiện đang tắt.'
+        );
+    }
+
+    const cleanOrderId = extractOrderIdFromMerchantRef(orderId) || orderId;
+    const payment = await ensurePayment(await paymentRepository.findLatestByOrderId(cleanOrderId));
+    if (user.role === 'CUSTOMER' && payment.order.userId !== user.id) {
+        throw new HttpError(403, 'Forbidden.');
+    }
+    if (payment.method !== PaymentMethod.VIET_QR) {
+        throw new HttpError(400, 'Đơn hàng này không sử dụng phương thức thanh toán VietQR.');
+    }
+
+    const txResult = await paymentRepository.applyVietQRDemoConfirmTx({
+        paymentId: payment.id,
+        orderId: payment.orderId,
+        actorId: user.id,
+        actorRole: user.role
+    });
+
+    const config = await getVietQRConfig();
+    const bankName = config.bankName.trim();
+    const accountNumber = config.accountNumber.trim();
+    const accountName = config.accountName.trim();
+    const amount = Math.round(Number(payment.amount));
+    const merchantRef = payment.merchantRef?.trim() || `CF${payment.orderId.slice(-8).toUpperCase()}`;
+    const memo = `Thanh toan don hang ${merchantRef}`;
+    const src =
+        bankName && accountNumber
+            ? `https://img.vietqr.io/image/${bankName}-${accountNumber}-compact2.png?amount=${amount}&addInfo=${encodeURIComponent(memo)}&accountName=${encodeURIComponent(accountName)}`
+            : '';
+
+    return {
+        src,
+        bankName,
+        accountNumber,
+        accountName,
+        amount,
+        memo,
+        paymentStatus: txResult.paymentStatus,
+        orderStatus: txResult.orderStatus,
+        orderId: payment.orderId,
+        paymentId: payment.id,
+        demoConfirmEnabled: true,
+        expiresAt: payment.expiresAt ? payment.expiresAt.toISOString() : null,
+        serverNow: new Date().toISOString(),
+        expired: false
     };
 };
 
@@ -773,6 +880,31 @@ export const processSepayWebhook = async (
         };
     }
 
+    if (
+        payment.status === TransactionStatus.EXPIRED ||
+        (payment.expiresAt && payment.expiresAt <= new Date())
+    ) {
+        await paymentRepository.createCallbackLog({
+            method: PaymentMethod.VIET_QR,
+            providerEventId: null,
+            eventType: 'SEPAY_WEBHOOK',
+            paymentId: payment.id,
+            signatureValid: true,
+            rawPayload,
+            headers: sanitizedHeaders,
+            status: CallbackStatus.FAILED,
+            errorMessage: 'PAYMENT_EXPIRED'
+        });
+        return {
+            statusCode: 200,
+            body: {
+                success: true,
+                status: 'PAYMENT_EXPIRED',
+                message: 'Payment has expired; not marked as PAID.'
+            }
+        };
+    }
+
     const expectedAmount = new Prisma.Decimal(payment.amount);
     if (transferAmount.lt(expectedAmount)) {
         await paymentRepository.createCallbackLog({
@@ -825,6 +957,17 @@ export const processSepayWebhook = async (
                     success: true,
                     status: 'ORDER_CANCELLED',
                     message: 'Order is cancelled; payment not marked as PAID.'
+                }
+            };
+        }
+
+        if (txResult.outcome === 'PAYMENT_EXPIRED') {
+            return {
+                statusCode: 200,
+                body: {
+                    success: true,
+                    status: 'PAYMENT_EXPIRED',
+                    message: 'Payment has expired; not marked as PAID.'
                 }
             };
         }

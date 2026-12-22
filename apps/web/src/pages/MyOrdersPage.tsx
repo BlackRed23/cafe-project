@@ -51,6 +51,12 @@ export const MyOrdersPage: React.FC = () => {
   const [reviewsByItemId, setReviewsByItemId] = useState<Record<string, ProductReview>>({});
   const [reviewModalTarget, setReviewModalTarget] = useState<ReviewModalTarget | null>(null);
   const [vietQrModalOrderId, setVietQrModalOrderId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const fetchOrders = async () => {
@@ -195,10 +201,15 @@ export const MyOrdersPage: React.FC = () => {
                 method === "VNPAY" &&
                 order.paymentStatus === "PENDING" &&
                 order.status !== "CANCELLED";
+              const isVietQrExpired =
+                method === "VIET_QR" &&
+                Boolean(order.payment?.expiresAt) &&
+                new Date(order.payment!.expiresAt!).getTime() <= nowMs;
               const canPayVietQr =
                 method === "VIET_QR" &&
                 order.paymentStatus === "PENDING" &&
-                order.status !== "CANCELLED";
+                order.status !== "CANCELLED" &&
+                !isVietQrExpired;
 
               return (
                 <div
@@ -506,6 +517,15 @@ export const MyOrdersPage: React.FC = () => {
                 prev.map((o) =>
                   o.id === paidData.orderId
                     ? { ...o, paymentStatus: "PAID", status: paidData.orderStatus }
+                    : o
+                )
+              );
+            }}
+            onExpired={(expiredData) => {
+              setOrders((prev) =>
+                prev.map((o) =>
+                  o.id === expiredData.orderId
+                    ? { ...o, paymentStatus: "FAILED", status: "CANCELLED" }
                     : o
                 )
               );
