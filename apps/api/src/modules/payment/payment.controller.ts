@@ -5,6 +5,7 @@ import type { VNPayIpnQuery } from './vnpay.gateway';
 import { reconcileProviderPayment } from './payment-reconciliation.service';
 import { attestCashPaymentRefund, executePaymentRefund, getPaymentRefund, reconcilePaymentRefund, requestPaymentRefund } from './payment-refund.service';
 import {
+    confirmOrderVietQRDemo,
     createPaymentUrl,
     getOrderVietQR,
     getPaymentByOrderId,
@@ -87,6 +88,12 @@ export const getOrderVietQRHandler = async (req: AuthenticatedRequest, res: Resp
     if (!req.user) return sendError(res, 401, 'Authentication is required.');
     const result = await getOrderVietQR(req.params.orderId, req.user);
     sendSuccess(res, 200, 'Get VietQR payment info successfully.', result);
+};
+
+export const confirmOrderVietQRDemoHandler = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    if (!req.user) return sendError(res, 401, 'Authentication is required.');
+    const result = await confirmOrderVietQRDemo(req.params.orderId, req.user);
+    sendSuccess(res, 200, 'Xác nhận thanh toán VietQR (Demo/Test) thành công.', result);
 };
 
 export const reconcilePaymentHandler = async (req: AuthenticatedRequest, res: Response): Promise<void> => {

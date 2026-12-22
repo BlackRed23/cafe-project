@@ -114,12 +114,22 @@ const prismaMock = {
             let count = 0;
             for (const order of orders) {
                 if (where.id && order.id !== where.id) continue;
+                if (where.status && typeof where.status === 'string' && order.status !== where.status) continue;
                 if (where.status?.not && order.status === where.status.not) continue;
                 if (where.paymentStatus?.not && order.paymentStatus === where.paymentStatus.not) continue;
-                Object.assign(order, data, { updatedAt: new Date() });
+                const nextData = { ...data };
+                if (nextData.version && typeof nextData.version === 'object' && 'increment' in nextData.version) {
+                    nextData.version = (order.version ?? 0) + nextData.version.increment;
+                }
+                Object.assign(order, nextData, { updatedAt: new Date() });
                 count += 1;
             }
             return { count };
+        }
+    },
+    orderOperation: {
+        async create({ data }) {
+            return { id: nextId('op'), ...data };
         }
     },
     payment: {
@@ -626,5 +636,181 @@ describe('VietQR & SePay Webhook + Manual Fallback', () => {
         assert.equal(dupRes.status, 409);
         assert.equal(orders[2].paymentStatus, 'PENDING');
         assert.equal(payments[2].status, 'PENDING');
+    });
+
+    test('8. VietQR Demo/Test confirm is disabled by default and in production (403)', async () => {
+        const prevDemo = process.env.VIETQR_DEMO_CONFIRM_ENABLED;
+        const prevNodeEnv = process.env.NODE_ENV;
+        const custToken = signToken(users[2]);
+
+        try {
+            delete process.env.VIETQR_DEMO_CONFIRM_ENABLED;
+            process.env.NODE_ENV = 'development';
+
+            const getRes = await request(app, '/api/payments/order/ord_00001234abcd/vietqr', {
+                method: 'GET',
+                headers: { authorization: `Bearer ${custToken}` }
+            });
+            assert.equal(getRes.status, 200);
+            assert.equal((await getRes.json()).data.demoConfirmEnabled, false);
+
+            const postDisabled = await request(app, '/api/payments/order/ord_00001234abcd/vietqr/demo-confirm', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${custToken}` }
+            });
+            assert.equal(postDisabled.status, 403);
+
+            // Even if flag is true, NODE_ENV=production forces it off
+            process.env.VIETQR_DEMO_CONFIRM_ENABLED = 'true';
+            process.env.NODE_ENV = 'production';
+
+            const getProd = await request(app, '/api/payments/order/ord_00001234abcd/vietqr', {
+                method: 'GET',
+                headers: { authorization: `Bearer ${custToken}` }
+            });
+            assert.equal(getProd.status, 200);
+            assert.equal((await getProd.json()).data.demoConfirmEnabled, false);
+
+            const postProd = await request(app, '/api/payments/order/ord_00001234abcd/vietqr/demo-confirm', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${custToken}` }
+            });
+            assert.equal(postProd.status, 403);
+        } finally {
+            if (prevDemo === undefined) delete process.env.VIETQR_DEMO_CONFIRM_ENABLED;
+            else process.env.VIETQR_DEMO_CONFIRM_ENABLED = prevDemo;
+            if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+            else process.env.NODE_ENV = prevNodeEnv;
+        }
+    });
+
+    test('9. VietQR Demo/Test confirm checks owner, blocks CANCELLED, marks PAID + PROCESSING, logs callback, and is idempotent', async () => {
+        const prevDemo = process.env.VIETQR_DEMO_CONFIRM_ENABLED;
+        const prevNodeEnv = process.env.NODE_ENV;
+        const ownerToken = signToken(users[2]);
+        const otherCustToken = signToken(users[3]);
+
+        try {
+            process.env.VIETQR_DEMO_CONFIRM_ENABLED = 'true';
+            process.env.NODE_ENV = 'development';
+
+            const getRes = await request(app, '/api/payments/order/ord_00001234abcd/vietqr', {
+                method: 'GET',
+                headers: { authorization: `Bearer ${ownerToken}` }
+            });
+            assert.equal(getRes.status, 200);
+            const getBody = await getRes.json();
+            assert.equal(getBody.data.demoConfirmEnabled, true);
+            assert.match(getBody.data.src, /^https:\/\/img\.vietqr\.io\/image\/MB-0012345678-compact2\.png\?/);
+
+            // Non-owner customer -> 403
+            const forbiddenRes = await request(app, '/api/payments/order/ord_00001234abcd/vietqr/demo-confirm', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${otherCustToken}` }
+            });
+            assert.equal(forbiddenRes.status, 403);
+
+            // Cancelled order -> 409
+            const cancelledRes = await request(app, '/api/payments/order/ord_00009999efgh/vietqr/demo-confirm', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${ownerToken}` }
+            });
+            assert.equal(cancelledRes.status, 409);
+
+            // Owner confirms PENDING order -> PAID + PROCESSING + demo callback log
+            const confirmRes = await request(app, '/api/payments/order/ord_00001234abcd/vietqr/demo-confirm', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${ownerToken}` }
+            });
+            assert.equal(confirmRes.status, 200);
+            const confirmBody = await confirmRes.json();
+            assert.equal(confirmBody.success, true);
+            assert.equal(confirmBody.data.paymentStatus, 'PAID');
+            assert.equal(confirmBody.data.orderStatus, 'PROCESSING');
+            assert.equal(confirmBody.data.demoConfirmEnabled, true);
+
+            assert.equal(payments[0].status, 'PAID');
+            assert.ok(payments[0].paidAt instanceof Date);
+            assert.match(payments[0].providerTxnId, /^DEMO_VIETQR_/);
+            assert.equal(orders[0].paymentStatus, 'PAID');
+            assert.equal(orders[0].status, 'PROCESSING');
+
+            assert.equal(callbacks.length, 1);
+            assert.equal(callbacks[0].eventType, 'VIETQR_DEMO_CONFIRM');
+            assert.equal(callbacks[0].status, 'APPLIED');
+            assert.equal(callbacks[0].rawPayload.demo, true);
+
+            // Second call is idempotent
+            const replayRes = await request(app, '/api/payments/order/ord_00001234abcd/vietqr/demo-confirm', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${ownerToken}` }
+            });
+            assert.equal(replayRes.status, 200);
+            assert.equal((await replayRes.json()).data.paymentStatus, 'PAID');
+            assert.equal(callbacks.length, 1);
+        } finally {
+            if (prevDemo === undefined) delete process.env.VIETQR_DEMO_CONFIRM_ENABLED;
+            else process.env.VIETQR_DEMO_CONFIRM_ENABLED = prevDemo;
+            if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+            else process.env.NODE_ENV = prevNodeEnv;
+        }
+    });
+
+    test('10. VietQR expires after 5 minutes: returns expiresAt/serverNow, auto-expires on GET, and rejects late SePay webhook', async () => {
+        const ownerToken = signToken(users[2]);
+        const { resolveVietQRPaymentExpireMinutes } = require('../src/modules/payment/payment.service');
+
+        // Clamp check: always <= 5 minutes
+        assert.equal(resolveVietQRPaymentExpireMinutes('5'), 5);
+        assert.equal(resolveVietQRPaymentExpireMinutes('15'), 5);
+        assert.equal(resolveVietQRPaymentExpireMinutes('3'), 3);
+
+        // Fresh order with expiresAt 5 minutes in future
+        payments[0].expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+        const activeRes = await request(app, '/api/payments/order/ord_00001234abcd/vietqr', {
+            method: 'GET',
+            headers: { authorization: `Bearer ${ownerToken}` }
+        });
+        assert.equal(activeRes.status, 200);
+        const activeBody = await activeRes.json();
+        assert.equal(activeBody.data.expired, false);
+        assert.ok(activeBody.data.expiresAt);
+        assert.ok(activeBody.data.serverNow);
+        assert.match(activeBody.data.src, /^https:\/\/img\.vietqr\.io\/image\//);
+
+        // Simulate expired payment (expiresAt in the past)
+        payments[0].expiresAt = new Date(Date.now() - 10 * 1000);
+        const expiredRes = await request(app, '/api/payments/order/ord_00001234abcd/vietqr', {
+            method: 'GET',
+            headers: { authorization: `Bearer ${ownerToken}` }
+        });
+        assert.equal(expiredRes.status, 200);
+        const expiredBody = await expiredRes.json();
+        assert.equal(expiredBody.data.expired, true);
+        assert.equal(expiredBody.data.src, '');
+        assert.equal(expiredBody.data.orderStatus, 'CANCELLED');
+        assert.equal(expiredBody.data.paymentStatus, 'FAILED');
+        assert.equal(payments[0].status, 'EXPIRED');
+
+        // Late SePay webhook after expiry must NOT mark PAID
+        const lateWebhook = await request(app, '/api/payments/webhook/sepay', {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                authorization: `Apikey ${TEST_SEPAY_API_KEY}`
+            },
+            body: JSON.stringify({
+                id: 9090,
+                transferType: 'in',
+                transferAmount: 125000,
+                content: 'Thanh toan don hang CF1234ABCD',
+                referenceCode: 'FT_LATE_EXPIRED_001'
+            })
+        });
+        assert.equal(lateWebhook.status, 200);
+        const lateBody = await lateWebhook.json();
+        assert.ok(['ORDER_CANCELLED', 'PAYMENT_EXPIRED'].includes(lateBody.status));
+        assert.notEqual(payments[0].status, 'PAID');
+        assert.notEqual(orders[0].paymentStatus, 'PAID');
     });
 });

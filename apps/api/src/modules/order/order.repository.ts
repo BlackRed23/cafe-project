@@ -19,7 +19,7 @@ import {
 import type { CreateOrderInput, OrderFiltersInput } from './order.validator';
 import { detectShippingZone, calculateShippingFee } from './shipping.service';
 import { scanCommittedBusinessEvent } from '../agent/agent.client';
-import { appendManualPaymentAudit } from '../payment/payment.repository';
+import { appendManualPaymentAudit, resolveVietQRPaymentExpireMinutes } from '../payment/payment.repository';
 import { HttpError } from '../../common/http-error';
 import { submissionOrderId, submissionPaymentId } from './order-submission';
 
@@ -574,19 +574,40 @@ export const orderRepository = {
             where: {
                 status: OrderStatus.PENDING,
                 paymentStatus: PaymentStatus.PENDING,
-                paymentMethod: { in: [PaymentMethod.VNPAY] },
-                createdAt: { lt: cutoffDate },
-                payments: {
-                    none: {
-                        OR: [
-                            { status: TransactionStatus.PAID },
-                            {
-                                status: { in: [TransactionStatus.INITIATED, TransactionStatus.PENDING] },
-                                expiresAt: { gt: now }
+                OR: [
+                    {
+                        paymentMethod: { in: [PaymentMethod.VNPAY] },
+                        createdAt: { lt: cutoffDate },
+                        payments: {
+                            none: {
+                                OR: [
+                                    { status: TransactionStatus.PAID },
+                                    {
+                                        status: { in: [TransactionStatus.INITIATED, TransactionStatus.PENDING] },
+                                        expiresAt: { gt: now }
+                                    }
+                                ]
                             }
-                        ]
+                        }
+                    },
+                    {
+                        paymentMethod: PaymentMethod.VIET_QR,
+                        payments: {
+                            none: { status: TransactionStatus.PAID },
+                            some: {
+                                method: PaymentMethod.VIET_QR,
+                                status: {
+                                    in: [
+                                        TransactionStatus.INITIATED,
+                                        TransactionStatus.PENDING,
+                                        TransactionStatus.EXPIRED
+                                    ]
+                                },
+                                expiresAt: { lte: now }
+                            }
+                        }
                     }
-                }
+                ]
             },
             include: orderInclude,
             orderBy: { createdAt: 'asc' }
@@ -701,6 +722,10 @@ export const orderRepository = {
 
             const isOnlineGateway = input.paymentMethod === PaymentMethod.VNPAY;
             const initialTxStatus = isOnlineGateway ? TransactionStatus.INITIATED : TransactionStatus.PENDING;
+            const vietqrExpiresAt =
+                input.paymentMethod === PaymentMethod.VIET_QR
+                    ? new Date(now.getTime() + resolveVietQRPaymentExpireMinutes() * 60 * 1000)
+                    : undefined;
 
             const order = await tx.order.create({
                 data: {
@@ -753,7 +778,8 @@ export const orderRepository = {
                             method: input.paymentMethod,
                             amount: grandTotal,
                             status: initialTxStatus,
-                            attemptNo: 1
+                            attemptNo: 1,
+                            ...(vietqrExpiresAt ? { expiresAt: vietqrExpiresAt } : {})
                         }
                     }
                 },
