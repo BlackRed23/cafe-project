@@ -157,3 +157,45 @@ test('SEC-10 G2 real error handler hides synthetic stack in development HTTP res
         await new Promise(resolve => server.close(resolve));
     }
 });
+
+{
+    const { recordBackendDenial } = require('../../api/src/modules/auth/security-denial-audit.ts');
+    const { recordAgentInternalDenial } = require('../src/services/security/agent-denial-audit.ts');
+    const auditReq = Object.freeze({
+        method: 'GET', baseUrl: '/api/agent',
+        headers: Object.freeze({ authorization: 'Bearer SEC_G2_FAKE_MARKER' }),
+        originalUrl: '/api/agent/logs?token=SEC_G2_FAKE_MARKER'
+    });
+
+    test('SEC-11 audit is default-off and never contacts ambient PostgreSQL', async () => {
+        const before = process.env.SECURITY_DENIAL_AUDIT_ENABLED;
+        delete process.env.SECURITY_DENIAL_AUDIT_ENABLED;
+        try {
+            const result = await recordBackendDenial(auditReq, 'JWT_MISSING_OR_MALFORMED');
+            const internal = await recordAgentInternalDenial('INVALID_INTERNAL_TOKEN', 'GET');
+            assert.equal(result.persisted, false);
+            assert.equal(internal.persisted, false);
+            assert.match(result.correlationId, /^[0-9a-f-]{36}$/);
+            assert.match(internal.correlationId, /^[0-9a-f-]{36}$/);
+        } finally {
+            if (before === undefined) delete process.env.SECURITY_DENIAL_AUDIT_ENABLED;
+            else process.env.SECURITY_DENIAL_AUDIT_ENABLED = before;
+        }
+    });
+
+    test('SEC-11 truthy-looking flags never enable a write', async () => {
+        const before = process.env.SECURITY_DENIAL_AUDIT_ENABLED;
+        try {
+            for (const value of ['yes', 'true', '1', 'NO', 'Yes']) {
+                process.env.SECURITY_DENIAL_AUDIT_ENABLED = value;
+                const a = await recordBackendDenial(auditReq, 'JWT_INVALID');
+                const b = await recordAgentInternalDenial('INVALID_INTERNAL_TOKEN', 'POST');
+                assert.equal(a.persisted, false, value);
+                assert.equal(b.persisted, false, value);
+            }
+        } finally {
+            if (before === undefined) delete process.env.SECURITY_DENIAL_AUDIT_ENABLED;
+            else process.env.SECURITY_DENIAL_AUDIT_ENABLED = before;
+        }
+    });
+}

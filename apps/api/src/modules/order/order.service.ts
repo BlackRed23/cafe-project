@@ -109,7 +109,7 @@ const toOrderDto = (order: OrderRecord, includeCost = false, staffId?: string) =
                   grossProfit: totalGrossProfit
               }
             : {}),
-        items: order.items.filter(item => item.consumptionStatus !== 'VOIDED' && !item.replacedAt && item.attemptType !== 'REMAKE').map((item) => {
+        items: order.items.filter(item => (order.status === OrderStatus.CANCELLED || item.consumptionStatus !== 'VOIDED') && !item.replacedAt && item.attemptType !== 'REMAKE').map((item) => {
             const toppingsSubtotal = (item.toppings ?? []).reduce(
                 (sum, t) => sum + Number(t.price) * t.quantity,
                 0
@@ -381,54 +381,4 @@ export const updateOrderStatus = async (id: string, input: OrderStatusInput, use
     } catch (error) {
         throw normalizeOrderError(error, 'Không thể cập nhật trạng thái đơn hàng.');
     }
-};
-
-/**
- * BUG-6 (Mở rộng): Tự động hủy các đơn hàng Online (VNPAY) quá hạn chưa thanh toán
- * và hoàn trả tồn kho giữ chỗ (Ingredient.reserved / Inventory.reservedStock).
- */
-export const resolveUnpaidOnlineOrderCancelMinutes = (rawEnvValue?: string): number => {
-    const parsed = Number(rawEnvValue ?? process.env.UNPAID_ONLINE_ORDER_CANCEL_MINUTES ?? 120);
-    if (!Number.isFinite(parsed) || parsed < 15) {
-        return 120;
-    }
-    return Math.floor(parsed);
-};
-
-export const autoCancelStaleUnpaidOnlineOrders = async (
-    now: Date = new Date(),
-    overrideMinutes?: number
-): Promise<{ cancelledCount: number; failedCount: number; cancelledOrderIds: string[] }> => {
-    const cancelMinutes = overrideMinutes ?? resolveUnpaidOnlineOrderCancelMinutes();
-    const cutoffDate = new Date(now.getTime() - cancelMinutes * 60 * 1000);
-    const staleOrders = await orderRepository.findStaleUnpaidOnlineOrders(cutoffDate, now);
-
-    let cancelledCount = 0;
-    let failedCount = 0;
-    const cancelledOrderIds: string[] = [];
-
-    for (const order of staleOrders) {
-        try {
-            await orderRepository.updateStatus(order, OrderStatus.CANCELLED, null, PaymentStatus.FAILED);
-            cancelledCount++;
-            cancelledOrderIds.push(order.id);
-
-            createAgentLogViaAgentService({
-                action: 'ORDER_AUTO_CANCELLED_UNPAID',
-                result: 'SUCCESS',
-                reasoning: `Đơn hàng online ${order.id} (${order.paymentMethod}) đã tự động hủy sau ${cancelMinutes} phút chưa thanh toán và hoàn trả tồn kho giữ chỗ.`,
-                input: {
-                    orderId: order.id,
-                    paymentMethod: order.paymentMethod,
-                    createdAt: order.createdAt.toISOString(),
-                    cancelMinutes
-                }
-            }).catch(() => {});
-        } catch (error) {
-            failedCount++;
-            console.error(`[ORDER][CRON] Không thể tự động hủy đơn quá hạn ${order.id}: ${error instanceof Error ? error.message : error}`);
-        }
-    }
-
-    return { cancelledCount, failedCount, cancelledOrderIds };
 };

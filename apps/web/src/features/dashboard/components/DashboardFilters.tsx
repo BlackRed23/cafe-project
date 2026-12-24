@@ -1,3 +1,4 @@
+import { dashboardStyles } from "../dashboard.styles";
 import React from "react";
 import { BarChart3, Boxes, Calendar, TrendingUp } from "lucide-react";
 import type {
@@ -43,7 +44,7 @@ export const DashboardFilters: React.FC<DashboardFiltersProps> = ({
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between border-b border-[var(--admin-line)] pb-2.5">
-        <nav className="dash-tabs" role="tablist" aria-label="Các nhóm phân tích Dashboard">
+        <nav className={dashboardStyles.tabs} role="tablist" aria-label="Các nhóm phân tích Dashboard">
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const isSelected = activeTab === tab.key;
@@ -53,7 +54,7 @@ export const DashboardFilters: React.FC<DashboardFiltersProps> = ({
                 type="button"
                 role="tab"
                 aria-selected={isSelected}
-                className="dash-tab"
+                className={dashboardStyles.tab}
                 onClick={() => onTabChange(tab.key)}
               >
                 <Icon size={15} />
@@ -67,12 +68,12 @@ export const DashboardFilters: React.FC<DashboardFiltersProps> = ({
           <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--admin-muted)]">
             <Calendar size={13} /> Kỳ:
           </span>
-          <div className="dash-pill-group" role="group" aria-label="Chọn kỳ thống kê">
+          <div className={dashboardStyles.pillGroup} role="group" aria-label="Chọn kỳ thống kê">
             {PERIODS.map((p) => (
               <button
                 key={p.key}
                 type="button"
-                className="dash-pill"
+                className={dashboardStyles.pill}
                 data-active={filters.period === p.key}
                 onClick={() => onFilterChange({ ...filters, period: p.key })}
               >
@@ -84,7 +85,7 @@ export const DashboardFilters: React.FC<DashboardFiltersProps> = ({
       </div>
 
       {filters.period === "custom" && (
-        <div className="dash-card-soft flex flex-wrap items-center gap-3 py-2">
+        <div className={`${dashboardStyles.softCard} flex flex-wrap items-center gap-3 py-2`}>
           <label className="flex items-center gap-1.5 text-xs text-[var(--admin-muted)]">
             Từ
             <input

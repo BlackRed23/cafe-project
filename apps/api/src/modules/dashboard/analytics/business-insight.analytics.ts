@@ -114,7 +114,7 @@ export function buildBusinessInsights(
             title: 'Cảnh báo tồn kho nguyên liệu và khả năng pha chế tại thời điểm hiện tại',
             description: `Tại snapshot hiện tại có ${outCount} nguyên liệu hết tồn khả dụng, ${lowCount} nguyên liệu dưới ngưỡng tối thiểu và ${unavailablePrepared.length} món pha chế đang bán không đủ nguyên liệu pha chế.`,
             severity: outCount > 0 || unavailablePrepared.length > 0 ? 'CRITICAL' : 'WARNING',
-            period: `Snapshot lúc ${new Date(inventory.snapshotAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
+            period: `Cập nhật lúc ${new Date(inventory.snapshotAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
             subject: criticalIngs.slice(0, 4).map((i) => i.ingredientName).join(', ') || 'Kho nguyên liệu',
             currentValue: `${outCount} hết hàng · ${lowCount} dưới ngưỡng · ${unavailablePrepared.length} món không thể pha`,
             benchmarkValue: 'availableQty > minThreshold cho tất cả nguyên liệu đang dùng',

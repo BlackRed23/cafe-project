@@ -30,12 +30,16 @@ const db = {
             assert.deepEqual(Object.keys(select).sort(), ['id', 'items', 'status']);
             assert.deepEqual(Object.keys(select.items.select).sort(), [
                 'conversionToBase', 'id', 'ingredientId', 'quantityOrdered',
-                'quantityReceived', 'unit'
+                'quantityReceived', 'requestItem', 'unit'
+            ]);
+            assert.deepEqual(Object.keys(select.items.select.requestItem.select.ingredient.select).sort(), [
+                'expiryClassification', 'expiryClassificationRequired'
             ]);
             return {
                 id: seedOrder.id, status: seedOrder.status,
                 items: seedOrder.items.map(({ id, ingredientId, quantityOrdered, quantityReceived, unit, conversionToBase }) =>
-                    ({ id, ingredientId, quantityOrdered, quantityReceived, unit, conversionToBase }))
+                    ({ id, ingredientId, quantityOrdered, quantityReceived, unit, conversionToBase,
+                       requestItem: { ingredient: { expiryClassification: 'PERISHABLE', expiryClassificationRequired: true } } }))
             };
         }
     },
@@ -152,7 +156,7 @@ test('STAFF 200: only receipt-safe fields; no supplier, financial, invoice, or p
     assert.deepEqual(result.receiptRequestIds, ['own-receipt-uuid']);
     assert.deepEqual(result.discrepancyRequestIds, ['own-discrepancy-uuid']);
     assert.equal(result.items.length, 1);
-    assert.deepEqual(Object.keys(result.items[0]).sort(), ['conversionToBase','ingredientId','purchaseOrderItemId','quantityOrdered','quantityReceived','remainingQuantity','unit']);
+    assert.deepEqual(Object.keys(result.items[0]).sort(), ['conversionToBase','expiryClassification','expiryClassificationRequired','ingredientId','purchaseOrderItemId','quantityOrdered','quantityReceived','remainingQuantity','unit']);
     assert.equal(result.items[0].remainingQuantity, 9);
     assert.equal(result.items[0].conversionToBase, '1000');
     assert.equal(result.receiptRequirements.batchQuantityMustEqualReceived, true);

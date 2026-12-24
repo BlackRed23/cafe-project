@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AlertCircle, CheckCircle, Clock, Eye, Info, PauseCircle } from "lucide-react";
 import { agentLogsApi } from "../../api/agentLogs.api";
-import { agentWorkspaceApi } from "../../api/agentWorkspace.api";
+import { agentWorkspaceApi, type WorkflowEvidenceSummary } from "../../api/agentWorkspace.api";
 import type { WorkflowRunEvidence } from "../../features/agent/agentWorkspace.types";
 import type { AgentLog, AgentLogsPagination, AgentLogStatus } from "../../types/agentLog.types";
 import { formatDate } from "../../utils/formatDate";
@@ -483,21 +483,34 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
     setDetailError('');
     setSearchParams(prev => { const next = new URLSearchParams(prev); next.delete('logId'); return next; }, { replace: true });
   };
-  const [selectedEvidence, setSelectedEvidence] = useState<{ logId: string; run: WorkflowRunEvidence | null; runs: WorkflowRunEvidence[]; error: boolean } | null>(null);
-  const evidenceLog = selectedLog && (selectedLog.action.startsWith("AGENT_LANGGRAPH_") ||
-    selectedLog.action === "SCAN_INVENTORY_SESSION") ? selectedLog : null;
+  const [selectedEvidence, setSelectedEvidence] = useState<{ logId: string; run: WorkflowRunEvidence | null; runs: WorkflowRunEvidence[]; evidenceSummary: WorkflowEvidenceSummary | null; error: boolean } | null>(null);
+  const evidenceLog = isAdmin && selectedLog && (selectedLog.action.startsWith("AGENT_LANGGRAPH_") ||
+    selectedLog.action === "SCAN_INVENTORY_SESSION" ||
+    selectedLog.action === "AGENT_ALERT_RECOVERY") ? selectedLog : null;
   useEffect(() => {
     if (!evidenceLog) return;
     let active = true;
     const sessionId = getLogScanSessionId(evidenceLog);
-    agentWorkspaceApi.workflowRuns(undefined, evidenceLog.action === "SCAN_INVENTORY_SESSION" && sessionId ?
-      { scanSessionId: sessionId } : { auditIds: [evidenceLog.id] }).then(data => {
+    const filter = evidenceLog.action === "AGENT_ALERT_RECOVERY"
+      ? { recoveryAuditId: evidenceLog.id }
+      : evidenceLog.action === "SCAN_INVENTORY_SESSION" && sessionId
+        ? { scanSessionId: sessionId }
+        : { auditIds: [evidenceLog.id] };
+    agentWorkspaceApi.workflowRuns(undefined, filter).then(data => {
       if (!active) return;
-      const run = data.runs.find(item => item.auditId === evidenceLog.id ||
-        (evidenceLog.action === "SCAN_INVENTORY_SESSION" && !!sessionId && item.scanSessionId === sessionId)) ?? null;
-      setSelectedEvidence({ logId: evidenceLog.id, run, runs: data.runs, error: false });
+      const run = evidenceLog.action === "AGENT_ALERT_RECOVERY"
+        ? null
+        : data.runs.find(item => item.auditId === evidenceLog.id ||
+          (evidenceLog.action === "SCAN_INVENTORY_SESSION" && !!sessionId && item.scanSessionId === sessionId)) ?? null;
+      setSelectedEvidence({
+        logId: evidenceLog.id,
+        run,
+        runs: data.runs,
+        evidenceSummary: data.evidenceSummary ?? null,
+        error: false,
+      });
     }).catch(() => {
-      if (active) setSelectedEvidence({ logId: evidenceLog.id, run: null, runs: [], error: true });
+      if (active) setSelectedEvidence({ logId: evidenceLog.id, run: null, runs: [], evidenceSummary: null, error: true });
     });
     return () => { active = false; };
   }, [evidenceLog]);
@@ -1217,13 +1230,20 @@ const LegacyAdminAgentLogsPage: React.FC = () => {
           evidenceError={Boolean(evidenceLog && selectedEvidence?.logId === evidenceLog.id && selectedEvidence.error)}
           primaryRun={
             evidenceLog && selectedEvidence?.logId === evidenceLog.id
-              ? selectedEvidence.run ?? selectedEvidence.runs[0] ?? null
+              ? (evidenceLog.action === "AGENT_ALERT_RECOVERY"
+                ? null
+                : selectedEvidence.run ?? selectedEvidence.runs[0] ?? null)
               : null
           }
           sessionRuns={
             evidenceLog && selectedEvidence?.logId === evidenceLog.id
               ? selectedEvidence.runs
               : []
+          }
+          evidenceSummary={
+            evidenceLog && selectedEvidence?.logId === evidenceLog.id
+              ? selectedEvidence.evidenceSummary
+              : null
           }
           onClose={closeLog}
         />

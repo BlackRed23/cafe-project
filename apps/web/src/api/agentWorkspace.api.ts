@@ -2,13 +2,36 @@ import { apiClient, unwrapApiData } from './client';
 import { toSafeAuditEvent, validateSummary } from '../features/agent/agentWorkspace.presentation';
 import type { AgentRunSummary, AuditPage, WorkflowEvidencePage, WorkflowVerificationReceipt } from '../features/agent/agentWorkspace.types';
 
+export interface WorkflowEvidenceSummary {
+  expected: number | null;
+  found: number;
+  verified: number;
+  missing: number | null;
+  invalid: number;
+  complete: boolean;
+}
+
+export type WorkflowEvidenceResponse = WorkflowEvidencePage & {
+  evidenceSummary?: WorkflowEvidenceSummary;
+};
+
+const isValidEvidenceSummary = (value: unknown): value is WorkflowEvidenceSummary => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  const nonNegInt = (v: unknown) => Number.isInteger(v) && (v as number) >= 0;
+  const nullableNonNegInt = (v: unknown) => v === null || nonNegInt(v);
+  return nullableNonNegInt(s.expected) && nonNegInt(s.found) && nonNegInt(s.verified) &&
+    nullableNonNegInt(s.missing) && nonNegInt(s.invalid) && typeof s.complete === 'boolean';
+};
+
 export const agentWorkspaceApi = {
-  async workflowRuns(ingredientId?: string, filter?: { auditIds?: string[]; scanSessionId?: string }): Promise<WorkflowEvidencePage> {
+  async workflowRuns(ingredientId?: string, filter?: { auditIds?: string[]; scanSessionId?: string; purchaseRequestId?: string; recoveryAuditId?: string }): Promise<WorkflowEvidenceResponse> {
     const response = await apiClient.get('/agent/workflow-runs', { params: {
-      ingredientId, auditIds: filter?.auditIds?.join(','), scanSessionId: filter?.scanSessionId
+      ingredientId, auditIds: filter?.auditIds?.join(','), scanSessionId: filter?.scanSessionId, purchaseRequestId: filter?.purchaseRequestId, recoveryAuditId: filter?.recoveryAuditId
     } });
-    const data = unwrapApiData<WorkflowEvidencePage>(response.data);
+    const data = unwrapApiData<WorkflowEvidenceResponse>(response.data);
     if (!data || !Array.isArray(data.runs) || !Number.isInteger(data.omitted) || data.omitted < 0 ||
+      (data.evidenceSummary !== undefined && !isValidEvidenceSummary(data.evidenceSummary)) ||
       data.runs.some(run => !/^[a-f0-9]{64}$/.test(run.graphId) || !run.auditId || !Array.isArray(run.events) ||
         !Array.isArray(run.ingredients) || !Array.isArray(run.perception) || !Array.isArray(run.findings) ||
         !Number.isInteger(run.registeredReads) || typeof run.checkpointDurable !== 'boolean' ||

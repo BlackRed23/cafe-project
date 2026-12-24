@@ -6,14 +6,12 @@ import type { PaymentAttempt } from "../types/order.types";
 import { extractOrderIdFromMerchantRef, getPaymentMethodLabel } from "../utils/payment";
 import { formatCurrency } from "../utils/formatCurrency";
 import { Button } from "../components/common/Button";
-import { useToast } from "../contexts/ToastContext";
 import {
   CheckCircle2,
   XCircle,
   Clock,
   RefreshCw,
   ShoppingBag,
-  CreditCard,
 } from "lucide-react";
 
 const POLL_INTERVAL_MS = 2000;
@@ -21,12 +19,9 @@ const MAX_POLL_DURATION_MS = 30000;
 
 export const PaymentResultPage: React.FC = () => {
   const [searchParams] = useSearchParams();
-  const toast = useToast();
 
-  // VNPay sends vnp_TxnRef=<merchantRef>
   const rawRef =
     searchParams.get("orderId") ||
-    searchParams.get("vnp_TxnRef") ||
     searchParams.get("merchantRef") ||
     "";
   const orderId = extractOrderIdFromMerchantRef(rawRef);
@@ -37,7 +32,6 @@ export const PaymentResultPage: React.FC = () => {
   const [pollTimedOut, setPollTimedOut] = useState(false);
   const [requestError, setError] = useState<string | null>(null);
   const error = orderId ? requestError : "Thiếu thông tin mã đơn hàng trên đường dẫn.";
-  const [actionLoading, setActionLoading] = useState(false);
 
   const fetchPaymentStatus = useCallback(async () => {
     if (!orderId) return null;
@@ -106,23 +100,6 @@ export const PaymentResultPage: React.FC = () => {
     await fetchPaymentStatus();
   };
 
-  const handleRetryPayment = async () => {
-    if (!orderId || actionLoading) return;
-    setActionLoading(true);
-    try {
-      const method = "VNPAY" as const;
-      toast.info(`Đang tạo phiên thanh toán ${method} mới...`);
-      const res = await paymentsApi.createPaymentUrl(orderId, method);
-      window.location.assign(res.payUrl);
-    } catch (err) {
-      toast.error(
-        getOrderErrorMessage(err, "Không thể tạo lại liên kết thanh toán. Vui lòng thử lại.")
-      );
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
   const status = payment?.status;
   const isPaid = status === "PAID";
   const isFailed =
@@ -162,8 +139,7 @@ export const PaymentResultPage: React.FC = () => {
               <p className="text-sm text-slate-500 mt-1">
                 Giao dịch cho đơn hàng{" "}
                 <strong className="text-slate-800">#{orderId.slice(-8).toUpperCase()}</strong>{" "}
-                không thành công hoặc đã hết hạn. Bạn có thể bấm{" "}
-                <strong>Thanh toán lại</strong> bên dưới.
+                không thành công hoặc đã hết hạn. Vui lòng kiểm tra lại đơn hàng của bạn.
               </p>
             </div>
           </>
@@ -177,13 +153,13 @@ export const PaymentResultPage: React.FC = () => {
             <div>
               <h1 className="text-2xl font-extrabold text-slate-800 font-serif">
                 {pollTimedOut
-                  ? "Đang chờ xác nhận từ cổng thanh toán"
+                  ? "Đang chờ xác nhận thanh toán"
                   : "Đang kiểm tra trạng thái thanh toán..."}
               </h1>
               <p className="text-sm text-slate-500 mt-1">
                 {pollTimedOut
-                  ? "Hệ thống chưa nhận được phản hồi IPN từ cổng thanh toán. Bạn có thể bấm Kiểm tra lại hoặc Thanh toán lại."
-                  : "Vui lòng đợi trong giây lát, hệ thống đang đồng bộ kết quả từ cổng thanh toán."}
+                  ? "Hệ thống chưa nhận được xác nhận thanh toán. Bạn có thể bấm Kiểm tra lại."
+                  : "Vui lòng đợi trong giây lát, hệ thống đang đồng bộ kết quả thanh toán."}
               </p>
             </div>
           </>
@@ -235,22 +211,11 @@ export const PaymentResultPage: React.FC = () => {
           {isPending && (
             <Button
               variant="outline"
-              disabled={!orderId || isLoading || actionLoading}
+              disabled={!orderId || isLoading}
               onClick={handleManualCheck}
               className="flex items-center gap-1.5"
             >
               <RefreshCw size={14} className={orderId && isLoading ? "animate-spin" : ""} /> Kiểm tra lại
-            </Button>
-          )}
-
-          {(isFailed || (isPending && pollTimedOut)) && orderId && payment?.method === "VNPAY" && (
-            <Button
-              disabled={actionLoading}
-              isLoading={actionLoading}
-              onClick={handleRetryPayment}
-              className="bg-amber-800 hover:bg-amber-900 text-white flex items-center gap-1.5"
-            >
-              <CreditCard size={14} /> Thanh toán lại
             </Button>
           )}
 

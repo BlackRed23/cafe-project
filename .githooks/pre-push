@@ -1,2 +1,2 @@
 #!/bin/sh
-exec node scripts/ci/regression-manifest.cjs pre-push
+exec npm run test:smoke

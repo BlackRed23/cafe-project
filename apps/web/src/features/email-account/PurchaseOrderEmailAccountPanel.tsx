@@ -273,13 +273,13 @@ export const PurchaseOrderEmailAccountPanel: React.FC<{
             )}
 
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+              <div className="rounded-xl border border-slate-100 bg-[var(--admin-paper)] p-3">
                 <span className="block text-xs font-semibold text-slate-500">Tài khoản đang hoạt động</span>
                 <strong className="mt-1 block break-all text-slate-900">
                   {status.activeAccount?.email ?? status.legacyStoreEmail ?? "Chưa cấu hình"}
                 </strong>
               </div>
-              <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+              <div className="rounded-xl border border-slate-100 bg-[var(--admin-paper)] p-3">
                 <span className="block text-xs font-semibold text-slate-500">Nhà cung cấp</span>
                 <strong className="mt-1 block text-slate-900">
                   {status.activeAccount
@@ -290,11 +290,11 @@ export const PurchaseOrderEmailAccountPanel: React.FC<{
                       : "—"}
                 </strong>
               </div>
-              <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+              <div className="rounded-xl border border-slate-100 bg-[var(--admin-paper)] p-3">
                 <span className="block text-xs font-semibold text-slate-500">Trạng thái cấu hình</span>
                 <strong className="mt-1 block text-slate-900">{modeLabel}</strong>
               </div>
-              <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+              <div className="rounded-xl border border-slate-100 bg-[var(--admin-paper)] p-3">
                 <span className="block text-xs font-semibold text-slate-500">Xác minh / Cập nhật</span>
                 <strong className="mt-1 block text-xs text-slate-800">
                   {status.activeAccount
@@ -305,7 +305,7 @@ export const PurchaseOrderEmailAccountPanel: React.FC<{
             </div>
 
             {panelMode !== "view" && (
-              <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+              <div className="space-y-4 rounded-xl border border-slate-200 bg-[var(--admin-paper)] p-4">
                 <h3 className="text-sm font-bold text-slate-900">
                   {panelMode === "update-credential"
                     ? "Cập nhật mật khẩu ứng dụng"
@@ -449,7 +449,7 @@ export const PurchaseOrderEmailAccountPanel: React.FC<{
               <button
                 type="button"
                 onClick={() => setShowHistory((prev) => !prev)}
-                className="text-xs font-semibold text-amber-800 hover:underline"
+                className="text-xs font-semibold text-[var(--admin-primary)] hover:underline"
               >
                 {showHistory ? "Ẩn lịch sử thay đổi tài khoản" : `Xem lịch sử thay đổi tài khoản (${history.length})`}
               </button>

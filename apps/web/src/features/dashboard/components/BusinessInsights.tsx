@@ -1,3 +1,4 @@
+import { dashboardStyles } from "../dashboard.styles";
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -41,18 +42,18 @@ export const BusinessInsights: React.FC<BusinessInsightsProps> = ({
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
 
   return (
-    <section className="dash-card flex flex-col gap-3">
+    <section className={`${dashboardStyles.card} flex flex-col gap-3`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="dash-heading text-base">{title}</h3>
+          <h3 className={`${dashboardStyles.heading} text-base`}>{title}</h3>
         </div>
-        <span className="dash-badge" data-tone="neutral">
+        <span className={dashboardStyles.badge} data-tone="neutral">
           {insights.length} nhận định
         </span>
       </div>
 
       {insights.length === 0 ? (
-        <div className="dash-card-soft text-center text-xs text-[var(--admin-muted)] py-8">
+        <div className={`${dashboardStyles.softCard} text-center text-xs text-[var(--admin-muted)] py-8`}>
           Chưa phát hiện nhận định nổi bật hoặc cảnh báo bất thường trong kỳ đã chọn.
         </div>
       ) : (
@@ -68,16 +69,16 @@ export const BusinessInsights: React.FC<BusinessInsightsProps> = ({
                   : Info;
 
             return (
-              <article key={ins.id} className="dash-card-soft flex flex-col gap-2">
+              <article key={ins.id} className={`${dashboardStyles.softCard} flex flex-col gap-2`}>
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0 flex-1">
                     <Icon size={16} className="mt-0.5 shrink-0 text-[var(--admin-accent)]" />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                        <span className="dash-badge" data-tone={sev.tone}>
+                        <span className={dashboardStyles.badge} data-tone={sev.tone}>
                           {sev.label}
                         </span>
-                        <span className="dash-badge" data-tone="neutral">
+                        <span className={dashboardStyles.badge} data-tone="neutral">
                           {TYPE_LABEL[ins.type]}
                         </span>
                         <span className="text-[11px] text-[var(--admin-muted)]">

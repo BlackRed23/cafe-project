@@ -144,7 +144,7 @@ ingredientRoutes.delete(
 
 ingredientRoutes.post(
     '/:id/import',
-    roleMiddleware(UserRole.ADMIN, UserRole.STAFF),
+    roleMiddleware(UserRole.ADMIN),
     validateBody(importIngredientSchema),
     asyncHandler(ingredientController.importStock)
 );

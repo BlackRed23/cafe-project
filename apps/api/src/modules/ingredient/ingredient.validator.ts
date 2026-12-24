@@ -10,7 +10,7 @@ export const createIngredientSchema = z.object({
     sku: z.string().trim().max(100, 'SKU tối đa 100 ký tự.').optional(),
     name: z.string().trim().min(1, 'Tên nguyên liệu không được để trống.').max(200),
     categoryId: z.string().trim().optional().nullable(),
-    baseUnit: z.string().trim().min(1, 'Đơn vị chuẩn không được để trống.').default('g'),
+    baseUnit: z.string().trim().refine(unit => ['g', 'ml', 'piece'].includes(unit), 'Đơn vị chuẩn phải là g, ml hoặc cái (piece).').default('g'),
     costPerBaseUnit: unitCostSchema.optional().default(0),
     minThreshold: z.coerce.number().min(0, 'Ngưỡng tối thiểu không được âm.').optional().default(0),
     origin: z.string().trim().max(500).optional().nullable(),
@@ -24,7 +24,7 @@ export const createIngredientSchema = z.object({
 
 // Zod 4 applies nested defaults even inside partial(); PATCH must not supply them.
 export const updateIngredientSchema = createIngredientSchema.partial().extend({
-    baseUnit: createIngredientSchema.shape.baseUnit.removeDefault().optional(),
+    baseUnit: z.string().trim().min(1, 'Đơn vị chuẩn không được để trống.').optional(),
     costPerBaseUnit: createIngredientSchema.shape.costPerBaseUnit.removeDefault().optional(),
     minThreshold: createIngredientSchema.shape.minThreshold.removeDefault().optional(),
     isActive: createIngredientSchema.shape.isActive.removeDefault().optional()

@@ -267,69 +267,245 @@ export const getHistoricalPurchaseEmail = (request: Pick<PurchaseRequestRecord,
     status: emailStatusForRequest(request)
 });
 
+export type PurchaseRequestOriginStatus = 'DIRECT' | 'INHERITED' | 'MANUAL' | 'UNAVAILABLE';
+export type PurchaseRequestAgentOrigin = {
+    lineItemId: string;
+    sourceItemId: string;
+    auditId: string;
+    graphId: string;
+    actionGraphId: string | null;
+    scanSessionId: string | null;
+    analyzedAt: string;
+    sourceType: 'DIRECT' | 'INHERITED';
+};
+
+const GRAPH_HASH_RE = /^[a-f0-9]{64}$/;
+const VALID_ORIGIN_ACTIONS = new Set(['AGENT_LANGGRAPH_READONLY', 'AGENT_LANGGRAPH_PRODUCT_READONLY']);
+
+type SourceAuditRow = {
+    id: string;
+    action: string;
+    reference_type: string | null;
+    reference_id: string | null;
+    result: string | null;
+    fallback_used: boolean;
+    triggered_at: Date;
+    output: string | null;
+};
+
+type LineageRequestMeta = {
+    requestNumber: string;
+    aiGenerated: boolean;
+    requestedBy: string | null;
+    agentProposalId: string | null;
+    demandSourceKey: string | null;
+};
+
+type LineageItemInput = {
+    id: string;
+    ingredientId: string | null;
+    productId: string | null;
+    sourceAuditId?: string | null;
+    actionGraphId?: string | null;
+    sourceAudit?: SourceAuditRow | null;
+    sourceItems?: Array<{
+        id: string;
+        ingredientId: string | null;
+        productId: string | null;
+        sourceAuditId?: string | null;
+        actionGraphId?: string | null;
+        sourceAudit?: SourceAuditRow | null;
+        request?: LineageRequestMeta | null;
+    }>;
+};
+
+const isProvablyManualRequest = (request: LineageRequestMeta | null | undefined): boolean => {
+    if (!request) return false;
+    if (request.aiGenerated || !request.requestedBy || request.agentProposalId) return false;
+    if (!request.requestNumber.startsWith('PR-') || request.requestNumber.startsWith('PR-MERGED-')) return false;
+    const key = request.demandSourceKey ?? '';
+    if (key.startsWith('audit:') || key.startsWith('agent-batch:') || key.startsWith('aggregation:')) return false;
+    return true;
+};
+
+const extractVerifiedAuditOrigin = (
+    audit: SourceAuditRow | null | undefined,
+    item: { ingredientId: string | null; productId: string | null }
+): { auditId: string; graphId: string; scanSessionId: string | null; analyzedAt: string } | null => {
+    if (!audit) return null;
+    if (!VALID_ORIGIN_ACTIONS.has(audit.action)) return null;
+    if (audit.reference_type !== 'AgentGraphReadOnly') return null;
+    if (audit.result !== 'SUCCESS' || audit.fallback_used) return null;
+    if (!audit.reference_id || !GRAPH_HASH_RE.test(audit.reference_id)) return null;
+    if (item.ingredientId && audit.action !== 'AGENT_LANGGRAPH_READONLY') return null;
+    if (!item.ingredientId && item.productId && audit.action !== 'AGENT_LANGGRAPH_PRODUCT_READONLY') return null;
+
+    let scanSessionId: string | null = null;
+    if (audit.output) {
+        try {
+            const parsed = JSON.parse(audit.output) as Record<string, unknown>;
+            if (typeof parsed.graphId === 'string' && parsed.graphId !== audit.reference_id) return null;
+            if (item.ingredientId && Array.isArray(parsed.perception)) {
+                const matched = parsed.perception.some(row =>
+                    row && typeof row === 'object' && (row as { ingredientId?: unknown }).ingredientId === item.ingredientId);
+                if (!matched) return null;
+            }
+            if (!item.ingredientId && item.productId && Array.isArray(parsed.productEvidence)) {
+                const matched = parsed.productEvidence.some(row =>
+                    row && typeof row === 'object' && (row as { productId?: unknown }).productId === item.productId);
+                if (!matched) return null;
+            }
+            if (typeof parsed.scanSessionId === 'string' && parsed.scanSessionId.trim()) {
+                scanSessionId = parsed.scanSessionId.trim();
+            }
+        } catch {
+            return null;
+        }
+    }
+
+    return {
+        auditId: audit.id,
+        graphId: audit.reference_id,
+        scanSessionId,
+        analyzedAt: audit.triggered_at.toISOString()
+    };
+};
+
+export const resolvePurchaseRequestLineage = (
+    request: LineageRequestMeta & { items: LineageItemInput[] }
+): {
+    agentOrigins: PurchaseRequestAgentOrigin[];
+    itemOriginStatus: Map<string, PurchaseRequestOriginStatus>;
+} => {
+    const agentOrigins: PurchaseRequestAgentOrigin[] = [];
+    const itemOriginStatus = new Map<string, PurchaseRequestOriginStatus>();
+    const manualRequest = isProvablyManualRequest(request);
+
+    for (const item of request.items) {
+        const direct = extractVerifiedAuditOrigin(item.sourceAudit, item);
+        if (direct) {
+            agentOrigins.push({
+                lineItemId: item.id,
+                sourceItemId: item.id,
+                auditId: direct.auditId,
+                graphId: direct.graphId,
+                actionGraphId: item.actionGraphId && GRAPH_HASH_RE.test(item.actionGraphId) ? item.actionGraphId : null,
+                scanSessionId: direct.scanSessionId,
+                analyzedAt: direct.analyzedAt,
+                sourceType: 'DIRECT'
+            });
+            itemOriginStatus.set(item.id, 'DIRECT');
+            continue;
+        }
+
+        const sourceItems = item.sourceItems ?? [];
+        if (sourceItems.length > 0) {
+            let inheritedCount = 0;
+            for (const sourceItem of sourceItems) {
+                const inherited = extractVerifiedAuditOrigin(sourceItem.sourceAudit, sourceItem);
+                if (inherited) {
+                    agentOrigins.push({
+                        lineItemId: item.id,
+                        sourceItemId: sourceItem.id,
+                        auditId: inherited.auditId,
+                        graphId: inherited.graphId,
+                        actionGraphId: sourceItem.actionGraphId && GRAPH_HASH_RE.test(sourceItem.actionGraphId)
+                            ? sourceItem.actionGraphId : null,
+                        scanSessionId: inherited.scanSessionId,
+                        analyzedAt: inherited.analyzedAt,
+                        sourceType: 'INHERITED'
+                    });
+                    inheritedCount++;
+                }
+            }
+            if (inheritedCount > 0) {
+                itemOriginStatus.set(item.id, 'INHERITED');
+            } else if (sourceItems.every(src => !src.sourceAuditId && isProvablyManualRequest(src.request))) {
+                itemOriginStatus.set(item.id, 'MANUAL');
+            } else {
+                itemOriginStatus.set(item.id, 'UNAVAILABLE');
+            }
+            continue;
+        }
+
+        if (!item.sourceAuditId && manualRequest) {
+            itemOriginStatus.set(item.id, 'MANUAL');
+        } else {
+            itemOriginStatus.set(item.id, 'UNAVAILABLE');
+        }
+    }
+
+    return { agentOrigins, itemOriginStatus };
+};
+
 const toDto = async (
     request: PurchaseRequestRecord,
     reconciliationProposal?: VerifiedPurchaseReconciliationProposal | null
-) => ({
-    id: request.id,
-    requestNumber: request.requestNumber,
-    status: request.status,
-    supplierId: request.supplierId,
-    mergedRequestId: request.aggregationMember?.aggregation.mergedRequestId ?? null,
-    legacyAggregation: request.aggregationMember && !request.aggregationMember.aggregation.mergedRequestId
-        ? { requestId: request.aggregationMember.aggregation.requestId, reason: request.aggregationMember.aggregation.reason,
-            purchaseRequestIds: request.aggregationMember.aggregation.members.map(member => member.purchaseRequestId) } : null,
-    sourceRequestIds: request.aggregationResult?.members.map(member => member.purchaseRequestId) ?? [],
-    supplier: request.supplier,
-    supplierHoldReason: request.supplierHoldReason,
-    notes: request.notes,
-    aiGenerated: request.aiGenerated,
-    agentExplanation: buildPurchaseRequestAgentExplanation(request),
-    displayReasoning: buildPurchaseRequestAgentExplanation(request),
-    reconciliationProposal: ['PENDING', 'APPROVED', 'SENT'].includes(request.status)
-        ? (reconciliationProposal ?? null)
-        : null,
-    totalAmount: Number(request.totalAmount),
-    requester: request.requester,
-    approver: request.approver,
-    approvedAt: request.approvedAt,
-    emailSentAt: request.emailSentAt,
-    emailContent: request.emailContent,
-    retryCount: request.retryCount,
-    lastEmailError: request.lastEmailError,
-    receivedAt: request.receivedAt,
-    paymentStatus: request.paymentStatus,
-    paidAt: request.paidAt,
-    paymentNote: request.paymentNote,
-    receivedAmount: Number(request.receivedAmount),
-    amountPaid: Number(request.amountPaid),
-    emailDraft: getHistoricalPurchaseEmail(request),
-    receipts: request.receipts ?? [],
-    items: request.items.map((item) => {
-        const conversion = purchaseConversionForItem(request, item);
+) => {
+    const { agentOrigins, itemOriginStatus } = resolvePurchaseRequestLineage(request);
+    return {
+        id: request.id,
+        requestNumber: request.requestNumber,
+        status: request.status,
+        supplierId: request.supplierId,
+        mergedRequestId: request.aggregationMember?.aggregation.mergedRequestId ?? null,
+        legacyAggregation: request.aggregationMember && !request.aggregationMember.aggregation.mergedRequestId
+            ? { requestId: request.aggregationMember.aggregation.requestId, reason: request.aggregationMember.aggregation.reason,
+                purchaseRequestIds: request.aggregationMember.aggregation.members.map(member => member.purchaseRequestId) } : null,
+        sourceRequestIds: request.aggregationResult?.members.map(member => member.purchaseRequestId) ?? [],
+        supplier: request.supplier,
+        supplierHoldReason: request.supplierHoldReason,
+        notes: request.notes,
+        aiGenerated: request.aiGenerated,
+        agentOrigins,
+        agentExplanation: buildPurchaseRequestAgentExplanation(request),
+        displayReasoning: buildPurchaseRequestAgentExplanation(request),
+        reconciliationProposal: ['PENDING', 'APPROVED', 'SENT'].includes(request.status)
+            ? (reconciliationProposal ?? null)
+            : null,
+        totalAmount: Number(request.totalAmount),
+        requester: request.requester,
+        approver: request.approver,
+        approvedAt: request.approvedAt,
+        emailSentAt: request.emailSentAt,
+        emailContent: request.emailContent,
+        retryCount: request.retryCount,
+        lastEmailError: request.lastEmailError,
+        receivedAt: request.receivedAt,
+        paymentStatus: request.paymentStatus,
+        paidAt: request.paidAt,
+        paymentNote: request.paymentNote,
+        receivedAmount: Number(request.receivedAmount),
+        amountPaid: Number(request.amountPaid),
+        emailDraft: getHistoricalPurchaseEmail(request),
+        receipts: request.receipts ?? [],
+        items: request.items.map((item) => {
+            const conversion = purchaseConversionForItem(request, item);
 
-        return {
-            id: item.id,
-            inventoryId: item.inventoryId,
-            ingredientId: item.ingredientId,
-            expiryClassification: item.ingredient?.expiryClassification,
-            expiryClassificationRequired: item.ingredient?.expiryClassificationRequired,
-            productId: item.productId,
-            productName: getItemDisplayName(item),
-            productSku: getItemDisplaySku(item),
-            categoryName: item.inventory?.product?.category?.name ?? item.ingredient?.category?.name ?? '',
-            quantity: item.quantity,
-            quantityReceived: item.quantityReceived,
-            unitPrice: item.unitPrice ? Number(item.unitPrice) : 0,
-            subtotal: totalForItem(item.quantity, item.unitPrice ? Number(item.unitPrice) : 0),
-            notes: item.notes,
-            productPendingDelete: Boolean(item.product?.pendingDeleteUntil || item.ingredient?.deletedAt),
-            ...conversion
-        };
-    }),
-    createdAt: request.createdAt,
-    updatedAt: request.updatedAt
-});
+            return {
+                id: item.id,
+                inventoryId: item.inventoryId,
+                ingredientId: item.ingredientId,
+                expiryClassification: item.ingredient?.expiryClassification,
+                expiryClassificationRequired: item.ingredient?.expiryClassificationRequired,
+                productId: item.productId,
+                productName: getItemDisplayName(item),
+                productSku: getItemDisplaySku(item),
+                categoryName: item.inventory?.product?.category?.name ?? item.ingredient?.category?.name ?? '',
+                quantity: item.quantity,
+                quantityReceived: item.quantityReceived,
+                unitPrice: item.unitPrice ? Number(item.unitPrice) : 0,
+                subtotal: totalForItem(item.quantity, item.unitPrice ? Number(item.unitPrice) : 0),
+                notes: item.notes,
+                originStatus: itemOriginStatus.get(item.id) ?? 'UNAVAILABLE',
+                productPendingDelete: Boolean(item.product?.pendingDeleteUntil || item.ingredient?.deletedAt),
+                ...conversion
+            };
+        }),
+        createdAt: request.createdAt,
+        updatedAt: request.updatedAt
+    };
+};
 
 const ensureRequest = async (id: string): Promise<PurchaseRequestRecord> => {
     const request = await purchaseRepository.findById(id);

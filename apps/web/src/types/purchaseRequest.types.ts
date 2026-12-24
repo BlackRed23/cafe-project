@@ -73,7 +73,21 @@ export interface PurchaseRequestItem {
   convertedQuantity?: number | null;
   inventoryUnit?: string | null;
   conversionMissing?: boolean;
+  originStatus?: PurchaseRequestOriginStatus;
   productPendingDelete?: boolean;
+}
+
+export type PurchaseRequestOriginStatus = 'DIRECT' | 'INHERITED' | 'MANUAL' | 'UNAVAILABLE';
+
+export interface PurchaseRequestAgentOrigin {
+  lineItemId: string;
+  sourceItemId: string;
+  auditId: string;
+  graphId: string;
+  actionGraphId: string | null;
+  scanSessionId: string | null;
+  analyzedAt?: string | null;
+  sourceType: 'DIRECT' | 'INHERITED';
 }
 
 export interface PurchaseRequestEmailDraft {
@@ -98,6 +112,7 @@ export interface PurchaseRequest {
   reconciliationProposal?: PurchaseReconciliationProposal | null;
   notes?: string | null;
   aiGenerated?: boolean;
+  agentOrigins?: PurchaseRequestAgentOrigin[];
   totalAmount?: number;
   emailContent?: string;
   email_content?: string;

@@ -286,8 +286,7 @@ const enums = {
         CASH: 'CASH',
         BANK_TRANSFER: 'BANK_TRANSFER',
         VIET_QR: 'VIET_QR',
-        MOMO: 'MOMO',
-        VNPAY: 'VNPAY'
+        MOMO: 'MOMO'
     },
     PaymentStatus: {
         PENDING: 'PENDING',
@@ -413,7 +412,7 @@ beforeEach(() => {
             updatedAt: new Date('2026-12-20T08:00:00.000Z')
         },
         {
-            id: 'ord-vnpay',
+            id: 'ord-vietqr',
             userId: 'cust-2',
             status: 'COMPLETED',
             totalAmount: new FakeDecimal(95000),
@@ -422,7 +421,7 @@ beforeEach(() => {
             shippingName: 'Customer Two',
             shippingPhone: '0900000005',
             shippingAddress: '456 Le Loi, Q1',
-            paymentMethod: 'VNPAY',
+            paymentMethod: 'VIET_QR',
             paymentStatus: 'PAID',
             createdAt: new Date('2026-12-20T08:30:00.000Z'),
             updatedAt: new Date('2026-12-20T08:30:00.000Z')
@@ -445,11 +444,11 @@ beforeEach(() => {
             updatedAt: new Date('2026-12-20T08:00:00.000Z')
         },
         {
-            id: 'pay-vnpay',
-            orderId: 'ord-vnpay',
-            method: 'VNPAY',
-            providerTxnId: 'VNPAY:TXN-999',
-            merchantRef: 'ord-vnpay_1',
+            id: 'pay-vietqr',
+            orderId: 'ord-vietqr',
+            method: 'VIET_QR',
+            providerTxnId: 'SEPAY:TXN-999',
+            merchantRef: 'CFVIETQR01',
             attemptNo: 1,
             amount: new FakeDecimal(95000),
             status: 'PAID',
@@ -480,8 +479,8 @@ beforeEach(() => {
             updatedAt: new Date('2026-12-20T09:00:00.000Z')
         },
         {
-            id: 'ship-vnpay',
-            orderId: 'ord-vnpay',
+            id: 'ship-vietqr',
+            orderId: 'ord-vietqr',
             channel: 'INTERNAL',
             externalTrackingCode: null,
             status: 'ASSIGNED',
@@ -556,10 +555,10 @@ describe('Courier & Customer API - Authorization', () => {
         assert.equal(ownBody.data.tracking.currentShipment.id, 'ship-cod');
         assert.equal(ownBody.data.tracking.currentShipment.courier.name, 'Courier One');
 
-        const otherRes = await apiCall('GET', '/api/orders/ord-vnpay/tracking', { token: customer1Token });
+        const otherRes = await apiCall('GET', '/api/orders/ord-vietqr/tracking', { token: customer1Token });
         assert.equal(otherRes.status, 403);
 
-        const adminRes = await apiCall('GET', '/api/orders/ord-vnpay/tracking', { token: adminToken });
+        const adminRes = await apiCall('GET', '/api/orders/ord-vietqr/tracking', { token: adminToken });
         assert.equal(adminRes.status, 200);
     });
 });
@@ -640,24 +639,24 @@ describe('Courier Transition API - COD Delivery Flow', () => {
 
 describe('Courier Transition API - Return Flow & Online PAID Refund Suggestion', () => {
     test('PICKED_UP -> IN_TRANSIT -> DELIVERY_FAILED -> RETURNING -> RETURNED suggests refund for online PAID order', async () => {
-        await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
+        await apiCall('POST', '/api/shipments/ship-vietqr/transition', {
             token: courier2Token,
             body: { toStatus: 'PICKED_UP', requestId: 'ret-1', expectedVersion: 1 }
         });
 
         // Cannot CANCEL directly from PICKED_UP
-        const badCancel = await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
+        const badCancel = await apiCall('POST', '/api/shipments/ship-vietqr/transition', {
             token: adminToken,
             body: { toStatus: 'CANCELLED', requestId: 'ret-bad-cancel', expectedVersion: 2 }
         });
         assert.equal(badCancel.status, 409);
 
-        await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
+        await apiCall('POST', '/api/shipments/ship-vietqr/transition', {
             token: courier2Token,
             body: { toStatus: 'IN_TRANSIT', requestId: 'ret-2', expectedVersion: 2 }
         });
 
-        const failed = await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
+        const failed = await apiCall('POST', '/api/shipments/ship-vietqr/transition', {
             token: courier2Token,
             body: {
                 toStatus: 'DELIVERY_FAILED',
@@ -671,7 +670,7 @@ describe('Courier Transition API - Return Flow & Online PAID Refund Suggestion',
         assert.equal(failedBody.data.shipment.attemptCount, 1);
         assert.equal(failedBody.data.shipment.failedReason, 'Khách không nghe máy');
 
-        const returning = await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
+        const returning = await apiCall('POST', '/api/shipments/ship-vietqr/transition', {
             token: courier2Token,
             body: { toStatus: 'RETURNING', requestId: 'ret-4', expectedVersion: 4, reason: 'Hoàn về cửa hàng' }
         });
@@ -682,7 +681,7 @@ describe('Courier Transition API - Return Flow & Online PAID Refund Suggestion',
         process.env.PAYMENT_REFUND_POLICY_VERSION = 'v1';
         process.env.PAYMENT_REFUND_MAX_VND = '500000';
 
-        const returned = await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
+        const returned = await apiCall('POST', '/api/shipments/ship-vietqr/transition', {
             token: adminToken,
             body: { toStatus: 'RETURNED', requestId: 'ret-5', expectedVersion: 5, reason: 'Đã nhận hàng hoàn' }
         });
@@ -691,7 +690,7 @@ describe('Courier Transition API - Return Flow & Online PAID Refund Suggestion',
         assert.equal(returnedBody.data.shipment.status, 'RETURNED');
         assert.ok(returnedBody.data.refundSuggestion);
         assert.equal(returnedBody.data.refundSuggestion.status, 'REQUESTED');
-        assert.equal(returnedBody.data.refundSuggestion.paymentId, 'pay-vnpay');
+        assert.equal(returnedBody.data.refundSuggestion.paymentId, 'pay-vietqr');
         assert.equal(returnedBody.data.refundSuggestion.amount, 95000);
         assert.ok(returnedBody.data.refundSuggestion.refundId);
         assert.equal(paymentRefunds.length, 1);
@@ -701,7 +700,7 @@ describe('Courier Transition API - Return Flow & Online PAID Refund Suggestion',
         shipments[1].status = 'RETURNING';
         shipments[1].version = 4;
 
-        const returned = await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
+        const returned = await apiCall('POST', '/api/shipments/ship-vietqr/transition', {
             token: courier2Token,
             body: { toStatus: 'RETURNED', requestId: 'ret-staff-1', expectedVersion: 4, reason: 'Đã trả hàng tại quầy' }
         });
@@ -709,7 +708,7 @@ describe('Courier Transition API - Return Flow & Online PAID Refund Suggestion',
         const body = await returned.json();
         assert.equal(body.data.shipment.status, 'RETURNED');
         assert.equal(body.data.refundSuggestion.status, 'SUGGESTED');
-        assert.equal(body.data.refundSuggestion.paymentId, 'pay-vnpay');
+        assert.equal(body.data.refundSuggestion.paymentId, 'pay-vietqr');
         assert.equal(body.data.refundSuggestion.refundId, null);
     });
 });

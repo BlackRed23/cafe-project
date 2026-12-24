@@ -34,7 +34,7 @@ function movingAverage(values: number[], index: number, windowSize: number): num
     }
     return Number((sum / windowSize).toFixed(2));
 }
-
+// tính doanh thu theo ngành và trung bình lợi nhuạn
 export function computeDailyTrendsWithMovingAverages(
     period: DatePeriodWindow,
     ordersWithLookback: DashboardOrderRecord[]
@@ -139,7 +139,7 @@ export async function readReadOnlyDemandForecasts(
             (a, b) =>
                 b.consumeQtyInPeriod - a.consumeQtyInPeriod ||
                 (a.status === 'OUT_OF_STOCK' || a.status === 'LOW_STOCK' ? -1 : 1) -
-                    (b.status === 'OUT_OF_STOCK' || b.status === 'LOW_STOCK' ? -1 : 1)
+                (b.status === 'OUT_OF_STOCK' || b.status === 'LOW_STOCK' ? -1 : 1)
         )
         .slice(0, 6);
 
@@ -156,23 +156,23 @@ export async function readReadOnlyDemandForecasts(
         unit: string;
         availableStock: number | null;
     }> = [
-        ...candidateIngredients.map((i) => ({
-            itemType: 'INGREDIENT' as const,
-            itemId: i.ingredientId,
-            name: i.ingredientName,
-            sku: i.sku,
-            unit: i.baseUnit,
-            availableStock: i.availableQty
-        })),
-        ...candidatePackaged.map((p) => ({
-            itemType: 'PRODUCT' as const,
-            itemId: p.productId,
-            name: p.productName,
-            sku: p.sku,
-            unit: p.unit,
-            availableStock: p.availableQty
-        }))
-    ];
+            ...candidateIngredients.map((i) => ({
+                itemType: 'INGREDIENT' as const,
+                itemId: i.ingredientId,
+                name: i.ingredientName,
+                sku: i.sku,
+                unit: i.baseUnit,
+                availableStock: i.availableQty
+            })),
+            ...candidatePackaged.map((p) => ({
+                itemType: 'PRODUCT' as const,
+                itemId: p.productId,
+                name: p.productName,
+                sku: p.sku,
+                unit: p.unit,
+                availableStock: p.availableQty
+            }))
+        ];
 
     const results = await Promise.all(
         targets.map(async (target): Promise<ForecastItemSummary | null> => {
@@ -194,8 +194,8 @@ export async function readReadOnlyDemandForecasts(
                     const ma7 =
                         knownVals.length >= 3
                             ? Number(
-                                  (knownVals.reduce((s, v) => s + v, 0) / knownVals.length).toFixed(3)
-                              )
+                                (knownVals.reduce((s, v) => s + v, 0) / knownVals.length).toFixed(3)
+                            )
                             : null;
                     return {
                         day: pt.day,

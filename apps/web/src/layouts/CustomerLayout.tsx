@@ -336,6 +336,13 @@ export const CustomerLayout: React.FC = () => {
                     >
                       <User size={16} /> Tài khoản
                     </button>
+                    <Link
+                      to="/my-orders"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="flex items-center gap-1 rounded-lg text-sm text-emerald-300 hover:text-white"
+                    >
+                      <Package size={16} /> Đơn hàng của tôi
+                    </Link>
                     <button
                       onClick={() => {
                         setMobileMenuOpen(false);

@@ -273,14 +273,36 @@ const assertImageUrlAllowed = (imageUrl: string | null | undefined, existingUrl?
     }
 };
 
+const STAFF_OMITTED_FIELDS = ['costPrice', 'deletedAt', 'createdAt', 'updatedAt'] as const;
+const CUSTOMER_OMITTED_FIELDS = [
+    ...STAFF_OMITTED_FIELDS,
+    'pendingDeleteUntil',
+    'missingIngredients',
+    'ingredientAvailability',
+    'inventory'
+] as const;
+
+const omitProductFields = <K extends keyof ProductDto>(
+    product: ProductDto,
+    keys: readonly K[]
+): Omit<ProductDto, K> => {
+    const excluded = new Set<string>(keys);
+    const projected: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(product)) {
+        if (!excluded.has(key)) projected[key] = value;
+    }
+    return projected as Omit<ProductDto, K>;
+};
+
 const forReader = (product: ProductDto, role?: string) => {
     if (role === 'ADMIN') return product;
-    const { costPrice, deletedAt, createdAt, updatedAt, ...catalog } = product;
-    if (role === 'STAFF') return catalog;
-    const { pendingDeleteUntil, missingIngredients, ingredientAvailability, inventory, ...menu } = catalog;
+    if (role === 'STAFF') return omitProductFields(product, STAFF_OMITTED_FIELDS);
     return {
-        ...menu,
-        inventory: inventory && { quantity: inventory.quantity, unit: inventory.unit }
+        ...omitProductFields(product, CUSTOMER_OMITTED_FIELDS),
+        inventory: product.inventory && {
+            quantity: product.inventory.quantity,
+            unit: product.inventory.unit
+        }
     };
 };
 

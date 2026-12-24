@@ -24,6 +24,17 @@ import { HttpError } from '../../common/http-error';
 import { createHash } from 'node:crypto';
 import { verifyAndLockAutomaticNeed, lockProductPurchaseSource, ensureNoProductPurchaseInProgress, type VerifiedPurchaseNeed } from './purchase-need.guard';
 
+const sourceAuditSelect = {
+    id: true,
+    action: true,
+    reference_type: true,
+    reference_id: true,
+    result: true,
+    fallback_used: true,
+    triggered_at: true,
+    output: true
+} satisfies Prisma.AgentLogSelect;
+
 export const purchaseInclude = {
     aggregationMember: { include: { aggregation: { select: { mergedRequestId: true, requestId: true,
         reason: true, members: { select: { purchaseRequestId: true } } } } } },
@@ -35,7 +46,29 @@ export const purchaseInclude = {
         include: {
             inventory: { include: { product: { include: { category: true } } } },
             product: true,
-            ingredient: { include: { category: true } }
+            ingredient: { include: { category: true } },
+            sourceAudit: { select: sourceAuditSelect },
+            sourceItems: {
+                select: {
+                    id: true,
+                    requestId: true,
+                    ingredientId: true,
+                    productId: true,
+                    sourceAuditId: true,
+                    actionGraphId: true,
+                    sourceAudit: { select: sourceAuditSelect },
+                    request: {
+                        select: {
+                            id: true,
+                            requestNumber: true,
+                            aiGenerated: true,
+                            requestedBy: true,
+                            agentProposalId: true,
+                            demandSourceKey: true
+                        }
+                    }
+                }
+            }
         }
     },
     receipts: {

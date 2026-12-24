@@ -159,4 +159,5 @@ model AgentLog {
   triggered_at   DateTime @default(now())
   createdBy      String?
   creator        User?    @relation("AgentLogCreatedBy", fields: [createdBy], references: [id])
+  purchaseRequestItems PurchaseRequestItem[] @relation("PurchaseRequestItemSourceAudit")
 }

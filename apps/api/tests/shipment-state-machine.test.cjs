@@ -75,7 +75,7 @@ describe('Shipment State Machine - Creation Guard', () => {
 
     test('allows creation when order is PREPARING or COMPLETED with online payment PAID', () => {
         for (const status of ['PREPARING', 'COMPLETED']) {
-            for (const paymentMethod of ['BANK_TRANSFER', 'VIET_QR', 'MOMO', 'VNPAY']) {
+            for (const paymentMethod of ['BANK_TRANSFER', 'VIET_QR', 'MOMO']) {
                 const res = canCreateShipment({ status, paymentMethod, paymentStatus: 'PAID' });
                 assert.equal(res.allowed, true);
                 assert.doesNotThrow(() =>
@@ -98,7 +98,7 @@ describe('Shipment State Machine - Creation Guard', () => {
     });
 
     test('rejects creation when online payment is not PAID (PENDING, FAILED, REFUNDED)', () => {
-        for (const paymentMethod of ['BANK_TRANSFER', 'VIET_QR', 'MOMO', 'VNPAY']) {
+        for (const paymentMethod of ['BANK_TRANSFER', 'VIET_QR', 'MOMO']) {
             for (const paymentStatus of ['PENDING', 'FAILED', 'REFUNDED']) {
                 const res = canCreateShipment({ status: 'COMPLETED', paymentMethod, paymentStatus });
                 assert.equal(res.allowed, false);

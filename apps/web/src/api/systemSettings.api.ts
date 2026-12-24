@@ -31,6 +31,7 @@ export const systemSettingsApi = {
     return normalizeSetting(unwrapApiField<SettingPayload>(response.data, "setting"));
   },
 
+  // update cho email và tất cả các thông tin
   updateSetting: async (key: string, value: string): Promise<SystemSetting> => {
     const response = await apiClient.patch(`/system-settings/${encodeURIComponent(key)}`, { value });
     return normalizeSetting(unwrapApiField<SettingPayload>(response.data, "setting"));

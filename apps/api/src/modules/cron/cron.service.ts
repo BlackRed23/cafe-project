@@ -3,8 +3,6 @@ import * as cron from 'node-cron';
 import { productRepository } from '../product/product.repository';
 import { purge } from '../product/product.service';
 import { runProductImageCleanup } from '../product/product-image.service';
-import { paymentRepository } from '../payment/payment.repository';
-import { autoCancelStaleUnpaidOnlineOrders } from '../order/order.service';
 import { scanInventoryViaAgentService } from '../agent/agent.client';
 
 // Inventory scan is now owned by apps/agent worker only.
@@ -56,32 +54,6 @@ export const runProductPurge = async () => {
   }
 };
 
-export const runPaymentExpiration = async (): Promise<number> => {
-  try {
-    const now = new Date();
-    const expiredCount = await paymentRepository.expireStaleOnlinePayments(now);
-    if (expiredCount > 0) {
-      console.log(`[PAYMENT][CRON] Expired ${expiredCount} stale online payment attempt(s).`);
-    }
-
-    if (process.env.ENABLE_UNPAID_ORDER_AUTO_CANCEL !== 'false') {
-      const { cancelledCount, failedCount, cancelledOrderIds } = await autoCancelStaleUnpaidOnlineOrders(now);
-      if (cancelledCount > 0 || failedCount > 0) {
-        console.log(
-          `[PAYMENT][CRON] Auto-cancelled ${cancelledCount} stale unpaid online order(s) and released reserved stock` +
-            (failedCount > 0 ? ` (failed: ${failedCount})` : '') +
-            (cancelledOrderIds.length > 0 ? `: ${cancelledOrderIds.join(', ')}` : '')
-        );
-      }
-    }
-
-    return expiredCount;
-  } catch (error) {
-    console.error(`[PAYMENT][CRON] Payment expiration job failed: ${errorMessage(error)}`);
-    return 0;
-  }
-};
-
 export const scheduleProductPurgeCron = () => {
   const enabled = process.env.ENABLE_PRODUCT_PURGE_CRON !== 'false';
   const schedule = process.env.PRODUCT_PURGE_CRON_SCHEDULE || '0 0 * * *';
@@ -92,29 +64,15 @@ export const scheduleProductPurgeCron = () => {
   }
 };
 
-export const schedulePaymentExpirationCron = () => {
-  const enabled = process.env.ENABLE_PAYMENT_EXPIRE_CRON !== 'false';
-  const schedule = process.env.PAYMENT_EXPIRE_CRON_SCHEDULE || '*/5 * * * *';
-
-  if (enabled) {
-    cron.schedule(schedule, () => {
-      void runPaymentExpiration();
-    });
-    console.log(`Scheduled payment expiration cron: ${schedule}`);
-  }
-};
-
 export const scheduleJobs = async () => {
   // Inventory scan cron is now handled exclusively by apps/agent worker.
-  // API schedules product purge cron and online payment expiration cron.
+  // API schedules product purge cron and product image cleanup cron.
   scheduleProductPurgeCron();
-  schedulePaymentExpirationCron();
   cron.schedule('*/5 * * * *', runProductImageCleanup, { noOverlap: true });
 
   if (process.env.RUN_CRON_ON_START === 'true') {
     console.log('RUN_CRON_ON_START=true, executing crons immediately...');
     runProductPurge();
-    runPaymentExpiration();
     runInventoryScan();
   }
 };

@@ -1,3 +1,4 @@
+import { dashboardStyles } from "../dashboard.styles";
 import React from "react";
 import { formatCurrency } from "../../../utils/formatCurrency";
 import type {
@@ -21,18 +22,21 @@ interface RevenueTrendChartProps {
   data: TrendDailyPoint[];
   title: string;
   showMovingAverages?: boolean;
+  embedded?: boolean;
 }
 
 export const RevenueTrendChart: React.FC<RevenueTrendChartProps> = ({
   data,
   title,
   showMovingAverages = false,
+  embedded = false,
 }) => {
+  const surface = embedded ? "min-w-0" : dashboardStyles.card;
 
   if (data.length === 0 || data.every((d) => !d.hasTransactions)) {
     return (
-      <div className="dash-card">
-        <h3 className="dash-heading text-base">{title}</h3>
+      <div className={surface}>
+        <h3 className={`${dashboardStyles.heading} text-base`}>{title}</h3>
         <div className="py-12 text-center text-xs text-[var(--admin-muted)]">
           Chưa có giao dịch trong kỳ đã chọn.
         </div>
@@ -85,9 +89,9 @@ export const RevenueTrendChart: React.FC<RevenueTrendChartProps> = ({
   const labelStep = Math.max(1, Math.ceil(data.length / 7));
 
   return (
-    <section className="dash-card flex flex-col gap-3">
+    <section className={`${surface} flex flex-col gap-3`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="dash-heading text-base">{title}</h3>
+        <h3 className={`${dashboardStyles.heading} text-base`}>{title}</h3>
         <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-0.5 inline-block bg-[var(--dash-revenue)]" /> Doanh thu SP
@@ -114,7 +118,7 @@ export const RevenueTrendChart: React.FC<RevenueTrendChartProps> = ({
       <div className="w-full overflow-x-auto">
         <svg
           viewBox={`0 0 ${W} ${H}`}
-          className="dash-chart-svg"
+          className={dashboardStyles.chart}
           role="img"
           aria-label={title}
         >
@@ -252,8 +256,8 @@ export const DailyFinanceGroupedBarChart: React.FC<{
 }> = ({ data, title }) => {
   if (data.length === 0 || data.every((d) => !d.hasTransactions)) {
     return (
-      <div className="dash-card">
-        <h3 className="dash-heading text-base">{title}</h3>
+      <div className={dashboardStyles.card}>
+        <h3 className={`${dashboardStyles.heading} text-base`}>{title}</h3>
         <div className="py-10 text-center text-xs text-[var(--admin-muted)]">
           Chưa có giao dịch trong kỳ đã chọn.
         </div>
@@ -305,10 +309,10 @@ export const DailyFinanceGroupedBarChart: React.FC<{
   const barW = Math.max(4, Math.min(12, (groupW - 8) / 3));
 
   return (
-    <section className="dash-card flex flex-col gap-3">
+    <section className={`${dashboardStyles.card} flex flex-col gap-3`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 className="dash-heading text-base">{title}</h3>
+          <h3 className={`${dashboardStyles.heading} text-base`}>{title}</h3>
           {bucketSize > 1 && (
             <p className="text-[11px] text-[var(--admin-muted)]">
               Tổng hợp {data.length} ngày ({bucketSize} ngày/cột)
@@ -329,7 +333,7 @@ export const DailyFinanceGroupedBarChart: React.FC<{
       </div>
 
       <div className="w-full overflow-x-auto">
-        <svg viewBox={`0 0 ${W} ${H}`} className="dash-chart-svg" role="img" aria-label={title}>
+        <svg viewBox={`0 0 ${W} ${H}`} className={dashboardStyles.chart} role="img" aria-label={title}>
           <line x1={padL} x2={W - padR} y1={zeroY} y2={zeroY} stroke="var(--admin-line)" />
           {[minVal, (minVal + maxVal) / 2, maxVal].map((v, i) => (
             <text
@@ -404,8 +408,8 @@ export const RevenueCompositionDonut: React.FC<{
 
   if (total <= 0) {
     return (
-      <section className="dash-card">
-        <h3 className="dash-heading text-base">{title}</h3>
+      <section className={dashboardStyles.card}>
+        <h3 className={`${dashboardStyles.heading} text-base`}>{title}</h3>
         <div className="py-10 text-center text-xs text-[var(--admin-muted)]">
           Chưa có doanh thu ghi nhận trong kỳ để phân tích cơ cấu.
         </div>
@@ -430,9 +434,9 @@ export const RevenueCompositionDonut: React.FC<{
     );
 
   return (
-    <section className="dash-card flex flex-col gap-3">
+    <section className={`${dashboardStyles.card} flex flex-col gap-3`}>
       <div>
-        <h3 className="dash-heading text-base">{title}</h3>
+        <h3 className={`${dashboardStyles.heading} text-base`}>{title}</h3>
       </div>
       <div className="flex flex-col sm:flex-row items-center gap-5">
         <svg width="144" height="144" viewBox="0 0 144 144" role="img" aria-label={title} className="shrink-0">
@@ -463,7 +467,7 @@ export const RevenueCompositionDonut: React.FC<{
 
         <div className="flex flex-col gap-2.5 flex-1 w-full">
           {items.map((item) => (
-            <div key={item.key} className="dash-card-soft flex items-center justify-between gap-2 py-2">
+            <div key={item.key} className={`${dashboardStyles.softCard} flex items-center justify-between gap-2 py-2`}>
               <div className="flex items-center gap-2 min-w-0">
                 <span
                   className="w-3 h-3 rounded-xs shrink-0"
@@ -499,7 +503,7 @@ export const ActualVsForecastChart: React.FC<{
 
   if (observedPoints.length === 0) {
     return (
-      <div className="dash-card-soft py-8 text-center text-xs text-[var(--admin-muted)]">
+      <div className={`${dashboardStyles.softCard} py-8 text-center text-xs text-[var(--admin-muted)]`}>
         Chưa có dữ liệu tiêu hao thực tế trong 30 ngày kinh doanh gần nhất cho {item.name}.
       </div>
     );
@@ -528,7 +532,7 @@ export const ActualVsForecastChart: React.FC<{
     <div className="w-full overflow-x-auto">
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        className="dash-chart-svg"
+        className={dashboardStyles.chart}
         role="img"
         aria-label={`Thực tế và dự báo nhu cầu ${item.name}`}
       >
@@ -566,6 +570,11 @@ export const ActualVsForecastChart: React.FC<{
           const barW = Math.max(4, innerW / series.length - 3);
           return (
             <g key={pt.day}>
+              {pt.actual === 0 && (
+                <circle cx={cx} cy={yAt(0)} r={3} fill="var(--dash-revenue)">
+                  <title>{`${pt.day}: Tiêu hao thực tế 0 ${item.unit}`}</title>
+                </circle>
+              )}
               {pt.actual !== null && pt.actual > 0 && (
                 <rect
                   x={cx - barW / 2}
@@ -587,6 +596,12 @@ export const ActualVsForecastChart: React.FC<{
           );
         })}
       </svg>
+      <p className="text-[11px] text-[var(--admin-muted)]">
+        Cột là lượng tiêu hao thực tế. Chấm biểu thị 0, khoảng trống là ngày chưa có dữ liệu.
+        {forecastRate !== null && (item.dailyRate === null
+          ? " Đường đứt nét là mức tham khảo."
+          : " Đường đứt nét là mức dự báo.")}
+      </p>
     </div>
   );
 };

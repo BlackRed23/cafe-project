@@ -3,6 +3,13 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
+const pgUrl = process.env.CAFE_REGRESSION_PG_URL || process.env.DATABASE_URL;
+assert.ok(pgUrl, 'Disposable CAFE_REGRESSION_PG_URL is required for PostgreSQL suite');
+const parsedPgUrl = new URL(pgUrl);
+assert.ok(['127.0.0.1', 'localhost', '::1'].includes(parsedPgUrl.hostname.toLowerCase()), `Refusing non-loopback PG host: ${parsedPgUrl.hostname}`);
+assert.notEqual(parsedPgUrl.pathname.replace(/^\//, '').toLowerCase(), 'cafedb', 'Refusing business database cafedb');
+process.env.DATABASE_URL = pgUrl;
+
 const {
     prisma,
     prepareInventoryAlert,
@@ -18,6 +25,8 @@ const TEST_PREFIX = 'simrb_test_';
 const alertKey = (kind, id) => `agent.inventory-alert.v1.${kind}.${id}`;
 
 async function findAdminUser() {
+    const [dbIdentity] = await prisma.$queryRaw`SELECT current_database() AS db`;
+    assert.ok(dbIdentity && String(dbIdentity.db).toLowerCase() !== 'cafedb', 'Refusing write to business database cafedb');
     const admin = await prisma.user.findFirst({
         where: { role: 'ADMIN', isActive: true },
         select: { id: true, email: true }

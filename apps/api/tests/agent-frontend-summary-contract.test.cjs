@@ -17,7 +17,9 @@ const { createAgentFrontendSummaryRouter, toAgentFrontendExecutionSummary, toAge
 const secret = 'isolated-agent-frontend-http-test-key';
 const accounts = new Map([
     ['admin', { id: 'admin', email: 'admin@example.invalid', role: 'ADMIN' }],
+    ['another-admin', { id: 'another-admin', email: 'admin2@example.invalid', role: 'ADMIN' }],
     ['staff', { id: 'staff', email: 'staff@example.invalid', role: 'STAFF' }],
+    ['customer', { id: 'customer', email: 'customer@example.invalid', role: 'CUSTOMER' }],
     ['demoted', { id: 'demoted', email: 'demoted@example.invalid', role: 'STAFF' }]
 ]);
 const sign = (id, role) => jwt.sign({ id, email: id + '@example.invalid', role }, secret, { expiresIn: '2m' });
@@ -186,6 +188,27 @@ const stepProof = (tool, ok, code, attempt = 1, businessFacts) => ({
     }
 });
 
+test('batch child session IDs retain verified Graph lineage; malformed and foreign IDs fail closed', () => {
+    for (const session of ['scan_1798010278838_7c2b6c7d0a8a4ef1_0_a1_270ab174', 'scan_1798010278838_abc_1_a2', 'scan_1798010278838_abc_1_retry1']) {
+        const row = makeGraphRow('admin', session);
+        assert.equal(toAgentGraphAuditSummary(row, 'admin')?.scanSessionId, session);
+        assert.equal(toAgentGraphAuditSummary(row, 'another-admin'), null);
+        assert.equal(toAgentGraphAuditSummary({ ...row, reference_id: 'a'.repeat(64) }, 'admin'), null);
+    }
+    for (const session of ['scan_1798010278838_abc_0_a0', 'scan_1798010278838_abc_0_a1_nothex00', 'scan_1798010278838_abc_0_a1_deadbeef_extra']) {
+        assert.equal(toAgentGraphAuditSummary(makeGraphRow('admin', session), 'admin'), null);
+    }
+});
+
+test('System-owned Graph projection requires explicit verified PR scope and valid hashes', () => {
+    const row = { ...makeGraphRow('SYSTEM_READ_ONLY', 'scan_1798010278838_abc_0_a1_deadbeef',
+        { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY' }), createdBy: null };
+    assert.equal(toAgentGraphAuditSummary(row, 'admin'), null);
+    assert.equal(toAgentGraphAuditSummary(row, 'SYSTEM_READ_ONLY'), null);
+    assert.equal(toAgentGraphAuditSummary(row, 'SYSTEM_READ_ONLY', true)?.auditId, row.id);
+    assert.equal(toAgentGraphAuditSummary({ ...row, reference_id: 'b'.repeat(64) }, 'SYSTEM_READ_ONLY', true), null);
+});
+
 test('UAT-01/02/08/LOG-09: historical NOT_FOUND resolves strictly from same-session evidence without inferring', () => {
     // UAT-01: Matcha with verified ingredient + verified findIngredientSuppliers + SUPPLIER_LEAD_TIME_UNVERIFIED
     const uat01 = toAgentGraphAuditSummary(makeGraphRow('admin', 'scan_1797254238832_tql1nfkb', {
@@ -317,4 +340,389 @@ test('UAT-03/04/05/06/07/11/12/13/14: ToolBusinessSummary and 10 LOG-10 statuses
         ]
     }), 'admin');
     assert.equal(uat14.businessStatus.label, 'Đã hoàn thành kiểm tra tồn kho');
+});
+
+function makeSystemGraphRow(scanSessionId, overrides = {}, inputOverrides = {}) {
+    const baseRow = makeGraphRow('SYSTEM_READ_ONLY', scanSessionId, overrides);
+    const parsedOutput = JSON.parse(baseRow.output);
+    const inputPayload = {
+        scanSessionId,
+        executionPrincipal: 'SYSTEM_READ_ONLY',
+        ingredientIds: parsedOutput.ingredientIds,
+        productIds: parsedOutput.productIds,
+        triggerType: 'SCHEDULED_CRON_SCAN',
+        sourceId: 'cron_20261223',
+        readOnly: true,
+        ...inputOverrides
+    };
+    return {
+        ...baseRow,
+        createdBy: null,
+        reference_type: overrides.reference_type ?? 'AgentGraphReadOnly',
+        input: JSON.stringify(inputPayload)
+    };
+}
+
+test('AG-D01 AC01/AC02/AC04/AC11: ADMIN retrieves verified SYSTEM_READ_ONLY ingredient and product event_ graphs without leaking raw metadata', () => {
+    const ingSession = 'event_' + 'a1b2c3d4'.repeat(6);
+    const ingRow = makeSystemGraphRow(ingSession, {
+        status: 'HELD_POLICY',
+        action: 'AGENT_LANGGRAPH_READONLY_HELD',
+        reason: 'INVALID_BASE_UNIT',
+        ingredientIds: ['ing_ice'],
+        productIds: [],
+        perception: [],
+        trace: [
+            { node: 'perception_collection', status: 'PERCEPTION_REJECTED', at: '2026-12-23T10:00:00.000Z', code: 'INVALID_BASE_UNIT' }
+        ]
+    }, {
+        internalToken: forbidden,
+        sql: 'SELECT * FROM ingredients WHERE ' + forbidden,
+        stackTrace: 'Error: ' + forbidden
+    });
+    const ingSummary = toAgentGraphAuditSummary(ingRow, 'admin', { allowVerifiedSystemScope: true });
+    assert.ok(ingSummary);
+    assert.equal(ingSummary.scanSessionId, ingSession);
+    assert.equal(ingSummary.auditId, ingRow.id);
+    assert.deepEqual(ingSummary.ingredientIds, ['ing_ice']);
+    assert.equal(ingSummary.completion.reasonCode, 'INVALID_BASE_UNIT');
+    assert.equal(ingSummary.completion.originalReasonCode, 'INVALID_BASE_UNIT');
+    assert.ok(!JSON.stringify(ingSummary).includes(forbidden));
+    assert.equal(Object.prototype.hasOwnProperty.call(ingSummary, 'input'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(ingSummary, 'output'), false);
+
+    // Without explicit allowVerifiedSystemScope, general projection stays closed
+    assert.equal(toAgentGraphAuditSummary(ingRow, 'admin'), null);
+
+    // AC02: Packaged product system graph
+    const prodSession = 'event_' + '01234567'.repeat(6);
+    const prodRow = makeSystemGraphRow(prodSession, {
+        status: 'SUCCEEDED',
+        action: 'AGENT_LANGGRAPH_PRODUCT_READONLY',
+        inventoryObservationOnly: true,
+        ingredientIds: [],
+        productIds: ['prod_bottle'],
+        perception: [],
+        productEvidence: [{
+            productId: 'prod_bottle', inventoryId: 'inv_bottle', physical: 10, reserved: 1, available: 9,
+            usable: 9, minThreshold: 12, unit: 'chai', expired: 0, batchCount: 1, supplierCount: 1, openPurchaseRequestCount: 0
+        }],
+        trace: [
+            { node: 'product_llm_selection', status: 'LLM_READ_SELECTION_VERIFIED', at: '2026-12-23T10:01:00.000Z', tool: 'getProductInventoryEvidence', nativeSelection: { httpStatus: 200, finishReason: 'tool_calls', toolCallsCount: 1, toolsExposed: ['getProductInventoryEvidence'], nativeToolCallId: 'call_p1', argumentsValidation: 'PASS' } },
+            { node: 'tool_registry', status: 'BACKEND_READ_VALIDATED', at: '2026-12-23T10:01:01.000Z', tool: 'getProductInventoryEvidence' },
+            { node: 'product_analysis', status: 'INVENTORY_OBSERVATION_VERIFIED', at: '2026-12-23T10:01:02.000Z' }
+        ]
+    });
+    const prodSummary = toAgentGraphAuditSummary(prodRow, 'admin', { allowVerifiedSystemScope: true });
+    assert.ok(prodSummary);
+    assert.equal(prodSummary.scanSessionId, prodSession);
+    assert.deepEqual(prodSummary.productIds, ['prod_bottle']);
+    assert.equal(prodSummary.ingredientIds.length, 0);
+    assert.equal(prodSummary.inventoryVerified, true);
+});
+
+test('AG-D01 AC05/AC07/AC08/AC13: forged system rows, hash/scope mismatches, and foreign ADMIN rows fail closed', () => {
+    const session = 'event_' + 'f0e1d2c3'.repeat(6);
+    const validSystem = makeSystemGraphRow(session, { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY' });
+
+    // AC08: createdBy=null without valid system metadata
+    assert.equal(toAgentGraphAuditSummary({ ...validSystem, input: null }, 'admin', { allowVerifiedSystemScope: true }), null);
+    assert.equal(toAgentGraphAuditSummary({ ...validSystem, input: '{not-json' }, 'admin', { allowVerifiedSystemScope: true }), null);
+    assert.equal(toAgentGraphAuditSummary({ ...validSystem, reference_type: 'RECOVERY' }, 'admin', { allowVerifiedSystemScope: true }), null);
+    assert.equal(toAgentGraphAuditSummary({ ...validSystem, reference_type: undefined }, 'admin', { allowVerifiedSystemScope: true }), null);
+    assert.equal(toAgentGraphAuditSummary(
+        makeSystemGraphRow(session, {}, { executionPrincipal: 'ADMIN' }),
+        'admin', { allowVerifiedSystemScope: true }
+    ), null);
+    // Input/output scope mismatch (AC13)
+    assert.equal(toAgentGraphAuditSummary(
+        makeSystemGraphRow(session, { ingredientIds: ['ing_matcha'] }, { ingredientIds: ['ing_other'] }),
+        'admin', { allowVerifiedSystemScope: true }
+    ), null);
+    assert.equal(toAgentGraphAuditSummary(
+        makeSystemGraphRow(session, {}, { scanSessionId: 'event_' + '11111111'.repeat(6) }),
+        'admin', { allowVerifiedSystemScope: true }
+    ), null);
+
+    // AC05: mismatched graphId / reference_id / requestId / malformed event_ session
+    assert.equal(toAgentGraphAuditSummary({ ...validSystem, reference_id: 'c'.repeat(64) }, 'admin', { allowVerifiedSystemScope: true }), null);
+    const badRequestOutput = JSON.parse(validSystem.output);
+    badRequestOutput.requestId = '00000000-0000-5000-8000-000000000000';
+    assert.equal(toAgentGraphAuditSummary({ ...validSystem, output: JSON.stringify(badRequestOutput) }, 'admin', { allowVerifiedSystemScope: true }), null);
+    for (const badEvent of ['event_' + 'a'.repeat(47), 'event_' + 'a'.repeat(49), 'event_' + 'A'.repeat(48), 'event_' + 'g'.repeat(48), session + '_0']) {
+        assert.equal(toAgentGraphAuditSummary(makeSystemGraphRow(badEvent), 'admin', { allowVerifiedSystemScope: true }), null);
+    }
+
+    // AC07: ADMIN A cannot view ADMIN B's manual Graph even with allowVerifiedSystemScope
+    const foreignManual = makeGraphRow('another-admin', 'scan_1798010278838_foreign');
+    assert.equal(toAgentGraphAuditSummary(foreignManual, 'admin', { allowVerifiedSystemScope: true }), null);
+    assert.equal(toAgentGraphAuditSummary(foreignManual, 'another-admin', { allowVerifiedSystemScope: true })?.auditId, foreignManual.id);
+});
+
+test('AG-D01 AC03: frontend toSafeAuditEvent preserves valid event_ and scan_ IDs and rejects invalid ones', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const ts = require('typescript');
+    const filePath = path.resolve(__dirname, '../../web/src/features/agent/agentWorkspace.presentation.ts');
+    const compiled = ts.transpileModule(fs.readFileSync(filePath, 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText;
+    const mod = { exports: {} };
+    vm.runInNewContext(compiled, { exports: mod.exports, module: mod });
+    const { toSafeAuditEvent } = mod.exports;
+    const validEvent = 'event_' + '0123456789abcdef'.repeat(3);
+    const validScan = 'scan_1798010278838_abc123_0_a1_270ab174';
+    const validRetry = 'scan_1798010278838_abc123_1_retry1';
+
+    assert.equal(toSafeAuditEvent({ id: 'log_1', action: 'AGENT_LANGGRAPH_READONLY', status: 'SUCCESS', scanSessionId: validEvent })?.scanSessionId, validEvent);
+    assert.equal(toSafeAuditEvent({ id: 'log_2', action: 'AGENT_LANGGRAPH_READONLY', status: 'SUCCESS', scanSessionId: validScan })?.scanSessionId, validScan);
+    assert.equal(toSafeAuditEvent({ id: 'log_3', action: 'AGENT_LANGGRAPH_READONLY', status: 'SUCCESS', scanSessionId: validRetry })?.scanSessionId, validRetry);
+
+    for (const invalid of [
+        'event_' + 'a'.repeat(47),
+        'event_' + 'a'.repeat(49),
+        'event_' + 'A'.repeat(48),
+        'event_' + 'z'.repeat(48),
+        validEvent + '_0',
+        'Bearer secret_token_value'
+    ]) {
+        assert.equal(toSafeAuditEvent({ id: 'log_bad', action: 'AGENT_LANGGRAPH_READONLY', status: 'SUCCESS', scanSessionId: invalid })?.scanSessionId, null);
+    }
+});
+
+test('AG-D01 HTTP contract (AC01/AC02/AC05/AC06/AC07/AC09/AC13/AC14): workflow-runs RBAC, system scope, PR lineage, and recovery links', async () => {
+    const { prisma } = require('@cafe-project/database');
+    const origIngFindMany = prisma.ingredient.findMany;
+    const origProdFindMany = prisma.product.findMany;
+    const origSupFindMany = prisma.supplier.findMany;
+    prisma.ingredient.findMany = async () => [{ id: 'ing_matcha', name: 'Matcha' }];
+    prisma.product.findMany = async () => [{ id: 'prod_bottle', name: 'Nước suối' }];
+    prisma.supplier.findMany = async () => [];
+
+    const sysIngSession = 'event_' + '12345678'.repeat(6);
+    const sysProdSession = 'event_' + '87654321'.repeat(6);
+    const unlinkedSession = 'event_' + 'deadbeef'.repeat(6);
+    const sysIngRow = makeSystemGraphRow(sysIngSession, {
+        status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY', ingredientIds: ['ing_matcha'], productIds: []
+    }, { internalToken: forbidden });
+    const sysProdRow = makeSystemGraphRow(sysProdSession, {
+        status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_PRODUCT_READONLY', ingredientIds: [], productIds: ['prod_bottle'], perception: []
+    });
+    const unlinkedRow = makeSystemGraphRow(unlinkedSession, {
+        status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY', ingredientIds: ['ing_matcha'], productIds: []
+    });
+    const foreignManualRow = makeGraphRow('another-admin', 'scan_1798010278838_other');
+    const prSystemRow = { ...makeGraphRow('SYSTEM_READ_ONLY', 'scan_1798010278838_pr01', { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY' }), createdBy: null };
+
+    const allGraphRows = [sysIngRow, sysProdRow, foreignManualRow];
+    const mockGraphLoader = async (_actorId, _ingredientId, filter) => {
+        if (filter?.auditIds) return allGraphRows.filter(r => filter.auditIds.includes(r.id));
+        if (filter?.scanSessionId) return allGraphRows;
+        return allGraphRows;
+    };
+    const mockPurchaseLoader = async (prId, ids) => prId === 'pr_verified' && ids.includes(prSystemRow.id) ? [prSystemRow] : [];
+    const mockRecoveryLoader = async (recoveryId) => {
+        if (recoveryId !== 'recovery-audit-1') return { links: [], rows: [] };
+        return {
+            links: [
+                { graphId: sysIngRow.reference_id, scanSessionId: sysIngSession },
+                { graphId: sysProdRow.reference_id, scanSessionId: sysProdSession }
+            ],
+            // Deliberately include an unlinked row to prove route rejects it
+            rows: [sysIngRow, sysProdRow, unlinkedRow]
+        };
+    };
+
+    const app = express();
+    app.use('/api/agent', createAgentFrontendSummaryRouter(
+        async id => records.get(id) ?? null,
+        auth,
+        mockGraphLoader,
+        mockPurchaseLoader,
+        mockRecoveryLoader
+    ));
+    app.use(errorHandler);
+    const localServer = app.listen(0, '127.0.0.1');
+    await new Promise(resolve => localServer.once('listening', resolve));
+    const localBase = 'http://127.0.0.1:' + localServer.address().port + '/api/agent';
+
+    const getRuns = async (query, token) => {
+        const res = await fetch(localBase + '/workflow-runs' + query, {
+            headers: token ? { Authorization: 'Bearer ' + token } : {},
+            signal: AbortSignal.timeout(4000)
+        });
+        return { status: res.status, body: await res.json() };
+    };
+
+    try {
+        const adminToken = sign('admin', 'ADMIN');
+        const staffToken = sign('staff', 'STAFF');
+        const customerToken = sign('customer', 'CUSTOMER');
+
+        // AC06: STAFF and CUSTOMER denied 403
+        assert.equal((await getRuns('?scanSessionId=' + sysIngSession, staffToken)).status, 403);
+        assert.equal((await getRuns('?scanSessionId=' + sysIngSession, customerToken)).status, 403);
+        assert.equal((await getRuns('?recoveryAuditId=recovery-audit-1', staffToken)).status, 403);
+
+        // AC01: ADMIN fetches system ingredient graph by scanSessionId and by auditIds
+        const bySession = await getRuns('?scanSessionId=' + sysIngSession, adminToken);
+        assert.equal(bySession.status, 200);
+        assert.equal(bySession.body.data.runs.length, 1);
+        assert.equal(bySession.body.data.runs[0].scanSessionId, sysIngSession);
+        assert.ok(!JSON.stringify(bySession.body).includes(forbidden));
+
+        const byAuditId = await getRuns('?auditIds=' + encodeURIComponent(sysIngRow.id), adminToken);
+        assert.equal(byAuditId.status, 200);
+        assert.equal(byAuditId.body.data.runs.length, 1);
+        assert.equal(byAuditId.body.data.runs[0].auditId, sysIngRow.id);
+
+        // AC02: ADMIN fetches system product graph by scanSessionId
+        const byProdSession = await getRuns('?scanSessionId=' + sysProdSession, adminToken);
+        assert.equal(byProdSession.status, 200);
+        assert.equal(byProdSession.body.data.runs.length, 1);
+        assert.equal(byProdSession.body.data.runs[0].products[0].id, 'prod_bottle');
+
+        // AC07: General listing without auditIds/scanSessionId does NOT expose system or foreign runs
+        const generalList = await getRuns('', adminToken);
+        assert.equal(generalList.status, 200);
+        assert.equal(generalList.body.data.runs.length, 0);
+
+        // AC07: Requesting another ADMIN's manual auditId fails closed (omitted, never returned)
+        const foreignAttempt = await getRuns('?auditIds=' + encodeURIComponent(foreignManualRow.id), adminToken);
+        assert.equal(foreignAttempt.status, 200);
+        assert.equal(foreignAttempt.body.data.runs.length, 0);
+        assert.equal(foreignAttempt.body.data.omitted, 1);
+
+        // AC05: Invalid event_ query param returns 400
+        assert.equal((await getRuns('?scanSessionId=event_short', adminToken)).status, 400);
+
+        // AC09: PurchaseRequest lineage continues to pass
+        const prLineage = await getRuns('?purchaseRequestId=pr_verified&auditIds=' + encodeURIComponent(prSystemRow.id), adminToken);
+        assert.equal(prLineage.status, 200);
+        assert.equal(prLineage.body.data.runs.length, 1);
+        assert.equal(prLineage.body.data.runs[0].auditId, prSystemRow.id);
+
+        // AC14 & AC16/AC17: Recovery audit returns ONLY verified linked child graphs and distinguishes missing vs invalid
+        const recoveryRes = await getRuns('?recoveryAuditId=recovery-audit-1', adminToken);
+        assert.equal(recoveryRes.status, 200);
+        assert.equal(recoveryRes.body.data.runs.length, 2);
+        assert.equal(recoveryRes.body.data.omitted, 1);
+        assert.deepEqual(recoveryRes.body.data.evidenceSummary, {
+            expected: 2, found: 3, verified: 2, missing: 0, invalid: 1, complete: false
+        });
+        assert.ok(!recoveryRes.body.message.includes('đầy đủ của phiên khôi phục'));
+        assert.deepEqual(
+            recoveryRes.body.data.runs.map(r => r.scanSessionId).sort(),
+            [sysIngSession, sysProdSession].sort()
+        );
+        // Combining recoveryAuditId with other filters returns 400
+        assert.equal((await getRuns('?recoveryAuditId=recovery-audit-1&scanSessionId=' + sysIngSession, adminToken)).status, 400);
+
+        // AC16/AC17: Missing auditId vs invalid/foreign auditId
+        const missingAudit = await getRuns('?auditIds=nonexistent_audit_1,' + encodeURIComponent(sysIngRow.id), adminToken);
+        assert.equal(missingAudit.status, 200);
+        assert.deepEqual(missingAudit.body.data.evidenceSummary, {
+            expected: 2, found: 1, verified: 1, missing: 1, invalid: 0, complete: false
+        });
+        assert.equal(missingAudit.body.data.omitted, 0);
+
+        assert.deepEqual(foreignAttempt.body.data.evidenceSummary, {
+            expected: 1, found: 1, verified: 0, missing: 0, invalid: 1, complete: false
+        });
+    } finally {
+        prisma.ingredient.findMany = origIngFindMany;
+        prisma.product.findMany = origProdFindMany;
+        prisma.supplier.findMany = origSupFindMany;
+        await new Promise((resolve, reject) => localServer.close(err => err ? reject(err) : resolve()));
+    }
+});
+
+test('AG-D01 AC16/AC17: recovery completeness distinguishes complete, missing, pre-graph failed, stray invalid, and not-found', async () => {
+    const { prisma } = require('@cafe-project/database');
+    const origIngFindMany = prisma.ingredient.findMany;
+    const origProdFindMany = prisma.product.findMany;
+    const origSupFindMany = prisma.supplier.findMany;
+    prisma.ingredient.findMany = async () => [{ id: 'ing_matcha', name: 'Matcha' }];
+    prisma.product.findMany = async () => [{ id: 'prod_bottle', name: 'Nước suối' }];
+    prisma.supplier.findMany = async () => [];
+
+    const s1 = 'event_' + 'aaaaaaaa'.repeat(6);
+    const s2 = 'event_' + 'bbbbbbbb'.repeat(6);
+    const s3 = 'event_' + 'cccccccc'.repeat(6);
+    const r1 = makeSystemGraphRow(s1, { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY', ingredientIds: ['ing_matcha'], productIds: [] });
+    const r2 = makeSystemGraphRow(s2, { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_PRODUCT_READONLY', ingredientIds: [], productIds: ['prod_bottle'], perception: [] });
+    const stray = makeSystemGraphRow(s3, { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY', ingredientIds: ['ing_matcha'], productIds: [] });
+
+    const cases = {
+        'rec-complete': {
+            recoveryFound: true, expectedCount: 2,
+            links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
+            rows: [r1, r2]
+        },
+        'rec-missing-one': {
+            recoveryFound: true, expectedCount: 2,
+            links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
+            rows: [r1]
+        },
+        'rec-missing-and-stray': {
+            recoveryFound: true, expectedCount: 2,
+            links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
+            rows: [r1, stray]
+        },
+        'rec-pregraph-fail': {
+            recoveryFound: true, expectedCount: 3,
+            links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
+            rows: [r1, r2]
+        },
+        'rec-not-found': {
+            recoveryFound: false, expectedCount: 0, links: [], rows: []
+        }
+    };
+
+    const app = express();
+    app.use('/api/agent', createAgentFrontendSummaryRouter(
+        async id => records.get(id) ?? null,
+        auth,
+        async () => [],
+        async () => [],
+        async id => cases[id] ?? { recoveryFound: false, expectedCount: 0, links: [], rows: [] }
+    ));
+    app.use(errorHandler);
+    const srv = app.listen(0, '127.0.0.1');
+    await new Promise(resolve => srv.once('listening', resolve));
+    const url = 'http://127.0.0.1:' + srv.address().port + '/api/agent/workflow-runs?recoveryAuditId=';
+    const token = sign('admin', 'ADMIN');
+    const call = async id => {
+        const res = await fetch(url + id, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(4000) });
+        return { status: res.status, body: await res.json() };
+    };
+
+    try {
+        const c1 = await call('rec-complete');
+        assert.equal(c1.status, 200);
+        assert.deepEqual(c1.body.data.evidenceSummary, { expected: 2, found: 2, verified: 2, missing: 0, invalid: 0, complete: true });
+        assert.equal(c1.body.data.omitted, 0);
+
+        const c2 = await call('rec-missing-one');
+        assert.deepEqual(c2.body.data.evidenceSummary, { expected: 2, found: 1, verified: 1, missing: 1, invalid: 0, complete: false });
+        assert.equal(c2.body.data.omitted, 0);
+
+        const c3 = await call('rec-missing-and-stray');
+        assert.deepEqual(c3.body.data.evidenceSummary, { expected: 2, found: 2, verified: 1, missing: 1, invalid: 1, complete: false });
+        assert.equal(c3.body.data.omitted, 1);
+
+        const c4 = await call('rec-pregraph-fail');
+        assert.deepEqual(c4.body.data.evidenceSummary, { expected: 3, found: 2, verified: 2, missing: 1, invalid: 0, complete: false });
+        assert.equal(c4.body.data.omitted, 0);
+
+        const c5 = await call('rec-not-found');
+        assert.deepEqual(c5.body.data.evidenceSummary, { expected: null, found: 0, verified: 0, missing: null, invalid: 0, complete: false });
+        assert.equal(c5.body.data.omitted, 0);
+    } finally {
+        prisma.ingredient.findMany = origIngFindMany;
+        prisma.product.findMany = origProdFindMany;
+        prisma.supplier.findMany = origSupFindMany;
+        await new Promise((resolve, reject) => srv.close(err => err ? reject(err) : resolve()));
+    }
 });

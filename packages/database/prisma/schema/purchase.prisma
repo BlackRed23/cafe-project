@@ -118,7 +118,11 @@ model PurchaseRequestItem {
   sourceItems PurchaseRequestItem[] @relation("MergedItems")
   aggregationUnit String?
   aggregationConversionToBase Decimal? @db.Decimal(14,3)
+  sourceAuditId String?
+  sourceAudit   AgentLog? @relation("PurchaseRequestItemSourceAudit", fields: [sourceAuditId], references: [id], onDelete: Restrict)
+  actionGraphId String?
   @@index([mergedIntoItemId])
+  @@index([sourceAuditId])
 
   receivedBatches IngredientBatch[]
   purchaseOrderItems PurchaseOrderItem[]

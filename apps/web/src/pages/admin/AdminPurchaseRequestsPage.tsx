@@ -20,6 +20,8 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 
 const paymentStatusLabel = (status?: string) => (status === "PAID" ? "Đã thanh toán" : "Chưa thanh toán");
+const hasAgentOrigin = (pr: PurchaseRequest) => Boolean(pr.agentOrigins?.length);
+const isAggregatedRequest = (pr: PurchaseRequest) => Boolean(pr.sourceRequestIds?.length || pr.agentOrigins?.some(origin => origin.sourceType === 'INHERITED'));
 const paymentStatusClassName = (status?: string) =>
   status === "PAID"
     ? "border-emerald-200 bg-emerald-50 text-emerald-700"
@@ -392,17 +394,24 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
     {
       header: "Người lập phiếu",
       render: (pr: PurchaseRequest) => {
-        if (pr.aiGenerated === true) {
-          return <span className="font-semibold text-[var(--admin-ink)]">AI Agent</span>;
+        if (isAggregatedRequest(pr)) return <span className="font-medium text-[var(--admin-ink)]">Yêu cầu tổng hợp</span>;
+        if (hasAgentOrigin(pr)) {
+          return <div className="flex flex-col gap-0.5">
+            <span className="font-semibold text-[var(--admin-ink)]">AI Agent — {pr.aiGenerated ? "Tự động" : "Theo yêu cầu"}</span>
+            {pr.requester?.name && <small className="text-xs text-[var(--admin-muted)]">{pr.requester.name}</small>}
+          </div>;
         }
-        if (pr.aiGenerated === false) {
+        if (pr.aiGenerated === true) {
+          return <span className="font-medium text-[var(--admin-ink)]">AI Agent — Chưa xác minh nguồn</span>;
+        }
+        if (pr.aiGenerated === false && pr.items?.length && pr.items.every(item => item.originStatus === 'MANUAL')) {
           const name = pr.requester?.name?.trim();
           return <div className="flex flex-col gap-0.5">
             <span className="font-medium text-[var(--admin-ink)]">{name || (isAdmin ? "Chưa có tên người tạo" : "Thủ công")}</span>
             {(name || isAdmin) && <small className="text-xs text-[var(--admin-muted)]">Thủ công</small>}
           </div>;
         }
-        return <span className="text-xs text-[var(--admin-muted)]">Chưa xác định</span>;
+        return <span className="text-xs text-[var(--admin-muted)]">Chưa xác minh nguồn</span>;
       },
     },
     {
@@ -455,7 +464,7 @@ const LegacyAdminPurchaseRequestsPage: React.FC = () => {
         <section className="agent-panel">
           <div className="agent-record-head"><h2>Yêu cầu nhập do AI Agent tạo</h2><button type="button" className="agent-outline" onClick={() => void fetchPRs()}>Tải lại</button></div>
           <p className="agent-intro">Danh sách chứng từ đã lưu, không phải dự báo hoặc đề xuất tham khảo.</p>
-          {isLoading ? <Loading message="Đang tải yêu cầu nhập..." /> : error ? <p role="alert">{error}</p> : <DataTable columns={columns} data={filteredPRs.filter(pr => pr.aiGenerated === true)} searchPlaceholder="Tìm mặt hàng hoặc mã yêu cầu..." searchValue={search} onSearchChange={setSearch}/>}
+          {isLoading ? <Loading message="Đang tải yêu cầu nhập..." /> : error ? <p role="alert">{error}</p> : <DataTable columns={columns} data={filteredPRs.filter(pr => hasAgentOrigin(pr) || pr.aiGenerated === true)} searchPlaceholder="Tìm mặt hàng hoặc mã yêu cầu..." searchValue={search} onSearchChange={setSearch}/>}
         </section>
       </div> : <>
       <div className="flex flex-wrap items-center justify-between gap-4">

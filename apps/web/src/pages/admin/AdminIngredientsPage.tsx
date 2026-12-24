@@ -48,8 +48,8 @@ const WASTE_REASON_LABELS: Record<WasteReason, string> = {
 
 const INGREDIENTS_PAGE_SIZE = 50;
 const PACKAGE_UNITS = ['c\u00e1i', 'ly', 'chai', 'lon', 'h\u1ed9p', 'g\u00f3i', 'bao', 'th\u00f9ng', 'vi\u00ean'] as const;
-const UNIT_NAMES: Record<string, string> = { g: 'g (gram)', kg: 'kg (kilogram)', ml: 'ml (mililít)', l: 'l (lít)' };
-const availableImportUnits=(base:string):string[]=>[...new Set([base,...(base==='g'?['kg']:base==='ml'?['l']:base==='kg'?['g']:base==='l'?['ml']:[]),...PACKAGE_UNITS])];
+const UNIT_NAMES: Record<string, string> = { g: 'g (gram)', kg: 'kg (kilogram)', ml: 'ml (mililít)', l: 'l (lít)', piece: 'cái' };
+const availableImportUnits=(base:string):string[]=>[...new Set([base,...(base==='g'?['kg']:base==='ml'?['l']:base==='kg'?['g']:base==='l'?['ml']:[]),...PACKAGE_UNITS.filter(unit=>base!=='piece'||unit!=='c\u00e1i')])];
 const packagingConversion=(base:string,unit:string)=>base!==unit && PACKAGE_UNITS.some(x=>x===unit);
 
 export const AdminIngredientsPage: React.FC = () => {
@@ -388,7 +388,7 @@ export const AdminIngredientsPage: React.FC = () => {
   };
 
   const openImportModal = useCallback((ing: Ingredient) => {
-    if (importIntent.current) return;
+    if (!isAdmin || importIntent.current) return;
     setImportTarget(ing);
     setImportQty("");
     setImportUnit(ing.baseUnit);
@@ -398,11 +398,11 @@ export const AdminIngredientsPage: React.FC = () => {
     setImportBatchCode("");
     setImportExpiry('');
     setImportNote("");
-  }, []);
+  }, [isAdmin]);
 
   const handleImportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!importTarget || submitLock.current) return;
+    if (!isAdmin || !importTarget || submitLock.current) return;
     const expiryError = lotImportExpiryError(importTarget, importExpiry);
     if (!importIntent.current && expiryError) { toast.error(expiryError); return; }
     const qty = Number(importQty);
@@ -563,13 +563,13 @@ export const AdminIngredientsPage: React.FC = () => {
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       <div className="inline-flex items-center gap-1.5">
-                        <button
+                        {isAdmin && <button
                           onClick={() => openImportModal(ing)}
                           title="Nhập kho có giá vốn"
                           className="ingredients-row-action ingredients-import px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
                         >
                           <PackagePlus size={14} /> Nhập
-                        </button>
+                        </button>}
                         <button
                           onClick={() => openWasteModal(ing)}
                           title="Ghi nhận hao hụt"
@@ -823,16 +823,12 @@ export const AdminIngredientsPage: React.FC = () => {
               >
                 <option value="g">g (gram)</option>
                 <option value="ml">ml (mililít)</option>
-                <option value="cái">cái</option>
-                <option value="gói">gói</option>
-                <option value="viên">viên</option>
-                <option value="ly">ly</option>
-                <option value="chai">chai</option>
-                <option value="lon">lon</option>
-                <option value="hộp">hộp</option>
-                <option value="bao">bao</option>
-                <option value="thùng">thùng</option>
+                <option value="piece">cái</option>
+                {editingIng && !["g", "ml", "piece"].includes(editingIng.baseUnit) && (
+                  <option value={editingIng.baseUnit} disabled>{editingIng.baseUnit} (dữ liệu cũ)</option>
+                )}
               </select>
+              <p className="mt-1 text-xs text-[var(--ing-muted)]">Bao, chai, thùng là đơn vị mua; khai báo quy cách quy đổi thực tế khi nhập hàng.</p>
             </div>
           </div>
           <label className="block text-sm">Có bắt buộc theo dõi hạn sử dụng?
@@ -879,12 +875,12 @@ export const AdminIngredientsPage: React.FC = () => {
 
       {/* Import Modal */}
       <Modal
-        isOpen={!!importTarget}
+        isOpen={isAdmin && !!importTarget}
         onClose={() => { if (!submittingImport && !importIntent.current) setImportTarget(null); }}
         size="lg"
         title={`Nhập kho nguyên liệu: ${importTarget?.name ?? ""}`}
       >
-        {importTarget && (
+        {isAdmin && importTarget && (
           <form onSubmit={handleImportSubmit} className="ingredient-dialog space-y-4">
             <p className="text-sm leading-relaxed">
               Hạn dùng: {importTarget.expiryClassification === "PERISHABLE" ? "Có — bắt buộc nhập ngày hết hạn." :

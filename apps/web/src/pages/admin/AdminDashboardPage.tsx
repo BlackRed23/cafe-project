@@ -20,7 +20,7 @@ import type {
   DashboardFilterState,
   DashboardTabKey,
 } from "../../features/dashboard/dashboard.types";
-import "../../features/dashboard/dashboard.css";
+import { dashboardStyles } from "../../features/dashboard/dashboard.styles";
 
 const StaffOperationalDashboard: React.FC = () => {
   const navigate = useNavigate();
@@ -63,7 +63,7 @@ const StaffOperationalDashboard: React.FC = () => {
   ];
 
   return (
-    <div className="dashboard-analytics">
+    <div className={dashboardStyles.root}>
       <DashboardHeader isStaff onRefresh={retry} isRefreshing={loading} />
 
       {loading && !data && (
@@ -73,7 +73,7 @@ const StaffOperationalDashboard: React.FC = () => {
       {error && <DashboardErrorBanner message={error} onRetry={retry} />}
 
       {data && (
-        <div className="dash-kpi-grid">
+        <div className={dashboardStyles.kpiGrid}>
           {cards.map((card) => {
             const Icon = card.icon;
             return (
@@ -81,7 +81,7 @@ const StaffOperationalDashboard: React.FC = () => {
                 key={card.title}
                 type="button"
                 onClick={() => navigate(card.path)}
-                className="dash-kpi-card text-left cursor-pointer group"
+                className={`${dashboardStyles.kpiCard} text-left cursor-pointer group`}
               >
                 <div className="flex items-start justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--admin-muted)]">
@@ -92,13 +92,12 @@ const StaffOperationalDashboard: React.FC = () => {
                     <ChevronRight size={15} />
                   </div>
                 </div>
-                <div className="dash-kpi-value">{card.val}</div>
+                <div className={dashboardStyles.kpiValue}>{card.val}</div>
                 <p className="text-xs text-[var(--admin-muted)]">{card.desc}</p>
                 <div className="pt-2 border-t border-[var(--admin-line)]">
                   <span
-                    className={`text-xs font-semibold ${
-                      card.warn ? "text-[var(--dash-warn-ink)]" : "text-[var(--admin-muted)]"
-                    }`}
+                    className={`text-xs font-semibold ${card.warn ? "text-[var(--dash-warn-ink)]" : "text-[var(--admin-muted)]"
+                      }`}
                   >
                     {card.trend}
                   </span>
@@ -123,8 +122,9 @@ export const AdminDashboardPage: React.FC = () => {
   }));
 
   const userScope = user ? `${user.id}:${user.role}` : "anonymous";
-  const analytics = useDashboardAnalytics(activeTab, filters, !isStaff, userScope);
 
+  const analytics = useDashboardAnalytics(activeTab, filters, !isStaff, userScope);
+  // nếu là nhân viên thì không được xem phân tích
   if (isStaff) {
     return <StaffOperationalDashboard />;
   }
@@ -134,7 +134,6 @@ export const AdminDashboardPage: React.FC = () => {
     (activeTab === "business" &&
       (analytics.finance.loading ||
         analytics.products.loading ||
-        analytics.trends.loading ||
         analytics.insights.loading)) ||
     (activeTab === "inventory" &&
       (analytics.inventory.loading ||
@@ -142,7 +141,7 @@ export const AdminDashboardPage: React.FC = () => {
         analytics.insights.loading));
 
   return (
-    <div className="dashboard-analytics">
+    <div className={dashboardStyles.root}>
       <DashboardHeader
         isStaff={false}
         onRefresh={analytics.refreshCurrentTab}
@@ -172,14 +171,7 @@ export const AdminDashboardPage: React.FC = () => {
           <BusinessAnalyticsTab
             finance={analytics.finance}
             products={analytics.products}
-            trends={analytics.trends}
             insights={analytics.insights}
-            productType={filters.productType}
-            onProductTypeChange={(next) =>
-              setFilters((prev) => ({ ...prev, productType: next }))
-            }
-            onLoadTrends={analytics.ensureTrends}
-            onLoadInsights={analytics.ensureInsights}
             onRetrySection={analytics.retrySection}
           />
         )}
@@ -189,7 +181,6 @@ export const AdminDashboardPage: React.FC = () => {
             inventory={analytics.inventory}
             trends={analytics.trends}
             insights={analytics.insights}
-            onLoadInsights={analytics.ensureInsights}
             onRetrySection={analytics.retrySection}
           />
         )}

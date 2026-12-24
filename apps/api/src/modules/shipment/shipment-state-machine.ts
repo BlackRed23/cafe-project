@@ -15,7 +15,7 @@ export const SHIPMENT_STATUSES = [
 export type ShipmentStatus = (typeof SHIPMENT_STATUSES)[number];
 
 export type OrderStatusLike = 'PENDING' | 'PROCESSING' | 'PREPARING' | 'COMPLETED' | 'CANCELLED';
-export type PaymentMethodLike = 'CASH' | 'BANK_TRANSFER' | 'VIET_QR' | 'MOMO' | 'VNPAY';
+export type PaymentMethodLike = 'CASH' | 'BANK_TRANSFER' | 'VIET_QR' | 'MOMO';
 export type PaymentStatusLike = 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED';
 
 export const TERMINAL_SHIPMENT_STATUSES: ReadonlySet<ShipmentStatus> = new Set([
@@ -55,8 +55,7 @@ export const ORDER_READY_FOR_SHIPMENT_STATUSES: ReadonlySet<OrderStatusLike> = n
 export const ONLINE_PAYMENT_METHODS: ReadonlySet<PaymentMethodLike> = new Set([
     'BANK_TRANSFER',
     'VIET_QR',
-    'MOMO',
-    'VNPAY'
+    'MOMO'
 ]);
 
 export const DEFAULT_MAX_DELIVERY_ATTEMPTS = 3;

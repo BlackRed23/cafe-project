@@ -291,7 +291,7 @@ export const dashboardService = {
         const lookbackStartUtc = new Date(
             Math.min(period.previousStartUtc.getTime(), period.startUtc.getTime() - 29 * DAY_MS)
         );
-
+        // sác định đơn hàng thông tin tồn kho
         const [
             allOrders,
             catalogProducts,
@@ -317,6 +317,10 @@ export const dashboardService = {
         const currentOrders = allOrders.filter(
             (o) => o.createdAt >= period.startUtc && o.createdAt < period.endUtc
         );
+        const orderStatusCounts = { PENDING: 0, PROCESSING: 0, PREPARING: 0, COMPLETED: 0, CANCELLED: 0 };
+        for (const order of currentOrders) {
+            orderStatusCounts[order.status]++;
+        }
         const previousOrders = allOrders.filter(
             (o) => o.createdAt >= period.previousStartUtc && o.createdAt < period.previousEndUtc
         );
@@ -387,10 +391,26 @@ export const dashboardService = {
                 totalOrders: compareMetric(finance.summary.totalOrders, previousOrders.length),
                 completedOrders: finance.comparison.completedOrders
             },
+            orderStatusCounts,
             operationsSnapshot: {
                 snapshotAt: inventory.snapshotAt,
                 activeProducts: products.catalogSummary.activeProducts,
                 totalProducts: products.catalogSummary.totalProducts,
+                packagedOutOfStockNames: inventory.packagedItems
+                    .filter((item) => item.isActive && item.status === 'OUT_OF_STOCK')
+                    .map((item) => item.productName),
+                packagedLowStockNames: inventory.packagedItems
+                    .filter((item) => item.isActive && item.status === 'LOW_STOCK')
+                    .map((item) => item.productName),
+                ingredientOutOfStockNames: inventory.ingredientItems
+                    .filter((item) => item.isActive && item.status === 'OUT_OF_STOCK')
+                    .map((item) => item.ingredientName),
+                ingredientLowStockNames: inventory.ingredientItems
+                    .filter((item) => item.isActive && item.status === 'LOW_STOCK')
+                    .map((item) => item.ingredientName),
+                unavailableDrinks: inventory.preparedItems
+                    .filter((item) => item.isActive && item.status === 'UNAVAILABLE')
+                    .map(({ productName, limitingIngredientName }) => ({ productName, limitingIngredientName })),
                 packagedLowStock: inventory.summary.packaged.lowStock,
                 packagedOutOfStock: inventory.summary.packaged.outOfStock,
                 ingredientLowStock: inventory.summary.ingredients.lowStock,

@@ -461,10 +461,22 @@ export interface OverviewAnalyticsResponse {
     totalOrders: PeriodComparisonMetric;
     completedOrders: PeriodComparisonMetric;
   };
+  orderStatusCounts: {
+    PENDING: number;
+    PROCESSING: number;
+    PREPARING: number;
+    COMPLETED: number;
+    CANCELLED: number;
+  };
   operationsSnapshot: {
     snapshotAt: string;
     activeProducts: number;
     totalProducts: number;
+    packagedOutOfStockNames: string[];
+    packagedLowStockNames: string[];
+    ingredientOutOfStockNames: string[];
+    ingredientLowStockNames: string[];
+    unavailableDrinks: Array<{ productName: string; limitingIngredientName: string | null }>;
     packagedLowStock: number;
     packagedOutOfStock: number;
     ingredientLowStock: number;

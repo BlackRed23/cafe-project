@@ -239,7 +239,7 @@ before(() => {
                 DeliveryChannel,
                 ShipmentStatus,
                 OrderStatus: { PENDING: 'PENDING', PROCESSING: 'PROCESSING', PREPARING: 'PREPARING', COMPLETED: 'COMPLETED', CANCELLED: 'CANCELLED' },
-                PaymentMethod: { CASH: 'CASH', BANK_TRANSFER: 'BANK_TRANSFER', VIET_QR: 'VIET_QR', MOMO: 'MOMO', VNPAY: 'VNPAY' },
+                PaymentMethod: { CASH: 'CASH', BANK_TRANSFER: 'BANK_TRANSFER', VIET_QR: 'VIET_QR', MOMO: 'MOMO' },
                 PaymentStatus: { PENDING: 'PENDING', PAID: 'PAID', FAILED: 'FAILED', REFUNDED: 'REFUNDED' },
                 TransactionStatus: { INITIATED: 'INITIATED', PENDING: 'PENDING', AUTHORIZED: 'AUTHORIZED', PAID: 'PAID', FAILED: 'FAILED', CANCELLED: 'CANCELLED', EXPIRED: 'EXPIRED', REFUNDED: 'REFUNDED' },
                 CallbackStatus: { RECEIVED: 'RECEIVED', VERIFIED: 'VERIFIED', APPLIED: 'APPLIED', DUPLICATED: 'DUPLICATED', REJECTED_INVALID_SIGNATURE: 'REJECTED_INVALID_SIGNATURE', FAILED: 'FAILED' },
@@ -295,7 +295,7 @@ beforeEach(() => {
             shippingName: 'Customer One',
             shippingPhone: '0901000005',
             shippingAddress: '456 Le Loi, Q1',
-            paymentMethod: 'VNPAY',
+            paymentMethod: 'VIET_QR',
             paymentStatus: 'PAID'
         },
         {
@@ -305,7 +305,7 @@ beforeEach(() => {
             totalAmount: new FakeDecimal(80000),
             adjustmentTotal: new FakeDecimal(0),
             shippingFee: new FakeDecimal(10000),
-            paymentMethod: 'VNPAY',
+            paymentMethod: 'VIET_QR',
             paymentStatus: 'PENDING'
         },
         {

@@ -133,13 +133,15 @@ router.post('/internal/unified-purchase-requests', requireProposalService,
                 items: parsed.data.items,
                 demandSourceKey: parsed.data.demandSourceKey,
                 expectedPlans: proofs,
-                lineage: proofs.map(({ graphId, itemType, itemId, auditId, actionGraphId }) =>
-                    ({ graphId, itemType, itemId, auditId, actionGraphId })),
+                requireVerifiedOrigin: true,
                 verify: async tx => {
+                    const origins = [];
                     for (const entry of checked) {
-                        const graphId = await verifyAutomaticDraft(tx, entry.proof, entry.authority);
-                        if (graphId !== entry.graphId) throw new HttpError(403, 'GRAPH_EVIDENCE_UNVERIFIED');
+                        const origin = await verifyAutomaticDraft(tx, entry.proof, entry.authority);
+                        if (origin.graphId !== entry.graphId) throw new HttpError(403, 'GRAPH_EVIDENCE_UNVERIFIED');
+                        origins.push(origin);
                     }
+                    return origins;
                 },
                 allowIncompleteSupplier: parsed.data.allowIncompleteSupplier,
                 scanSessionId: parsed.data.scanSessionId,

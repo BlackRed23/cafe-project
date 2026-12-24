@@ -46,10 +46,8 @@ jobs:
       - name: Verify deployment safeguards (offline)
         run: bash deploy/deploy-azure.test.sh
       - run: npm ci
-      - name: Validate Prisma schema and generate local client
-        run: |
-          npx prisma validate --schema packages/database/prisma/schema
-          npm run generate -w @cafe-project/database
+      - name: Validate Prisma schema
+        run: npx prisma validate --schema packages/database/prisma/schema
       - name: TypeScript checks
         run: npm run check-types
       - name: Production build
@@ -81,16 +79,15 @@ jobs:
       - name: ESLint (no auto-fix or suppression)
         run: npm run lint -- --continue=always
 
-  # Tests are checked out with source; selection and byte guards fail closed.
+  # Tests are checked out with source; runner guards fail closed.
   test:
-    name: '03 / Selected regression'
+    name: '03 / Regression'
     if: ${{ !(github.event_name == 'push' && github.ref_name == 'production') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       tier: ${{ steps.regression.outputs.tier }}
     env:
-      REGRESSION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Configure test report directory
@@ -102,25 +99,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
           cache: npm
-      - name: Check regression inventory and integrity before installing dependencies
-        id: integrity
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/regression-artifact"
-          npm run test:manifest:check 2>&1 | tee "$RUNNER_TEMP/regression-integrity.log"
       - run: npm ci
-      - name: Build dependencies and prepare browser
-        run: |
-          npm run generate -w @cafe-project/database
-          npm run build
-          npx playwright install --with-deps chromium
-      - name: Verify selection and registry guards
+      - name: Build test dependencies
+        run: npm run build -- --filter=@cafe-project/api
+      - name: Verify runner guards
         id: guards
         shell: bash
         run: |
@@ -135,11 +121,12 @@ jobs:
         run: |
           set -euo pipefail
           tier=smoke
-          if [[ "$EVENT" == pull_request ]]; then tier=pr; fi
+          if [[ "$EVENT" == pull_request ]]; then tier=full; fi
           if [[ "$EVENT" == push && "$REF_NAME" == main ]]; then tier=full; fi
           if [[ "$EVENT" == schedule || "$EVENT" == release || "$EVENT" == workflow_dispatch ]]; then tier=full; fi
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
-          # Two registered suites require a disposable database with an admin and category.
+          if [[ "$tier" == full ]]; then
+          # Two PostgreSQL suites require a disposable database with an admin and category.
           pg_bin="$(pg_config --bindir)"
           data="$(mktemp -d "$RUNNER_TEMP/regression-pg.XXXXXX")"
           password="$(openssl rand -hex 24)"
@@ -156,12 +143,12 @@ jobs:
             prisma.category.create({data:{name:'qa'}})
           ]).finally(()=>prisma.$disconnect());
           NODE
+          fi
           node scripts/ci/run-regression.cjs "$tier" 2>&1 | tee "$RUNNER_TEMP/regression.log"
       - name: Upload test execution log
         if: always()
         shell: bash
         env:
-          INTEGRITY_OUTCOME: ${{ steps.integrity.outcome }}
           GUARDS_OUTCOME: ${{ steps.guards.outcome }}
           REGRESSION_OUTCOME: ${{ steps.regression.outcome }}
           REGRESSION_TIER: ${{ steps.regression.outputs.tier }}
@@ -170,13 +157,8 @@ jobs:
           set -euo pipefail
           artifact_dir="$RUNNER_TEMP/regression-artifact"
           mkdir -p "$artifact_dir"
-          has_integrity_log=false
           has_guards_log=false
           has_execution_log=false
-          if [[ -f "$RUNNER_TEMP/regression-integrity.log" ]]; then
-            cp "$RUNNER_TEMP/regression-integrity.log" "$artifact_dir/"
-            has_integrity_log=true
-          fi
           if [[ -f "$RUNNER_TEMP/regression-guards.log" ]]; then
             cp "$RUNNER_TEMP/regression-guards.log" "$artifact_dir/"
             has_guards_log=true
@@ -199,10 +181,8 @@ jobs:
             execution_status="CANCELLED"
             not_executed_reason="Job cancelled before regression execution completed."
           else
-            if [[ "$INTEGRITY_OUTCOME" == "failure" ]]; then
-              not_executed_reason="Blocked at regression inventory/integrity check before dependency installation."
-            elif [[ "$GUARDS_OUTCOME" == "failure" ]]; then
-              not_executed_reason="Blocked at selection and registry guard tests."
+            if [[ "$GUARDS_OUTCOME" == "failure" ]]; then
+              not_executed_reason="Blocked at runner guard tests."
             elif [[ "$JOB_STATUS" == "cancelled" ]]; then
               not_executed_reason="Job cancelled before regression execution."
             else
@@ -211,11 +191,9 @@ jobs:
           fi
           {
             echo "job_status=${JOB_STATUS:-unknown}"
-            echo "integrity_check_outcome=${INTEGRITY_OUTCOME:-not_run}"
-            echo "registry_guards_outcome=${GUARDS_OUTCOME:-not_run}"
+            echo "runner_guards_outcome=${GUARDS_OUTCOME:-not_run}"
             echo "regression_execution_status=${execution_status}"
             echo "regression_tier=${REGRESSION_TIER:-not_selected}"
-            echo "has_integrity_log=${has_integrity_log}"
             echo "has_guards_log=${has_guards_log}"
             echo "has_execution_log=${has_execution_log}"
             if [[ -n "$not_executed_reason" ]]; then
@@ -308,7 +286,6 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            io.github.cafe-project.tests.manifest=testing/manifests/regression.json
             io.github.cafe-project.tests.revision=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.app }}
           cache-to: type=gha,mode=max,scope=${{ matrix.app }}

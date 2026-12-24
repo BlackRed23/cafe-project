@@ -1,6 +1,5 @@
 'use strict';
-// Fast safety regressions only. Real cafedb JWT/Backend evidence is in
-// postgres-agent-committed-jwt.cafedb.cjs (opt-in).
+// Fast LangGraph backend risk & safety regressions.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');

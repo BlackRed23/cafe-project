@@ -59,6 +59,7 @@ function parseJson(value: string | null): unknown {
     catch { return null; }
 }
 
+//đồi chiếu nội dung đề xuất
 function parseLog(log: Prisma.AgentLogGetPayload<{ select: typeof logSelect }>) {
     const parsed = graphSchema.safeParse(parseJson(log.output));
     if (!parsed.success || !log.createdBy) return null;
@@ -211,8 +212,10 @@ export function createGraphPurchasingAdminRouter() {
             prisma.supplier.findUnique({ where: { id: snapshot.supplierId }, select: { name: true } }),
             prisma.agentPurchaseProposalVersion.findMany({
                 where: { proposalId, version: { lte: revision.version } }, orderBy: { version: 'desc' }, take: 20,
-                select: { version: true, approvedAt: true, approvedById: true, rejectedAt: true,
-                    rejectedById: true, rejectionReason: true, createdAt: true },
+                select: {
+                    version: true, approvedAt: true, approvedById: true, rejectedAt: true,
+                    rejectedById: true, rejectionReason: true, createdAt: true
+                },
             }),
             prisma.systemSetting.findUnique({ where: { key: jobKey(proposalId, revision.version) }, select: { key: true } }),
         ]);

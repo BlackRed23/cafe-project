@@ -4,18 +4,13 @@ const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
 
-// Load .env if DATABASE_URL not set
-if (!process.env.DATABASE_URL) {
-    const envPath = path.resolve(__dirname, '../.env');
-    if (fs.existsSync(envPath)) {
-        for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-            const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
-            if (m && !process.env[m[1]]) {
-                process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
-            }
-        }
-    }
-}
+// Require explicit disposable PostgreSQL URL; never fall back to apps/api/.env (cafedb).
+const pgUrl = process.env.CAFE_REGRESSION_PG_URL || process.env.DATABASE_URL;
+assert.ok(pgUrl, 'Disposable CAFE_REGRESSION_PG_URL is required for PostgreSQL suite');
+const parsedPgUrl = new URL(pgUrl);
+assert.ok(['127.0.0.1', 'localhost', '::1'].includes(parsedPgUrl.hostname.toLowerCase()), `Refusing non-loopback PG host: ${parsedPgUrl.hostname}`);
+assert.notEqual(parsedPgUrl.pathname.replace(/^\//, '').toLowerCase(), 'cafedb', 'Refusing business database cafedb');
+process.env.DATABASE_URL = pgUrl;
 
 const {
     prisma,
@@ -39,6 +34,8 @@ async function findAdminUser() {
 }
 
 test('TC01-TC12 Purchase Request Reconciliation & Cancel Proposal on real PostgreSQL', async () => {
+    const [dbIdentity] = await prisma.$queryRaw`SELECT current_database() AS db`;
+    assert.ok(dbIdentity && String(dbIdentity.db).toLowerCase() !== 'cafedb', 'Refusing write to business database cafedb');
     const admin = await findAdminUser();
     const created = {
         categoryIds: [],

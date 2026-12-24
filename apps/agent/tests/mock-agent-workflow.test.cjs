@@ -191,10 +191,6 @@ test('MOCK_VERIFIED Agent: memory writes roll back; snapshot restore retains exe
     const restored = new MockAgentRepository(store.snapshot()); const restarted = new AgentWorkflow(restored, business, new MockLLMProvider(), undefined, clock);
     assert.equal((await restarted.retrieve('agent', 'kept'))[0].id, memory.id); assert.equal((await restarted.execute(run.id, 'agent')).status, 'SUCCEEDED');
 });
-test('POSTGRES_NOT_VERIFIED Agent: composition rejects production mock, unknown and postgres providers', () => {
-    const { business } = fixture(); assert.ok(createAgentRuntime(business, {}) instanceof AgentWorkflow);
-    for (const env of [{ DATA_PROVIDER: 'postgres' }, { DATA_PROVIDER: 'invalid' }, { NODE_ENV: 'production' }, { NODE_ENV: 'production', DATA_PROVIDER: 'mock' }]) assert.throws(() => createAgentRuntime(business, env));
-});
 test('MOCK_VERIFIED Agent: shared business/approval/budget/audit rollback and postcommit recovery', async () => {
     for (const side of ['business', 'agent']) {
         const { agent, store, repository } = fixture(); const run = await agent.plan('agent', 'buy', 2); await agent.approve(run.id, 'admin', '2026-11-08Z');

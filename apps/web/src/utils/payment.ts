@@ -3,7 +3,6 @@ import type { PaymentMethod } from "../types/order.types";
 // ── Label hiển thị phương thức thanh toán (UTF-8 chuẩn) ─────────────────────
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   CASH: "Tiền mặt",
-  VNPAY: "VNPay",
   VIET_QR: "Chuyển khoản VietQR",
 };
 

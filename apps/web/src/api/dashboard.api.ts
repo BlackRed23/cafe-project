@@ -10,7 +10,7 @@ import type {
   StaffDashboardSummary,
   TrendAnalyticsResponse,
 } from "../features/dashboard/dashboard.types";
-
+// tiếp nhận từ backend
 export interface AnalyticsQueryParams {
   period?: DashboardPeriodPreset;
   from?: string;

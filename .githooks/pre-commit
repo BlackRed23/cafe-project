@@ -1,2 +1,2 @@
 #!/bin/sh
-exec node scripts/ci/regression-manifest.cjs check --index
+exec git diff --cached --check

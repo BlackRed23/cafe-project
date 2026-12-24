@@ -25,26 +25,6 @@ function nodes(node) {
   return [node, ...nodes(node.props?.children)];
 }
 
-test('Theme defaults to system, validates storage, persists explicit choice and survives blocked storage', () => {
-  for (const saved of [null, 'invalid', 'light', 'dark', 'system']) {
-    const writes = [], states = [];
-    const { useStorefrontTheme } = load('src/features/storefront/useStorefrontTheme.ts', {
-      react: { useState: initial => [initial(), value => states.push(value)] },
-    }, { localStorage: { getItem: () => saved, setItem: (...args) => writes.push(args) } });
-    const theme = useStorefrontTheme();
-    assert.equal(theme.preference, ['light', 'dark'].includes(saved) ? saved : 'system');
-    theme.choose('dark'); theme.choose('system');
-    assert.deepEqual(states, ['dark', 'system']);
-    assert.deepEqual(writes, [['coffee-inv-storefront-theme', 'dark'], ['coffee-inv-storefront-theme', 'system']]);
-  }
-  const states = [];
-  const { useStorefrontTheme } = load('src/features/storefront/useStorefrontTheme.ts', {
-    react: { useState: initial => [initial(), value => states.push(value)] },
-  }, { localStorage: { getItem: () => { throw Error('blocked'); }, setItem: () => { throw Error('blocked'); } } });
-  const theme = useStorefrontTheme(); assert.equal(theme.preference, 'system');
-  assert.doesNotThrow(() => theme.choose('light')); assert.deepEqual(states, ['light']);
-});
-
 function layout({ authenticated = false, role = 'CUSTOMER', open = false } = {}) {
   const calls = { routes: [], logout: 0, effects: [], states: [], listeners: new Map() };
   const Link = () => null, Navigate = () => null;
@@ -100,3 +80,107 @@ test('Mobile/account disclosure labels and Escape cleanup retain keyboard access
   assert.ok(all.some(n => n.props?.href === '#storefront-main'));
   assert.ok(all.some(n => n.type === 'main' && n.props.id === 'storefront-main' && n.props.tabIndex === -1));
 });
+
+{
+  const stockModule = load('src/utils/productStock.ts', {});
+  const product = (id, quantity = 2, extra = {}) => ({
+    id, name: `Test coffee ${id}`, price: 65000, unit: 'hộp', inventory: { quantity }, ...extra,
+  });
+  const ProductCard = () => null;
+  const Loading = () => null;
+  const Link = () => null;
+
+  function homeHarness({ products = [product('one')], loading = false, authenticated = true, items = [], didAdd = true, apiProducts = [], apiError } = {}) {
+    const calls = { warnings: [], navigation: [], adds: [], states: [], effects: [], errors: [], scroll: [], requests: 0 };
+    let stateIndex = 0;
+    const { HomePage } = load('src/pages/HomePage.tsx', {
+      react: {
+        useState: () => {
+          const index = stateIndex++;
+          return [index === 0 ? products : loading, value => calls.states.push({ index, value })];
+        },
+        useEffect: effect => calls.effects.push(effect),
+      },
+      'react/jsx-runtime': jsx,
+      'react-router-dom': { Link, useNavigate: () => (...args) => calls.navigation.push(args), useLocation: () => ({ pathname: '/' }) },
+      'lucide-react': {},
+      '../api/products.api': { productsApi: { getProducts: async () => { calls.requests++; if (apiError) throw apiError; return apiProducts; } } },
+      '../contexts/CartContext': { useCart: () => ({ items, addToCart: (...args) => { calls.adds.push(args); return didAdd; } }) },
+      '../contexts/ToastContext': { useToast: () => ({ warning: message => calls.warnings.push(message) }) },
+      '../contexts/AuthContext': { useAuth: () => ({ isAuthenticated: authenticated }) },
+      '../utils/productStock': stockModule,
+      '../features/storefront/ProductCard': { ProductCard },
+      '../components/common/Loading': { Loading },
+      '../features/home/HomeEditorial': { HomeHero: () => null, BrandStory: () => null, HomeGallery: () => null },
+    }, {
+      window: { scrollTo: (...args) => calls.scroll.push(args) },
+      console: { error: (...args) => calls.errors.push(args) },
+    });
+    const allNodes = nodes(HomePage());
+    const cards = allNodes.filter(node => node.type === ProductCard);
+    return { calls, nodes: allNodes, cards, add: value => cards[0].props.onAddToCart(value) };
+  }
+
+  test('Home requests API products, retains stock-first selection and three-product limit', async () => {
+    const data = [product('sold-out', 0), product('one'), product('inactive', 5, { is_active: false }), product('two'), product('three'), product('four')];
+    const { calls } = homeHarness({ apiProducts: data });
+    calls.effects[0]();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.requests, 1);
+    assert.deepEqual(calls.scroll, [[0, 0]]);
+    assert.deepEqual(Array.from(calls.states.find(state => state.index === 0).value, item => item.id), ['one', 'two', 'three']);
+    assert.equal(calls.states.find(state => state.index === 1).value, false);
+    assert.equal(data[0].id, 'sold-out');
+  });
+
+  test('Home keeps loading, empty and failed-read behavior', async () => {
+    const pending = homeHarness({ loading: true });
+    assert.equal(pending.nodes.filter(node => node.type === Loading).length, 1);
+    assert.equal(pending.cards.length, 0);
+    const empty = homeHarness({ products: [] });
+    assert.equal(empty.cards.length, 0);
+    assert.ok(empty.nodes.some(node => typeof node.props?.children === 'string' && node.props.children.includes('Chưa có sản phẩm')));
+    const error = new Error('Home read test failure');
+    const failed = homeHarness({ products: [], apiError: error });
+    failed.calls.effects[0]();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(failed.calls.errors[0][1], error);
+    assert.equal(failed.calls.states.find(state => state.index === 1).value, false);
+    assert.equal(failed.calls.adds.length, 0);
+  });
+
+  test('Home passes original API-backed products to existing ProductCard and keeps product route', () => {
+    const products = [product('one'), product('two')];
+    const { cards, nodes: allNodes } = homeHarness({ products });
+    assert.equal(cards.length, 2);
+    assert.equal(cards[0].props.product, products[0]);
+    assert.equal(cards[1].props.product, products[1]);
+    assert.ok(allNodes.some(node => node.type === Link && node.props.to === '/products'));
+  });
+
+  test('Home navigates to product detail from cart action even when unauthenticated', () => {
+    const { add, calls } = homeHarness({ authenticated: false });
+    add(product('one'));
+    assert.equal(calls.adds.length, 0);
+    assert.equal(calls.warnings.length, 0);
+    assert.equal(calls.navigation[0][0], '/products/one');
+  });
+
+  test('Home blocks absent/zero stock before navigating to product detail', () => {
+    for (const value of [product('one', 0), product('one', 1, { inventory: undefined })]) {
+      const { add, calls } = homeHarness(); add(value);
+      assert.equal(calls.adds.length, 0);
+      assert.equal(calls.navigation.length, 0);
+      assert.match(calls.warnings[0], /hết hàng/);
+    }
+  });
+
+  test('Home navigates to product detail instead of directly adding to cart', () => {
+    const value = product('one', 3);
+    const { add, calls } = homeHarness({ items: [{ product: value, quantity: 1 }] });
+    add(value);
+    assert.equal(calls.adds.length, 0);
+    assert.equal(calls.warnings.length, 0);
+    assert.equal(calls.navigation[0][0], '/products/one');
+  });
+}

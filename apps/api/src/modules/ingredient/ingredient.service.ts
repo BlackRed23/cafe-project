@@ -259,6 +259,9 @@ export const ingredientService = {
             if (!current) throw new HttpError(404, 'Không tìm thấy nguyên liệu.');
             existing = current;
             if (input.baseUnit !== undefined && input.baseUnit.trim() !== existing.baseUnit) {
+                if (!['g', 'ml', 'piece'].includes(input.baseUnit.trim())) {
+                    throw new HttpError(400, 'Đơn vị chuẩn phải là g, ml hoặc cái (piece).');
+                }
                 const used = await tx.ingredient.findFirst({
                     where: { id, OR: [
                         { quantity: { not: 0 } }, { reserved: { not: 0 } },
@@ -268,7 +271,7 @@ export const ingredientService = {
                         { stockCountItems: { some: {} } }
                     ] }, select: { id: true }
                 });
-                if (used) throw new HttpError(409, 'Cannot change base unit after stock or business references exist. Use input-unit conversion instead.');
+                if (used) throw new HttpError(409, 'Không thể đổi đơn vị chuẩn khi đã có tồn kho hoặc dữ liệu nghiệp vụ. Cần xác minh quy đổi và chuyển đổi dữ liệu riêng.');
             }
             const costChanged =
                 input.costPerBaseUnit !== undefined &&

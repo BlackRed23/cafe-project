@@ -21,6 +21,12 @@ import { ACTIVE_PURCHASE_REQUEST_STATUSES } from './purchase.repository';
 
 export type PurchaseItemKind = 'INGREDIENT' | 'PRODUCT';
 export type PurchaseItemRef = { itemType: PurchaseItemKind; itemId: string };
+export type VerifiedPurchaseItemOrigin = PurchaseItemRef & {
+    auditId: string;
+    graphId: string;
+    actionGraphId: string | null;
+    scanSessionId: string | null;
+};
 
 export const purchaseItemRefSchema = z.strictObject({
     itemType: z.enum(['INGREDIENT', 'PRODUCT']),
@@ -970,9 +976,10 @@ export async function createUnifiedPurchaseRequests(input: {
     scanSessionId?: string;
     graphId?: string;
     requireMissingSupplier?: boolean;
+    requireVerifiedOrigin?: boolean;
     expectedPlans?: Array<PurchaseItemRef & { planHash: string }>;
-    verify?: (tx: Prisma.TransactionClient) => Promise<void>;
-    lineage?: Array<PurchaseItemRef & { graphId: string; auditId: string; actionGraphId: string }>;
+    verify?: (tx: Prisma.TransactionClient) => Promise<VerifiedPurchaseItemOrigin[] | void>;
+    lineage?: Array<PurchaseItemRef & { graphId: string; auditId: string; actionGraphId: string | null; scanSessionId?: string | null }>;
 }): Promise<UnifiedPrCreationOutcome> {
     if (!input.items.length) {
         throw new HttpError(400, 'Danh sách mặt hàng không được rỗng.');
@@ -1019,7 +1026,45 @@ export async function createUnifiedPurchaseRequests(input: {
 
         if (!unique.size) return { created, skipped: [] };
         const uniqueRefs = [...unique.values()];
-        await input.verify?.(tx);
+        const verifiedOrigins = await input.verify?.(tx);
+        const originByItemKey = new Map<string, VerifiedPurchaseItemOrigin>();
+        if (Array.isArray(verifiedOrigins)) {
+            for (const origin of verifiedOrigins) {
+                const key = origin.itemType + ':' + origin.itemId;
+                if (!unique.has(key) || originByItemKey.has(key) ||
+                    !origin.auditId?.trim() || !/^[a-f0-9]{64}$/.test(origin.graphId) ||
+                    (origin.actionGraphId !== null && !/^[a-f0-9]{64}$/.test(origin.actionGraphId))) {
+                    throw new HttpError(403, 'Nguồn phân tích không hợp lệ hoặc không khớp mặt hàng.', 'GRAPH_EVIDENCE_UNVERIFIED');
+                }
+                originByItemKey.set(key, origin);
+            }
+        }
+        const requireOrigin = Boolean(input.requireVerifiedOrigin || input.verify);
+        if (requireOrigin && uniqueRefs.some(ref => !originByItemKey.has(ref.itemType + ':' + ref.itemId))) {
+            throw new HttpError(403, 'Thiếu nguồn nhật ký phân tích đã xác minh cho mặt hàng.', 'GRAPH_EVIDENCE_UNVERIFIED');
+        }
+        if (originByItemKey.size > 0) {
+            const auditIds = [...new Set([...originByItemKey.values()].map(o => o.auditId))];
+            const logs = await tx.agentLog.findMany({
+                where: {
+                    id: { in: auditIds },
+                    reference_type: 'AgentGraphReadOnly',
+                    result: 'SUCCESS',
+                    fallback_used: false
+                },
+                select: { id: true, action: true, reference_id: true }
+            });
+            const logById = new Map(logs.map(l => [l.id, l]));
+            for (const origin of originByItemKey.values()) {
+                const log = logById.get(origin.auditId);
+                const expectedAction = origin.itemType === 'PRODUCT'
+                    ? 'AGENT_LANGGRAPH_PRODUCT_READONLY'
+                    : 'AGENT_LANGGRAPH_READONLY';
+                if (!log || log.action !== expectedAction || log.reference_id !== origin.graphId) {
+                    throw new HttpError(403, 'Nhật ký phân tích nguồn không hợp lệ.', 'GRAPH_EVIDENCE_UNVERIFIED');
+                }
+            }
+        }
         await lockPurchaseItemsInOrder(tx, uniqueRefs);
         const assessments: ItemReplenishmentAssessment[] = [];
         const skipped: UnifiedPrCreationOutcome['skipped'] = [];
@@ -1065,6 +1110,10 @@ export async function createUnifiedPurchaseRequests(input: {
                 }))
             });
 
+            const groupOrigins = group.items
+                .map(line => originByItemKey.get(line.itemType + ':' + line.itemId))
+                .filter((entry): entry is VerifiedPurchaseItemOrigin => Boolean(entry));
+
             const pr = await tx.purchaseRequest.create({
                 data: {
                     requestNumber: (group.supplierId ? 'AI-' : 'AI-HOLD-') + randomUUID(),
@@ -1078,19 +1127,26 @@ export async function createUnifiedPurchaseRequests(input: {
                     requestedBy: input.actorId,
                     totalAmount: group.totalAmount.toDecimalPlaces(2),
                     items: {
-                        create: group.items.map(item => ({
-                            ...(item.ingredientId
-                                ? { ingredient: { connect: { id: item.ingredientId } } }
-                                : {
-                                      inventory: { connect: { id: item.inventoryId! } },
-                                      product: { connect: { id: item.productId! } }
-                                  }),
-                            quantity: item.quantity,
-                            unitPrice: item.unitPrice,
-                            aggregationUnit: item.purchaseUnit,
-                            aggregationConversionToBase: item.conversionQuantity,
-                            notes: item.notes.slice(0, 1000)
-                        }))
+                        create: group.items.map(item => {
+                            const origin = originByItemKey.get(item.itemType + ':' + item.itemId);
+                            return {
+                                ...(item.ingredientId
+                                    ? { ingredient: { connect: { id: item.ingredientId } } }
+                                    : {
+                                          inventory: { connect: { id: item.inventoryId! } },
+                                          product: { connect: { id: item.productId! } }
+                                      }),
+                                ...(origin ? {
+                                    sourceAudit: { connect: { id: origin.auditId } },
+                                    actionGraphId: origin.actionGraphId ?? null
+                                } : {}),
+                                quantity: item.quantity,
+                                unitPrice: item.unitPrice,
+                                aggregationUnit: item.purchaseUnit,
+                                aggregationConversionToBase: item.conversionQuantity,
+                                notes: item.notes.slice(0, 1000)
+                            };
+                        })
                     }
                 },
                 include: { supplier: true, items: true }
@@ -1105,10 +1161,12 @@ export async function createUnifiedPurchaseRequests(input: {
                     reference_type: 'PurchaseRequest',
                     reference_id: pr.id,
                     input: JSON.stringify({
-                        graphId: input.graphId ?? null,
-                        lineage: input.lineage?.filter(entry => group.items.some(line =>
-                            line.itemType === entry.itemType && line.itemId === entry.itemId)),
-                        scanSessionId: input.scanSessionId ?? null,
+                        graphId: input.graphId ?? (groupOrigins.length === 1 ? groupOrigins[0]!.graphId : null),
+                        lineage: groupOrigins.length
+                            ? groupOrigins
+                            : input.lineage?.filter(entry => group.items.some(line =>
+                                line.itemType === entry.itemType && line.itemId === entry.itemId)),
+                        scanSessionId: input.scanSessionId ?? groupOrigins[0]?.scanSessionId ?? null,
                         supplierId: group.supplierId,
                         itemCount: group.items.length,
                         items: group.items.map(i => ({ itemType: i.itemType, itemId: i.itemId, quantity: i.quantity }))

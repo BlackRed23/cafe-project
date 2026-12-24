@@ -24,7 +24,6 @@ enum PaymentMethod {
   BANK_TRANSFER
   VIET_QR
   MOMO
-  VNPAY
 }
 
 enum TransactionStatus {
