@@ -529,6 +529,7 @@ const inventoryScanFailureText = (code: string): string => {
         case 'STALE_CONTEXT': return 'Dữ liệu tồn kho đã thay đổi trong lúc phân tích. Cần quét lại.';
         case 'FORBIDDEN': return 'Không đủ quyền đọc dữ liệu tồn kho.';
         case 'NOT_FOUND': return 'Không tìm thấy mặt hàng trong kho.';
+        case 'INVALID_BASE_UNIT': return 'Đơn vị chuẩn chưa được hỗ trợ. Cần xác minh quy đổi về g, ml hoặc cái.';
         case 'ANOMALOUS_INVENTORY':
         case 'INVENTORY_EVIDENCE_UNVERIFIED':
         case 'INVALID_OUTPUT': return 'Dữ liệu tồn kho hoặc lô hàng chưa khớp điều kiện xác minh.';
@@ -769,7 +770,7 @@ export const agentService = {
                             }
                             await logLiveGraphHold(userId, childSession, error);
                             const reasonCode = error instanceof Error && ['PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE', 'STALE_CONTEXT', 'FORBIDDEN',
-                                'NOT_FOUND', 'ANOMALOUS_INVENTORY', 'INVALID_INVENTORY_SCOPE',
+                                'NOT_FOUND', 'ANOMALOUS_INVENTORY', 'INVALID_INVENTORY_SCOPE', 'INVALID_BASE_UNIT',
                                 'INVALID_GRAPH_CHECKPOINT'].includes(error.message)
                                 ? error.message : 'INVENTORY_OBSERVATION_UNVERIFIED';
                             return { ...target, verified: false, attempts: 1, reasonCode,

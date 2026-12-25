@@ -298,7 +298,7 @@ function SalesCreateForm({
               onChange={(e) => setMethod(e.target.value as PaymentMethod)}
             >
               <option value="CASH">Tiền mặt</option>
-              <option value="VNPAY">VNPAY</option>
+              <option value="VIET_QR">Chuyển khoản VietQR</option>
             </select>
           </label>
           <label>

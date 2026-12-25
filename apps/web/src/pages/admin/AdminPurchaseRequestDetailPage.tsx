@@ -1,3 +1,4 @@
+import { lotImportExpiryError, minReceiptDay, receiptExpiry } from '../../features/inventory/lotFeedback';
 import { schedulePageLoad } from "../../utils/schedulePageLoad";
 type SuggestedSupplier = { supplierId: string; supplierName?: string; isPreferred?: boolean; leadTimeDays?: number; moq?: number; purchasePrice?: number };
 
@@ -42,8 +43,8 @@ const getQuantityDisplay = (pr: PurchaseRequest): string => {
 const getPaymentStatusLabel = (status?: string) => (status === "PAID" ? "Đã thanh toán" : "Chưa thanh toán");
 const getPaymentStatusClassName = (status?: string) =>
   status === "PAID"
-    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-    : "border-amber-200 bg-amber-50 text-amber-700";
+    ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+    : "border-amber-500/30 bg-amber-500/15 text-amber-300";
 
 
 function PurchaseSupplierSelection({request,action,onSaved}:{request:PurchaseRequest;action:'assign-supplier'|'select-supplier';onSaved:()=>Promise<void>}) {
@@ -96,16 +97,40 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
   const globalToast = useToast();
   const [pr, setPr] = useState<PurchaseRequest | null>(null);
   const [showAiEvidence, setShowAiEvidence] = useState(false);
-  const [aiEvidence, setAiEvidence] = useState<{ prId: string; run: WorkflowRunEvidence | null; error: boolean } | null>(null);
+  const [aiEvidence, setAiEvidence] = useState<{
+    prId: string;
+    auditIdsKey: string;
+    runsByAuditId: Record<string, WorkflowRunEvidence>;
+    error: boolean;
+  } | null>(null);
+  const agentOrigins = pr?.agentOrigins ?? [];
+  const originAuditIdsKey = [...new Set(agentOrigins.map(origin => origin.auditId).filter(Boolean))].sort().join(',');
+  const resolvedAiEvidence = !id
+    ? null
+    : !originAuditIdsKey
+      ? { prId: id, auditIdsKey: '', runsByAuditId: {} as Record<string, WorkflowRunEvidence>, error: false }
+      : aiEvidence && aiEvidence.prId === id && aiEvidence.auditIdsKey === originAuditIdsKey
+        ? aiEvidence
+        : null;
   useEffect(() => {
-    if (!showAiEvidence || !isAdmin || !id) return;
+    if (!showAiEvidence || !isAdmin || !id || !originAuditIdsKey) return;
+    const auditIds = originAuditIdsKey.split(',');
     let active = true;
-    agentWorkspaceApi.workflowRuns().then(data => {
-      if (active) setAiEvidence({ prId: id, run: data.runs.find(run =>
-        run.reconciliation?.purchaseRequestIds.includes(id)) ?? null, error: false });
-    }).catch(() => { if (active) setAiEvidence({ prId: id, run: null, error: true }); });
+    const allowedAuditIds = new Set(auditIds);
+    agentWorkspaceApi.workflowRuns(undefined, { auditIds, purchaseRequestId: id }).then(data => {
+      if (!active) return;
+      const runsByAuditId: Record<string, WorkflowRunEvidence> = {};
+      for (const run of data.runs) {
+        if (allowedAuditIds.has(run.auditId)) {
+          runsByAuditId[run.auditId] = run;
+        }
+      }
+      setAiEvidence({ prId: id, auditIdsKey: originAuditIdsKey, runsByAuditId, error: false });
+    }).catch(() => {
+      if (active) setAiEvidence({ prId: id, auditIdsKey: originAuditIdsKey, runsByAuditId: {}, error: true });
+    });
     return () => { active = false; };
-  }, [showAiEvidence, isAdmin, id]);
+  }, [showAiEvidence, isAdmin, id, originAuditIdsKey]);
   const [isLoading, setIsLoading] = useState(true);
   const [showConfirmApprove, setShowConfirmApprove] = useState(false);
   const [showConfirmReceive, setShowConfirmReceive] = useState(false);
@@ -296,7 +321,14 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
       poWriteLock.current = false;
     }
   };
+  const directReceipt = useRef<Parameters<typeof purchaseRequestsApi.receivePurchaseRequest>[1] | null>(null);
+  const [retryReceipt, setRetryReceipt] = useState(false);
+  const [directNote, setDirectNote] = useState("");
+  const [receiptPrices, setReceiptPrices] = useState<Record<string, string>>({});
   const openReceiveModal = () => {
+    if (directReceipt.current) return;
+    setReceiptPrices({});
+    setDirectNote("");
     const initQty: Record<string, number> = {};
     const initBatches: Record<string, { id: string; batchCode: string; expirationDate: string; quantity: number }[]> = {};
     pr?.items?.forEach(item => {
@@ -313,8 +345,11 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
   const handleReceive = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
 
-    for (const item of pr?.items || []) {
+    if (!directReceipt.current) for (const item of pr?.items || []) {
        if (receivedQuantities[item.id] > 0) {
+          if (!(Number(receiptPrices[item.id]) > 0) || !Number.isFinite(Number(receiptPrices[item.id]))) {
+            globalToast.error("Nhập đơn giá thực nhận hợp lệ."); return;
+          }
           const itemBatches = receivedBatches[item.id] || [];
           const totalBatchQty = itemBatches.reduce((acc, b) => acc + (b.quantity || 0), 0);
           if (totalBatchQty !== receivedQuantities[item.id]) {
@@ -322,8 +357,8 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
              return;
           }
           for (const b of itemBatches) {
-             if (!b.expirationDate) {
-                 globalToast.error(`Vui lòng nhập Hạn sử dụng cho tất cả các lô của "${item.productName}".`);
+             if ((!item.ingredientId && !b.expirationDate) || lotImportExpiryError(item, b.expirationDate)) {
+                 globalToast.error(`Kiểm tra phân loại và hạn sử dụng của "${item.productName}".`);
                  return;
              }
              if (b.quantity <= 0) {
@@ -336,15 +371,16 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
 
     setIsReceiving(true);
     try {
-      const items = pr?.items?.map((item) => ({
+      const items = pr?.items?.filter(item => receivedQuantities[item.id] > 0).map((item) => ({
         purchaseRequestItemId: item.id,
         receivedQuantity: receivedQuantities[item.id] || 0,
+        unitPrice: Number(receiptPrices[item.id]),
         batches: (receivedBatches[item.id] || []).map((b) => ({
             batchCode: b.batchCode.trim() || undefined,
-            expirationDate: new Date(b.expirationDate).toISOString(),
+            expirationDate: b.expirationDate ? new Date(receiptExpiry(b.expirationDate)).toISOString() : undefined,
             quantity: b.quantity
         }))
-      })).filter((item) => item.receivedQuantity > 0) || [];
+      })) || [];
 
       if (items.length === 0) {
         globalToast.error("Chưa có sản phẩm nào được nhập số lượng.");
@@ -352,22 +388,13 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         return;
       }
 
-      const res = await purchaseRequestsApi.receivePurchaseRequest(id!, {
-        notes: "Admin nhận hàng",
-        items
-      });
-      
+      directReceipt.current ??= { idempotencyKey: crypto.randomUUID(), note: directNote.trim() || undefined, items };
+      const res = await purchaseRequestsApi.receivePurchaseRequest(id!, directReceipt.current);
+      directReceipt.current = null;
+      setRetryReceipt(false);
       const productName = pr ? getPrimaryProductName(pr) : "Sản phẩm";
-
-      if (res.purchaseRequest.status === "RECEIVED") {
-         globalToast.success("Nhận hàng thành công. Tồn kho đã được cập nhật.");
-         globalToast.success("Đã nhận đủ hàng", `Đã cập nhật tồn kho cho sản phẩm ${productName}.`, `/admin/purchase-requests/${id}`);
-      } else {
-         globalToast.success("Đã nhận một phần. Tồn kho đã cộng.");
-         globalToast.success("Đã nhận một phần", `Tồn kho đã cộng cho sản phẩm ${productName}.`, `/admin/purchase-requests/${id}`);
-      }
-
-      globalToast.success("Đã nhận hàng và cập nhật tồn kho. Trạng thái thanh toán: Chưa thanh toán.");
+      globalToast.success(["RECEIVED", "COMPLETED"].includes(res.purchaseRequest.status)
+        ? "Đã nhận đủ hàng và cập nhật tồn kho." : "Đã nhận một phần và cập nhật tồn kho.");
 
       if (!res.isStockSafe) {
          globalToast.warning("Tồn kho vẫn thấp", `Sản phẩm ${productName} vẫn dưới ngưỡng an toàn.`, `/admin/purchase-requests/${id}`);
@@ -376,6 +403,9 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
       fetchPR();
       setShowConfirmReceive(false);
     } catch (err) {
+      const status = (err as { response?: { status?: number } }).response?.status;
+      if (status && status < 500 && status !== 408 && status !== 429) directReceipt.current = null;
+      setRetryReceipt(!!directReceipt.current);
       globalToast.error(getErrorMessage(err) || "Không thể nhận hàng.");
     } finally {
       setIsReceiving(false);
@@ -441,9 +471,9 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
 
   if (!pr) {
     return (
-      <div className="mx-auto my-12 max-w-xl rounded-xl border border-slate-200 bg-slate-50 p-8 text-center">
+      <div className="mx-auto my-12 max-w-xl rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-8 text-center">
         
-        <p className="font-semibold text-slate-700">Yêu cầu không tồn tại.</p>
+        <p className="font-semibold text-[var(--admin-ink)]">Yêu cầu không tồn tại.</p>
         <Link to="/admin/purchase-requests" className="mt-4 inline-block">
           <Button variant="outline">Quay lại danh sách</Button>
         </Link>
@@ -469,23 +499,19 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
 
   const isPendingDelete = pr.items?.some(item => !!item.productPendingDelete);
 
-  const isReceiveFormValid = pr?.items?.every(item => {
-    const remaining = (item.quantity || 0) - (item.quantityReceived || 0);
-    if (remaining <= 0) return true;
-    
-    const totalReceivedInput = receivedQuantities[item.id] || 0;
-    if (totalReceivedInput <= 0) return false;
-    
-    const batches = receivedBatches[item.id] || [];
-    const sumBatches = batches.reduce((sum, b) => sum + (b.quantity || 0), 0);
-    
-    if (sumBatches !== totalReceivedInput) return false;
-    
-    const hasInvalidBatches = batches.some(b => !b.expirationDate || (b.quantity || 0) <= 0);
-    if (hasInvalidBatches) return false;
-    
-    return true;
-  }) ?? false;
+  const isReceiveFormValid = pr.items?.some(item => receivedQuantities[item.id] > 0) &&
+    pr.items.every(item => {
+      const qty = receivedQuantities[item.id] ?? 0;
+      if (qty === 0) return true;
+      const rows = receivedBatches[item.id] ?? [];
+      const codes = rows.map(row => row.batchCode.trim()).filter(Boolean);
+      return Number.isSafeInteger(qty) && qty > 0 && qty <= item.quantity - (item.quantityReceived ?? 0) &&
+        Number(receiptPrices[item.id]) > 0 && Number.isFinite(Number(receiptPrices[item.id])) &&
+        new Set(codes).size === codes.length &&
+        rows.every(row => (item.ingredientId || row.expirationDate) && !lotImportExpiryError(item, row.expirationDate) &&
+          Number.isSafeInteger(row.quantity) && row.quantity > 0) &&
+        rows.reduce((sum, row) => sum + row.quantity, 0) === qty;
+    });
 
   return (
     <div className="flex flex-col gap-6">
@@ -493,44 +519,44 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
 
       <Link
         to="/admin/purchase-requests"
-        className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-900"
+        className="inline-flex items-center gap-1.5 text-sm text-[var(--admin-muted)] hover:text-[var(--admin-ink)]"
       >
         <ArrowLeft size={16} /> Quay lại danh sách yêu cầu
       </Link>
 
-      <div className="flex flex-col gap-6 rounded-3xl border border-slate-100 bg-white p-6 shadow-sm sm:p-8">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+      <div className="flex flex-col gap-6 rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-6 shadow-sm sm:p-8">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--admin-line)] pb-4">
           <div>
-            <h3 className="text-lg font-black text-slate-800">Yêu cầu nhập hàng #{pr.id.slice(-8).toUpperCase()}</h3>
-            <span className="mt-1 block text-xs text-slate-400">
+            <h3 className="text-lg font-black text-[var(--admin-ink)]">Yêu cầu nhập hàng #{pr.id.slice(-8).toUpperCase()}</h3>
+            <span className="mt-1 block text-xs text-[var(--admin-muted)]">
               Ngày đề xuất: {createdDate ? formatDate(createdDate) : ""}
             </span>
             {isAdmin && <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
-              <dt className="text-slate-500">Người lập phiếu</dt>
+              <dt className="text-[var(--admin-muted)]">Người lập phiếu</dt>
               <dd>{pr.aiGenerated ? "AI Agent" : pr.requester?.name || "—"}</dd>
-              <dt className="text-slate-500">Người duyệt</dt>
+              <dt className="text-[var(--admin-muted)]">Người duyệt</dt>
               <dd>{pr.approver?.name || "—"}</dd>
             </dl>}
           </div>
           <div className="flex items-center gap-3">
             {isPendingDelete && (
-              <span className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-bold text-rose-700">
+              <span className="rounded-full border border-rose-500/30 bg-rose-500/15 px-3 py-1 text-xs font-bold text-rose-300">
                 Sản phẩm chờ xoá
               </span>
             )}
             <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold shadow-sm ${
-              pr.status === "COMPLETED" ? "bg-emerald-100 text-emerald-800 border border-emerald-200" :
-              pr.status === "RECEIVED" ? "bg-emerald-50 text-emerald-700 border border-emerald-200" :
-              pr.status === "REJECTED" || (pr.status as string) === "CANCELLED" ? "bg-rose-50 text-rose-700 border border-rose-200" :
-              pr.status === "SENT" ? ((pr.items?.[0]?.quantityReceived || 0) > 0 ? "bg-indigo-50 text-indigo-700 border border-indigo-200" : "bg-blue-50 text-blue-700 border border-blue-200") :
-              pr.status === "APPROVED" ? "bg-indigo-50 text-indigo-700 border border-indigo-200" :
-              "bg-amber-100 text-amber-800 border border-amber-200"
+              pr.status === "COMPLETED" ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30" :
+              pr.status === "RECEIVED" ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30" :
+              pr.status === "REJECTED" || (pr.status as string) === "CANCELLED" ? "bg-rose-500/15 text-rose-300 border border-rose-500/30" :
+              pr.status === "SENT" ? ((pr.items?.[0]?.quantityReceived || 0) > 0 ? "bg-indigo-500/15 text-indigo-300 border border-indigo-500/30" : "bg-blue-500/15 text-blue-300 border border-blue-500/30") :
+              pr.status === "APPROVED" ? "bg-indigo-500/15 text-indigo-300 border border-indigo-500/30" :
+              "bg-amber-500/15 text-amber-300 border border-amber-500/30"
             }`}>
               {pr.status === "COMPLETED" ? "Hoàn thành" : 
                pr.status === "RECEIVED" ? "Đã nhận hàng" : 
                pr.status === "MERGED" ? "Đã tổng hợp" :
                pr.status === "REJECTED" || (pr.status as string) === "CANCELLED" ? "Đã huỷ/Từ chối" :
-               pr.status === "SENT" ? ((pr.items?.[0]?.quantityReceived || 0) > 0 ? "Đã nhận một phần" : "Đã gửi email") : 
+               pr.status === "SENT" ? ((pr.items?.[0]?.quantityReceived || 0) > 0 ? "Đã nhận một phần" : "Đã đặt hàng") :
                pr.status === "APPROVED" ? "Đã duyệt" : 
                "Chờ duyệt"}
             </span>
@@ -545,15 +571,15 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
           </div>
         </div>
 
-        {pr.mergedRequestId && <p className="rounded-lg border p-3 text-sm">PR nguồn đã được tổng hợp. <Link className="underline font-semibold" to={`/admin/purchase-requests/${pr.mergedRequestId}`}>Xem chứng từ tổng hợp</Link></p>}
-        {!!pr.sourceRequestIds?.length && <div className="rounded-lg border p-3 text-sm"><p className="font-semibold">PR nguồn</p>{pr.sourceRequestIds.map(id => <Link className="block underline" key={id} to={`/admin/purchase-requests/${id}`}>#{id.slice(-8).toUpperCase()}</Link>)}</div>}
+        {pr.mergedRequestId && <p className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-3 text-sm text-[var(--admin-ink)]">PR nguồn đã được tổng hợp. <Link className="underline font-semibold" to={`/admin/purchase-requests/${pr.mergedRequestId}`}>Xem chứng từ tổng hợp</Link></p>}
+        {!!pr.sourceRequestIds?.length && <div className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-3 text-sm text-[var(--admin-ink)]"><p className="font-semibold">PR nguồn</p>{pr.sourceRequestIds.map(id => <Link className="block underline" key={id} to={`/admin/purchase-requests/${id}`}>#{id.slice(-8).toUpperCase()}</Link>)}</div>}
         {isPendingDelete && (
-          <div className="flex items-start gap-2 rounded-lg bg-rose-50 border border-rose-200 px-4 py-3 text-sm font-medium text-rose-700 w-full mb-4">
+          <div className="flex items-start gap-2 rounded-lg bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-sm font-medium text-rose-300 w-full mb-4">
             <AlertTriangle size={18} className="shrink-0 mt-0.5" />
             <div className="flex-1">
               <span className="block mb-1 text-base font-bold">Sản phẩm đang chờ xoá</span>
               <span className="block mb-2">Không thể tiếp tục xử lý yêu cầu nhập hàng vì sản phẩm đang chờ xoá. Vui lòng khôi phục sản phẩm hoặc huỷ/từ chối yêu cầu này.</span>
-              <Link to="/admin/products" className="underline font-bold hover:text-rose-800">
+              <Link to="/admin/products" className="underline font-bold hover:text-rose-200">
                 Khôi phục sản phẩm hoặc huỷ yêu cầu nhập hàng.
               </Link>
             </div>
@@ -574,12 +600,12 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                 ? "Giữ nguyên yêu cầu"
                 : "Cần đối soát yêu cầu";
         const badgeCls = proposal.isStale
-          ? "border-amber-300 bg-amber-50 text-amber-800"
+          ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
           : proposal.decision === "CANCEL"
-            ? "border-rose-300 bg-rose-50 text-rose-700"
+            ? "border-rose-500/30 bg-rose-500/15 text-rose-300"
             : proposal.decision === "KEEP"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-              : "border-amber-300 bg-amber-50 text-amber-800";
+              ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+              : "border-amber-500/30 bg-amber-500/15 text-amber-300";
         const canConfirmCancel = isPending && !proposal.isStale && proposal.decision === "CANCEL" && proposal.canCancelEntirePr && !createdPo;
         return (
           <section aria-label="Kết quả đối soát nhu cầu từ AI Agent" className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-5 space-y-3">
@@ -593,7 +619,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
               </span>
             </div>
             {proposal.isStale ? (
-              <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-300">
                 Đề xuất đối soát trước đó đã lỗi thời do tồn kho, PR hoặc PO vừa thay đổi. Không thể xác nhận theo đề xuất cũ; cần đánh giá lại.
               </p>
             ) : (
@@ -649,7 +675,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
           <div>
             <h3 className="text-lg font-semibold text-[var(--admin-ink)]">Duyệt yêu cầu và lập đơn mua</h3>
             <p className="mt-1 text-sm text-[var(--admin-muted)]">
-              Duyệt và lập đơn mua chưa phải đặt hàng. Phải xem và gửi email, sau đó xác nhận nhà cung cấp phản hồi trước khi nhập kho.
+              Duyệt và lập đơn mua chưa phải đặt hàng. Gửi email hoặc chọn Nhập thủ công nếu đã đặt bên ngoài. Xác nhận đặt hàng trước khi nhập kho.
             </p>
           </div>
           {isPending && (
@@ -737,11 +763,11 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         </section>
       )}
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1.5fr_1fr]">
-        <div className="flex flex-col gap-6 rounded-3xl border border-slate-100 bg-white p-6 shadow-sm sm:p-8">
+        <div className="flex flex-col gap-6 rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-6 shadow-sm sm:p-8">
           <div className="grid grid-cols-2 gap-4 text-center sm:grid-cols-3">
-          <div className="rounded-xl border border-slate-100 bg-slate-50 p-4">
-            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Mặt hàng đề xuất</span>
-            <strong className="mt-1 block truncate text-sm text-slate-800">{getPrimaryProductName(pr)}</strong>
+          <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)] p-4">
+            <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--admin-muted)]">Mặt hàng đề xuất</span>
+            <strong className="mt-1 block truncate text-sm text-[var(--admin-ink)]">{getPrimaryProductName(pr)}</strong>
           </div>
 
           <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)] p-4 transition-colors duration-200 hover:border-[var(--admin-accent)] hover:bg-[var(--admin-panel)] motion-reduce:transition-none">
@@ -762,25 +788,25 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
             )}
           </div>
 
-          <div className="col-span-2 rounded-xl border border-slate-100 bg-slate-50 p-4 sm:col-span-1">
-            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Nhà cung cấp đề xuất</span>
-            <strong className="mt-1 block truncate text-sm text-slate-800">{pr.supplier?.name || "Chưa chọn"}</strong>
+          <div className="col-span-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)] p-4 sm:col-span-1">
+            <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--admin-muted)]">Nhà cung cấp đề xuất</span>
+            <strong className="mt-1 block truncate text-sm text-[var(--admin-ink)]">{pr.supplier?.name || "Chưa chọn"}</strong>
           </div>
         </div>
 
         {pr.items && pr.items.length > 0 && (
-          <div className="overflow-hidden rounded-2xl border border-slate-100">
-            <div className="border-b border-slate-100 bg-slate-50 px-5 py-3">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Danh sách mặt hàng đặt nhập</h4>
+          <div className="overflow-hidden rounded-2xl border border-[var(--admin-line)]">
+            <div className="border-b border-[var(--admin-line)] bg-[var(--admin-soft)] px-5 py-3">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--admin-muted)]">Danh sách mặt hàng đặt nhập</h4>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="border-b border-slate-100 text-left">
-                    <th className="px-5 py-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">Mặt hàng</th>
-                    <th className="px-5 py-3 text-right text-[11px] font-bold uppercase tracking-wider text-slate-400">SL đề xuất</th>
-                    <th className="px-5 py-3 text-right text-[11px] font-bold uppercase tracking-wider text-slate-400">Đơn giá</th>
-                    <th className="px-5 py-3 text-right text-[11px] font-bold uppercase tracking-wider text-slate-400">Thành tiền</th>
+                  <tr className="border-b border-[var(--admin-line)] text-left">
+                    <th className="px-5 py-3 text-[11px] font-bold uppercase tracking-wider text-[var(--admin-muted)]">Mặt hàng</th>
+                    <th className="px-5 py-3 text-right text-[11px] font-bold uppercase tracking-wider text-[var(--admin-muted)]">SL đề xuất</th>
+                    <th className="px-5 py-3 text-right text-[11px] font-bold uppercase tracking-wider text-[var(--admin-muted)]">Đơn giá</th>
+                    <th className="px-5 py-3 text-right text-[11px] font-bold uppercase tracking-wider text-[var(--admin-muted)]">Thành tiền</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -788,32 +814,32 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                     const hasConv = Boolean(item.purchaseQuantity && item.purchaseUnit && item.inventoryUnit);
                     const itemInvUnit = item.inventoryUnit ?? item.conversionTargetUnit;
                     return (
-                      <tr key={item.id} className="border-b border-slate-50 transition-colors hover:bg-slate-50/60">
+                      <tr key={item.id} className="border-b border-[var(--admin-line)] transition-colors hover:bg-white/[0.04]">
                         <td className="px-5 py-3">
-                          <span className="font-semibold text-slate-800">{item.productName}</span>
-                          {item.productSku && <span className="ml-2 font-mono text-[11px] text-slate-400">{item.productSku}</span>}
+                          <span className="font-semibold text-[var(--admin-ink)]">{item.productName}</span>
+                          {item.productSku && <span className="ml-2 font-mono text-[11px] text-[var(--admin-muted)]">{item.productSku}</span>}
                         </td>
                         <td className="px-5 py-3 text-right">
                           {hasConv ? (
                             <div className="flex flex-col items-end gap-0.5">
-                              <span className="font-bold text-amber-800">
+                              <span className="font-bold text-amber-400">
                                 {item.purchaseQuantity} {item.purchaseUnit}
                               </span>
-                              <span className="text-[11px] text-slate-500">
+                              <span className="text-[11px] text-[var(--admin-muted)]">
                                 = {item.convertedQuantity ?? item.quantity} {itemInvUnit}
                               </span>
                             </div>
                           ) : (
-                            <span className="font-bold text-amber-800">
+                            <span className="font-bold text-amber-400">
                               {item.quantity}
                               {itemInvUnit ? ` ${itemInvUnit}` : ""}
                             </span>
                           )}
                         </td>
-                        <td className="px-5 py-3 text-right text-slate-600">
+                        <td className="px-5 py-3 text-right text-[var(--admin-muted)]">
                           {item.unitPrice != null ? `${item.unitPrice.toLocaleString("vi-VN")} đ` : "-"}
                         </td>
-                        <td className="px-5 py-3 text-right font-semibold text-slate-800">
+                        <td className="px-5 py-3 text-right font-semibold text-[var(--admin-ink)]">
                           {item.subtotal != null
                             ? `${item.subtotal.toLocaleString("vi-VN")} đ`
                             : item.unitPrice != null
@@ -830,9 +856,9 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         )}
 
         <div>
-          <div className="overflow-hidden rounded-2xl border border-slate-200">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3">
-              <h4 className="text-sm font-bold text-slate-800">Thanh toán nhà cung cấp</h4>
+          <div className="overflow-hidden rounded-2xl border border-[var(--admin-line)]">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--admin-line)] bg-[var(--admin-soft)] px-5 py-3">
+              <h4 className="text-sm font-bold text-[var(--admin-ink)]">Thanh toán nhà cung cấp</h4>
               <span className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${getPaymentStatusClassName(paymentStatus)}`}>
                 {getPaymentStatusLabel(paymentStatus)}
               </span>
@@ -857,28 +883,130 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
             Căn cứ đề xuất nhập hàng
           </h4>
           <p className="whitespace-pre-line break-words [overflow-wrap:anywhere] text-sm leading-relaxed text-[var(--admin-ink)]">{aiReasonText}</p>
-          {isAdmin && pr.aiGenerated && <div className="space-y-2">
-            <p className="text-xs">Nội dung trên là giải thích tại thời điểm lập yêu cầu. Kiểm tra phân tích mới nhất có liên kết với yêu cầu này trước khi điều chỉnh.</p>
-            <Button variant="outline" onClick={() => { setAiEvidence(null); setShowAiEvidence(true); }}>
-              Xem dữ liệu và quá trình phân tích
-            </Button>
-          </div>}
-          <Modal isOpen={showAiEvidence && isAdmin} onClose={() => setShowAiEvidence(false)} title="Đề xuất và bằng chứng đối chiếu của AI Agent" size="lg">
-            {aiEvidence?.prId !== id ? <p>Đang tải bằng chứng đã lưu…</p> :
-              aiEvidence?.run ? <div className="agent-workspace"><WorkflowEvidenceDetail run={aiEvidence.run} /></div> :
-              <div className="space-y-3"><p>{aiEvidence?.error ? "Không tải được bằng chứng hoặc không có quyền truy cập." : "Chưa có phiên phân tích trong 30 bản ghi gần nhất liên kết với yêu cầu nhập hàng này."}</p>
-                <Link to="/admin/agent-logs?tab=trace"><Button variant="outline">Xem kết quả tại Nhật ký AI Agent</Button></Link></div>}
-          </Modal>
+          {(() => {
+            const hasOrigins = agentOrigins.length > 0;
+            const hasUnavailable = Boolean(pr.items?.some(item => item.originStatus === 'UNAVAILABLE'));
+            const itemNameById = new Map((pr.items ?? []).map(item => [item.id, item.productName || item.productSku || item.id]));
+            const uniqueAuditIds = [...new Set(agentOrigins.map(origin => origin.auditId))];
+            if (!isAdmin || (!hasOrigins && !pr.aiGenerated && !hasUnavailable)) return null;
+            return (
+              <div className="space-y-3 pt-1">
+                {hasOrigins ? (
+                  <div className="space-y-2 rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] p-3 text-xs text-[var(--admin-ink)]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--admin-ink)]">
+                        Nguồn phân tích AI Agent đã xác minh ({agentOrigins.length})
+                      </span>
+                      {agentOrigins.some(origin => origin.sourceType === 'INHERITED') && (
+                        <span className="rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-[var(--admin-ink)]">
+                          Bao gồm nguồn kế thừa từ PR tổng hợp
+                        </span>
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      {agentOrigins.map(origin => (
+                        <div key={`${origin.lineItemId}:${origin.sourceItemId}:${origin.auditId}`} className="rounded-md border border-[var(--admin-line)] bg-[var(--admin-soft)] p-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-medium text-[var(--admin-ink)]">
+                              {itemNameById.get(origin.lineItemId) ?? origin.lineItemId}
+                            </span>
+                            <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium text-[var(--admin-ink)] ${origin.sourceType === 'INHERITED' ? 'border-amber-500/30 bg-amber-500/15' : 'border-emerald-500/30 bg-emerald-500/15'}`}>
+                              {origin.sourceType === 'INHERITED' ? 'Kế thừa từ PR nguồn' : 'Nguồn trực tiếp'}
+                            </span>
+                          </div>
+                          {origin.analyzedAt && (
+                            <div className="mt-1.5 text-xs text-[var(--admin-muted)]">Thời điểm phân tích: <span className="text-[var(--admin-ink)]">{formatDate(origin.analyzedAt)}</span></div>
+                          )}
+                          <details className="mt-1.5 text-xs text-[var(--admin-muted)]">
+                            <summary className="cursor-pointer text-[var(--admin-ink)]">Thông tin truy vết kỹ thuật</summary>
+                            <div className="mt-1 grid gap-1 font-mono text-[11px]">
+                            <div>Phiên phân tích: <span className="break-all text-[var(--admin-ink)]">{origin.graphId}</span></div>
+                            <div>Nhật ký nguồn: <span className="break-all text-[var(--admin-ink)]">{origin.auditId}</span></div>
+                            {origin.actionGraphId && (
+                              <div>Phiên hành động: <span className="break-all text-[var(--admin-ink)]">{origin.actionGraphId}</span></div>
+                            )}
+                            {origin.sourceType === 'INHERITED' && (
+                              <div>Chi tiết nguồn: <span className="break-all text-[var(--admin-ink)]">{origin.sourceItemId}</span></div>
+                            )}
+                            </div>
+                          </details>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[var(--admin-muted)]">
+                    Chưa xác minh được nhật ký phân tích nguồn cho yêu cầu lịch sử này.
+                  </p>
+                )}
+                <Button variant="outline" onClick={() => { setAiEvidence(null); setShowAiEvidence(true); }}>
+                  Xem dữ liệu và quá trình phân tích
+                </Button>
+                <Modal isOpen={showAiEvidence && isAdmin} onClose={() => setShowAiEvidence(false)} title="Truy vết nguồn phân tích của AI Agent" size="lg">
+                  {!hasOrigins ? (
+                    <div className="space-y-3">
+                      <p>Yêu cầu nhập hàng này chưa có nhật ký phân tích nguồn đã được hệ thống xác minh.</p>
+                      <Link to="/admin/agent-logs?tab=trace"><Button variant="outline">Xem kết quả tại Nhật ký AI Agent</Button></Link>
+                    </div>
+                  ) : !resolvedAiEvidence ? (
+                    <p>Đang tải dữ liệu phiên phân tích theo nhật ký nguồn…</p>
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="space-y-2 rounded-lg border border-[var(--admin-line)] bg-[var(--admin-soft)] p-3 text-xs">
+                        <div className="font-semibold text-[var(--admin-ink)]">Danh sách nguồn đã xác minh</div>
+                        {agentOrigins.map(origin => (
+                          <div key={`modal:${origin.lineItemId}:${origin.sourceItemId}:${origin.auditId}`} className="rounded border border-[var(--admin-line)] bg-[var(--admin-panel)] p-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-[var(--admin-ink)]">
+                                {itemNameById.get(origin.lineItemId) ?? origin.lineItemId}
+                              </span>
+                              <span className="text-[11px] font-medium text-[var(--admin-muted)]">
+                                {origin.sourceType === 'INHERITED' ? `Kế thừa (mục nguồn: ${origin.sourceItemId})` : 'Trực tiếp'}
+                              </span>
+                            </div>
+                            <div className="mt-1 space-y-0.5 font-mono text-[11px] text-[var(--admin-muted)]">
+                              <div>Phiên phân tích: <span className="break-all text-[var(--admin-ink)]">{origin.graphId}</span></div>
+                              <div>Nhật ký nguồn: <span className="break-all text-[var(--admin-ink)]">{origin.auditId}</span></div>
+                              {origin.actionGraphId && <div>Phiên hành động: <span className="break-all text-[var(--admin-ink)]">{origin.actionGraphId}</span></div>}
+                              {origin.analyzedAt && <div className="font-sans">Thời điểm phân tích: <span className="text-[var(--admin-ink)]">{formatDate(origin.analyzedAt)}</span></div>}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      {resolvedAiEvidence.error && (
+                        <p className="text-sm text-rose-400">Không tải được chi tiết phiên phân tích hoặc tài khoản hiện tại không có quyền truy cập nhật ký này.</p>
+                      )}
+                      {uniqueAuditIds.map(auditId => {
+                        const run = resolvedAiEvidence.runsByAuditId[auditId];
+                        if (!run) return null;
+                        return (
+                          <div key={`run:${auditId}`} className="agent-workspace">
+                            <WorkflowEvidenceDetail run={run} />
+                          </div>
+                        );
+                      })}
+                      {!resolvedAiEvidence.error && uniqueAuditIds.some(auditId => !resolvedAiEvidence.runsByAuditId[auditId]) && (
+                        <div className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-[var(--admin-ink)]">
+                          <p>Chưa tải được chi tiết một số phiên phân tích nguồn. Thông tin truy vết ở trên đã được máy chủ xác minh; không suy diễn kết quả công cụ khi chưa có dữ liệu.</p>
+                          <Link to="/admin/agent-logs?tab=trace"><Button variant="outline">Xem kết quả tại Nhật ký AI Agent</Button></Link>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </Modal>
+              </div>
+            );
+          })()}
         </div>
 
 
 
         {pr.supplier?.status === 'INACTIVE' && (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 mb-2 flex items-start gap-3 mt-4">
-            <Ban className="text-rose-500 shrink-0 mt-0.5" size={20} />
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 mb-2 flex items-start gap-3 mt-4">
+            <Ban className="text-rose-400 shrink-0 mt-0.5" size={20} />
             <div>
-              <h4 className="font-bold text-rose-800 text-sm">Nhà cung cấp đã ngừng hoạt động</h4>
-              <p className="text-rose-700 text-sm mt-1">
+              <h4 className="font-bold text-rose-300 text-sm">Nhà cung cấp đã ngừng hoạt động</h4>
+              <p className="text-rose-300 text-sm mt-1">
                 Nhà cung cấp của yêu cầu này hiện đã bị tắt. Mở lại nhà cung cấp, đổi nhà cung cấp hoặc từ chối yêu cầu này.
               </p>
             </div>
@@ -886,38 +1014,38 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         )}
 
         {pr.supplier?.status === 'INACTIVE' && (
-          <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 mb-2 mt-2">
+          <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 p-4 mb-2 mt-2">
             <div className="flex items-center gap-2 mb-3">
-              <Sparkles className="text-blue-600" size={18} />
-              <h4 className="font-bold text-blue-900 text-sm">AI Agent đề xuất nhà cung cấp thay thế</h4>
+              <Sparkles className="text-blue-400" size={18} />
+              <h4 className="font-bold text-blue-300 text-sm">AI Agent đề xuất nhà cung cấp thay thế</h4>
             </div>
             
             {suggestedSuppliers.length > 0 ? (
               <div className="space-y-3">
                 {suggestedSuppliers.map((sp, idx: number) => (
-                  <div key={idx} className="flex items-center justify-between bg-white border border-blue-100 rounded-lg p-3">
+                  <div key={idx} className="flex items-center justify-between bg-[var(--admin-panel)] border border-[var(--admin-line)] rounded-lg p-3">
                     <div>
-                      <strong className="block text-sm text-slate-800 flex items-center gap-2">
+                      <strong className="block text-sm text-[var(--admin-ink)] flex items-center gap-2">
                         {sp.supplierName}
-                        {sp.isPreferred && <span className="px-1.5 py-0.5 bg-blue-100 text-blue-700 text-[10px] font-bold rounded uppercase">Ưu tiên</span>}
+                        {sp.isPreferred && <span className="px-1.5 py-0.5 border border-blue-500/30 bg-blue-500/15 text-blue-300 text-[10px] font-bold rounded uppercase">Ưu tiên</span>}
                       </strong>
-                      <div className="flex items-center gap-4 mt-1 text-xs text-slate-500">
-                        {sp.purchasePrice !== undefined && sp.purchasePrice > 0 && <span>Giá nhập: <strong className="text-slate-700">{sp.purchasePrice.toLocaleString()}đ</strong></span>}
-                        {sp.leadTimeDays !== undefined && sp.leadTimeDays > 0 && <span>Giao hàng: <strong className="text-slate-700">{sp.leadTimeDays} ngày</strong></span>}
-                        {sp.moq !== undefined && sp.moq > 0 && <span>MOQ: <strong className="text-slate-700">{sp.moq}</strong></span>}
+                      <div className="flex items-center gap-4 mt-1 text-xs text-[var(--admin-muted)]">
+                        {sp.purchasePrice !== undefined && sp.purchasePrice > 0 && <span>Giá nhập: <strong className="text-[var(--admin-ink)]">{sp.purchasePrice.toLocaleString()}đ</strong></span>}
+                        {sp.leadTimeDays !== undefined && sp.leadTimeDays > 0 && <span>Giao hàng: <strong className="text-[var(--admin-ink)]">{sp.leadTimeDays} ngày</strong></span>}
+                        {sp.moq !== undefined && sp.moq > 0 && <span>MOQ: <strong className="text-[var(--admin-ink)]">{sp.moq}</strong></span>}
                       </div>
                     </div>
                     <div className="text-right">
-                      <span className="text-[10px] text-slate-400 block mb-1">Đổi nhà cung cấp chưa hỗ trợ tự động</span>
+                      <span className="text-[10px] text-[var(--admin-muted)] block mb-1">Đổi nhà cung cấp chưa hỗ trợ tự động</span>
                     </div>
                   </div>
                 ))}
-                <p className="text-xs text-blue-800 mt-2 bg-blue-100/50 p-2 rounded">
+                <p className="text-xs text-blue-300 mt-2 bg-blue-500/10 border border-blue-500/30 p-2 rounded">
                   Chức năng đổi nhà cung cấp trực tiếp chưa được bật. Admin có thể huỷ yêu cầu cũ và tạo yêu cầu mới với nhà cung cấp đang hoạt động ở mục Quản lý tồn kho.
                 </p>
               </div>
             ) : (
-              <p className="text-sm text-blue-800">
+              <p className="text-sm text-blue-300">
                 Không có nhà cung cấp đang hoạt động thay thế. Vui lòng mở lại nhà cung cấp hiện tại hoặc gán thêm nhà cung cấp mới cho sản phẩm này.
               </p>
             )}
@@ -925,7 +1053,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         )}
         </div>
 
-        <div className="flex flex-col gap-6 rounded-3xl border border-slate-100 bg-white p-6 shadow-sm sm:p-8 lg:sticky lg:top-6">
+        <div className="flex flex-col gap-6 rounded-2xl border border-[var(--admin-line)] bg-[var(--admin-panel)] p-6 shadow-sm sm:p-8 lg:sticky lg:top-6">
           <div className="overflow-hidden rounded-2xl border border-[var(--admin-line)]">
             <div className="flex items-center gap-2 border-b border-[var(--admin-line)] bg-[var(--admin-soft)] px-5 py-3">
               <Mail size={16} className="text-[var(--admin-accent)]" />
@@ -952,7 +1080,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
 
         {!isStaff && (isPending || isApproved || isSent) && (
           <div className="flex flex-col gap-3">
-            <Button onClick={() => { setRejectProposalRef(null); setShowRejectModal(true); }} variant="outline" className="w-full justify-center border-rose-200 text-rose-600 hover:bg-rose-50">
+            <Button onClick={() => { setRejectProposalRef(null); setShowRejectModal(true); }} variant="outline" className="w-full justify-center border-rose-500/30 text-rose-400 hover:bg-rose-500/10 hover:border-rose-500/50">
               <Ban size={14} className="mr-1.5" /> {isPending ? "Từ chối yêu cầu" : "Huỷ yêu cầu"}
             </Button>
           </div>
@@ -961,64 +1089,74 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
       </div>
 
       {showConfirmReceive && (
-        <Modal isOpen={true} onClose={() => setShowConfirmReceive(false)} title="Xác nhận đã nhận hàng" size="md">
+        <Modal isOpen={true} onClose={() => !isReceiving && !retryReceipt && setShowConfirmReceive(false)} title="Xác nhận nhập kho" size="lg">
           <form onSubmit={handleReceive} className="space-y-4">
+            {retryReceipt && <p role="status">Chưa rõ kết quả. Thử lại cùng mã phiếu để tránh nhập trùng.</p>}
+            <fieldset disabled={isReceiving || retryReceipt} className="min-w-0">
             {pr?.items?.map(item => {
               const total = item.quantity || 0;
               const received = item.quantityReceived || 0;
               const remaining = total - received;
               const invUnit = item.inventoryUnit ?? item.conversionTargetUnit ?? "Đơn vị";
+              const receiptUnit = item.ingredientId ? item.purchaseUnit || invUnit : invUnit;
 
               return (
                 <div key={item.id} className="mb-4">
-                  <div className="bg-white p-3 rounded-lg border border-slate-200 text-sm mb-3">
+                  <div className="bg-[var(--admin-panel)] p-3 rounded-lg border border-[var(--admin-line)] text-sm mb-3">
                     <div className="grid grid-cols-[130px_1fr] gap-y-2 items-center">
-                      <span className="text-slate-500">Sản phẩm:</span>
+                      <span className="text-[var(--admin-muted)]">Sản phẩm:</span>
                       <span className="font-medium">{item.productName || "Sản phẩm"}</span>
                       
-                      <span className="text-slate-500">Nhà cung cấp:</span>
+                      <span className="text-[var(--admin-muted)]">Nhà cung cấp:</span>
                       <span className="font-medium">{pr?.supplier?.name}</span>
                       
-                      <span className="text-slate-500">Yêu cầu nhập:</span>
+                      <span className="text-[var(--admin-muted)]">Yêu cầu nhập:</span>
                       <span className="font-medium">{(pr?.purchaseQuantity ?? item.purchaseQuantity) || (pr?.suggestedQuantity ?? total)} {(pr?.purchaseUnit ?? item.purchaseUnit) || invUnit}</span>
 
                       {Boolean(item.purchaseQuantity && item.purchaseUnit && item.inventoryUnit) && (
                         <>
-                          <span className="text-slate-500">Quy cách:</span>
+                          <span className="text-[var(--admin-muted)]">Quy cách:</span>
                           <span className="font-medium">1 {item.purchaseUnit} = {item.conversionQuantity} {invUnit}</span>
                         </>
                       )}
                       
-                      <span className="text-slate-500">Tổng cần nhập kho:</span>
-                      <span className="font-medium">{total} {invUnit}</span>
+                      <span className="text-[var(--admin-muted)]">Số lượng đặt:</span>
+                      <span className="font-medium">{total} {receiptUnit}</span>
 
-                      <span className="text-slate-500">Đã nhận:</span>
-                      <span className="font-medium text-emerald-600">{received} {invUnit}</span>
+                      <span className="text-[var(--admin-muted)]">Đã nhận:</span>
+                      <span className="font-medium text-emerald-600">{received} {receiptUnit}</span>
 
-                      <span className="text-slate-500">Còn lại:</span>
-                      <span className="font-medium text-amber-600">{remaining} {invUnit}</span>
+                      <span className="text-[var(--admin-muted)]">Còn lại:</span>
+                      <span className="font-medium text-amber-600">{remaining} {receiptUnit}</span>
                     </div>
                   </div>
 
                   {remaining > 0 ? (
                     <div>
-                      <label className="mb-1.5 block text-sm font-medium text-slate-700">Tổng số lượng thực nhận ({invUnit})</label>
+                      <label className="mb-1.5 block text-sm font-medium text-[var(--admin-ink)]">Thực nhận ({receiptUnit}) · Nhập 0 để bỏ qua</label>
                       <input
                         type="number"
-                        min="1"
+                        min="0" step="1"
                         max={remaining}
                         value={receivedQuantities[item.id] === undefined ? "" : receivedQuantities[item.id]}
-                        onChange={(e) => setReceivedQuantities({ ...receivedQuantities, [item.id]: parseInt(e.target.value) || 0 })}
-                        className="block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20 mb-3"
+                        onChange={(e) => setReceivedQuantities({ ...receivedQuantities, [item.id]: Number(e.target.value) })}
+                        className="block w-full bg-[var(--admin-panel)] text-[var(--admin-ink)] rounded-lg border border-[var(--admin-line)] px-3.5 py-2.5 text-sm outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20 mb-3"
                         required
                       />
 
-                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <fieldset disabled={!receivedQuantities[item.id]} className="min-w-0">
+                      <label className="mb-3 block text-sm">Đơn giá thực nhận (đ/{receiptUnit})
+                        <input type="number" min="0.01" max="9999999999.99" step="0.01" required={receivedQuantities[item.id] > 0}
+                          className="mt-1 block w-full rounded-lg border bg-[var(--admin-panel)] p-2"
+                          value={receiptPrices[item.id] ?? ""} disabled={isReceiving}
+                          onChange={e => setReceiptPrices({ ...receiptPrices, [item.id]: e.target.value })} />
+                      </label>
+                      <div className="rounded-xl border border-[var(--admin-line)] bg-[var(--admin-soft)] p-3">
                         <div className="mb-2 flex items-center justify-between">
-                          <label className="text-xs font-bold uppercase text-slate-500">Chi tiết Lô hàng</label>
+                          <label className="text-xs font-bold uppercase text-[var(--admin-muted)]">Chi tiết Lô hàng</label>
                           <button
                             type="button"
-                            className="text-xs font-bold text-amber-700 hover:text-amber-900 underline"
+                            className="text-xs font-bold text-amber-400 hover:text-amber-300 underline"
                             onClick={() => {
                                 const currentBatches = receivedBatches[item.id] || [];
                                 setReceivedBatches({
@@ -1032,11 +1170,11 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                         </div>
                         
                         {(receivedBatches[item.id] || []).map((batch, idx) => (
-                           <div key={batch.id} className="flex gap-2 items-start mb-2 bg-white p-2 rounded border border-slate-100">
+                           <div key={batch.id} className="grid grid-cols-1 gap-2 items-start mb-2 sm:grid-cols-[1fr_1fr_5rem_auto] bg-[var(--admin-panel)] p-2 rounded border border-[var(--admin-line)]">
                               <div className="flex-1">
-                                <label className="block text-[10px] text-slate-400 font-semibold mb-1">Mã lô (Tùy chọn)</label>
+                                <label className="block text-xs text-[var(--admin-muted)] font-semibold mb-1">Mã lô (Tùy chọn)</label>
                                 <input
-                                   type="text"
+                                   type="text" maxLength={100}
                                    value={batch.batchCode}
                                    onChange={(e) => {
                                       const newB = [...receivedBatches[item.id]];
@@ -1044,25 +1182,25 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                                       setReceivedBatches({ ...receivedBatches, [item.id]: newB });
                                    }}
                                    placeholder="Để trống để tự động sinh mã (BATCH_YYMMDD_XXX)"
-                                   className="block w-full rounded border border-slate-200 px-2 py-1.5 text-xs outline-none focus:border-amber-700"
+                                   className="block w-full bg-[var(--admin-panel)] text-[var(--admin-ink)] rounded border border-[var(--admin-line)] px-2 py-1.5 text-xs outline-none focus:border-amber-700"
                                 />
                               </div>
                               <div className="flex-1">
-                                <label className="block text-[10px] text-slate-400 font-semibold mb-1">Hạn sử dụng (*)</label>
+                                <label className="block text-xs text-[var(--admin-muted)] font-semibold mb-1">Hạn sử dụng {(!item.ingredientId || item.expiryClassification === "PERISHABLE") && "(*)"}</label>
                                 <input
-                                   type="date"
-                                   required
+                                   type="date" min={minReceiptDay()}
+                                   required={!item.ingredientId || item.expiryClassification === "PERISHABLE"}
                                    value={batch.expirationDate}
                                    onChange={(e) => {
                                       const newB = [...receivedBatches[item.id]];
                                       newB[idx].expirationDate = e.target.value;
                                       setReceivedBatches({ ...receivedBatches, [item.id]: newB });
                                    }}
-                                   className="block w-full rounded border border-slate-200 px-2 py-1.5 text-xs outline-none focus:border-amber-700"
+                                   className="block w-full bg-[var(--admin-panel)] text-[var(--admin-ink)] rounded border border-[var(--admin-line)] px-2 py-1.5 text-xs outline-none focus:border-amber-700"
                                 />
                               </div>
                               <div className="w-20">
-                                <label className="block text-[10px] text-slate-400 font-semibold mb-1">SL (*)</label>
+                                <label className="block text-xs text-[var(--admin-muted)] font-semibold mb-1">SL (*)</label>
                                 <input
                                    type="number"
                                    required
@@ -1070,10 +1208,10 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                                    value={batch.quantity}
                                    onChange={(e) => {
                                       const newB = [...receivedBatches[item.id]];
-                                      newB[idx].quantity = parseInt(e.target.value) || 0;
+                                      newB[idx].quantity = Number(e.target.value);
                                       setReceivedBatches({ ...receivedBatches, [item.id]: newB });
                                    }}
-                                   className="block w-full rounded border border-slate-200 px-2 py-1.5 text-xs outline-none focus:border-amber-700"
+                                   className="block w-full bg-[var(--admin-panel)] text-[var(--admin-ink)] rounded border border-[var(--admin-line)] px-2 py-1.5 text-xs outline-none focus:border-amber-700"
                                 />
                               </div>
                               {receivedBatches[item.id].length > 1 && (
@@ -1083,7 +1221,7 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                                       const newB = receivedBatches[item.id].filter((_, i) => i !== idx);
                                       setReceivedBatches({ ...receivedBatches, [item.id]: newB });
                                    }}
-                                   className="mt-4 p-1 text-rose-500 hover:bg-rose-50 rounded"
+                                   className="mt-4 p-1 text-rose-400 hover:bg-rose-500/10 rounded"
                                 >
                                    <X size={14} />
                                 </button>
@@ -1095,9 +1233,11 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                            const totalReceivedInput = receivedQuantities[item.id] || 0;
                            const batches = receivedBatches[item.id] || [];
                            const sumBatches = batches.reduce((sum, b) => sum + (b.quantity || 0), 0);
+                           const codes = batches.map(b => b.batchCode.trim()).filter(Boolean);
+                           if (new Set(codes).size !== codes.length) return <p role="alert">Mã lô trùng trên cùng dòng nhận hàng.</p>;
                            if (totalReceivedInput > 0 && sumBatches !== totalReceivedInput) {
                              return (
-                               <div className="mt-3 text-xs text-rose-600 font-medium bg-rose-50 p-2 rounded border border-rose-200">
+                               <div className="mt-3 text-xs text-rose-300 font-medium bg-rose-500/10 p-2 rounded border border-rose-500/30">
                                  Tổng số lượng các lô ({sumBatches}) chưa khớp với tổng thực nhận ({totalReceivedInput}). Vui lòng kiểm tra lại.
                                </div>
                              );
@@ -1105,9 +1245,10 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                            return null;
                         })()}
                       </div>
+                      </fieldset>
                     </div>
                   ) : (
-                    <div className="p-2 bg-emerald-50 text-emerald-700 text-sm rounded-lg border border-emerald-200">
+                    <div className="p-2 bg-emerald-500/10 text-emerald-300 text-sm rounded-lg border border-emerald-500/30">
                       Sản phẩm này đã được nhận đủ.
                     </div>
                   )}
@@ -1115,8 +1256,12 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
               );
             })}
 
-            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-              <Button type="button" variant="outline" onClick={() => setShowConfirmReceive(false)}>
+            <label className="block text-sm">Ghi chú nhập kho
+              <textarea rows={2} maxLength={1000} className="mt-1 w-full rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] p-2" value={directNote} onChange={e => setDirectNote(e.target.value)} />
+            </label>
+            </fieldset>
+            <div className="flex justify-end gap-2 border-t border-[var(--admin-line)] pt-3">
+              <Button type="button" variant="outline" disabled={isReceiving || retryReceipt} onClick={() => setShowConfirmReceive(false)}>
                 Hủy
               </Button>
               <Button 
@@ -1124,9 +1269,9 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
                 variant="primary" 
                 className={`text-white border-none ${(!isReceiveFormValid || isReceiving) ? 'bg-emerald-600/60 cursor-not-allowed hover:bg-emerald-600/60' : 'bg-emerald-600 hover:bg-emerald-700'}`} 
                 isLoading={isReceiving}
-                disabled={!isReceiveFormValid || isReceiving}
+                disabled={(!retryReceipt && !isReceiveFormValid) || isReceiving}
               >
-                Xác nhận nhận hàng
+                {retryReceipt ? "Thử lại cùng mã nhập kho" : "Xác nhận nhập kho"}
               </Button>
             </div>
           </form>
@@ -1136,20 +1281,20 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
       {showConfirmPayment && (
         <Modal isOpen={true} onClose={() => setShowConfirmPayment(false)} title="Đánh dấu đã thanh toán" size="sm">
           <form onSubmit={handleMarkPaid} className="space-y-4">
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm font-medium text-amber-300">
               Xác nhận đã thanh toán cho nhà cung cấp sau khi nhận hàng.
             </div>
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-slate-700">Ghi chú thanh toán</label>
+              <label className="mb-1.5 block text-sm font-medium text-[var(--admin-ink)]">Ghi chú thanh toán</label>
               <textarea
                 rows={3}
                 value={paymentNote}
                 onChange={(e) => setPaymentNote(e.target.value)}
                 placeholder="Ví dụ: Đã thanh toán tiền mặt"
-                className="block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
+                className="block w-full rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] px-3.5 py-2.5 text-sm outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
               />
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+            <div className="flex justify-end gap-2 border-t border-[var(--admin-line)] pt-3">
               <Button type="button" variant="outline" onClick={() => setShowConfirmPayment(false)}>
                 Hủy
               </Button>
@@ -1209,18 +1354,18 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
         <Modal isOpen={true} onClose={() => setShowRejectModal(false)} title={isPending ? "Lý do từ chối yêu cầu nhập hàng" : "Lý do huỷ yêu cầu nhập hàng"} size="sm">
           <form onSubmit={handleReject} className="space-y-4">
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-slate-700">{isPending ? "Lý do từ chối" : "Lý do huỷ"}</label>
+              <label className="mb-1.5 block text-sm font-medium text-[var(--admin-ink)]">{isPending ? "Lý do từ chối" : "Lý do huỷ"}</label>
               <textarea
                 rows={3}
                 placeholder="Vd: Không cần nhập thêm vì còn hàng trong kho phụ..."
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
-                className="block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
+                className="block w-full rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] text-[var(--admin-ink)] px-3.5 py-2.5 text-sm outline-none focus:border-amber-700 focus:ring-2 focus:ring-amber-700/20"
                 required
               />
             </div>
 
-            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+            <div className="flex justify-end gap-2 border-t border-[var(--admin-line)] pt-3">
               <Button type="button" variant="outline" onClick={() => setShowRejectModal(false)}>
                 Hủy
               </Button>
@@ -1238,15 +1383,15 @@ const LegacyAdminPurchaseRequestDetailPage: React.FC = () => {
 
 const PaymentField: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div>
-    <span className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-400">{label}</span>
-    <span className="break-words font-semibold text-slate-800">{value}</span>
+    <span className="mb-1 block text-xs font-bold uppercase tracking-wider text-[var(--admin-muted)]">{label}</span>
+    <span className="break-words font-semibold text-[var(--admin-ink)]">{value}</span>
   </div>
 );
 
 const EmailField: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div>
-    <span className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-400">{label}</span>
-    <span className="break-words font-semibold text-slate-800">{value}</span>
+    <span className="mb-1 block text-xs font-bold uppercase tracking-wider text-[var(--admin-muted)]">{label}</span>
+    <span className="break-words font-semibold text-[var(--admin-ink)]">{value}</span>
   </div>
 );
 
@@ -1270,8 +1415,8 @@ function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: 
   const [error, setError] = useState("");
   const [pending, setPending] = useState<FulfillmentIntent | null>(null);
   const lock = useRef(false);
-  const unsupported = order.items?.some(item => !item.ingredientId) ?? false;
-  const readyToConfirm = order.status === "SMTP_SUBMITTED";
+  const manual = order.status === "CREATED";
+  const readyToConfirm = manual || order.status === "SMTP_SUBMITTED";
   const readyToReceive = ["CONFIRMED", "PARTIALLY_RECEIVED"].includes(order.status);
   const finished = ["RECEIVED", "COMPLETED"].includes(order.status);
   const remaining = (item: { quantityOrdered: number; quantityReceived: number }) =>
@@ -1280,7 +1425,7 @@ function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: 
     item.requestItem?.ingredient?.name || item.requestItem?.product?.name ||
     item.requestItem?.inventory?.product.name || "Mặt hàng";
   const openAction = async (next: "confirm" | "receive") => {
-    if (lock.current || pending || disabled || unsupported) return;
+    if (lock.current || pending || disabled) return;
     lock.current = true;
     setAction(next); setBusy(true); setError(""); setDetail(null);
     setVerified(false); setEvidence(""); setNote(""); setBatches({});
@@ -1288,10 +1433,8 @@ function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: 
       const current = await purchasingApi.getOrder(order.id);
       if (current.id !== order.id || current.purchaseRequestId !== requestId || !current.items.length)
         throw new Error("Đơn mua không khớp yêu cầu nhập hàng.");
-      if (current.items.some(item => !item.ingredientId))
-        throw new Error("Chưa hỗ trợ giao nhận theo đơn mua sản phẩm đóng gói.");
       if (next === "confirm") {
-        if (current.status !== "SMTP_SUBMITTED")
+        if (!readyToConfirm || current.status !== order.status)
           throw new Error("Trạng thái đơn mua đã thay đổi. Tải lại trang để kiểm tra.");
       } else {
         const context = await purchasingApi.getReceiptContext(order.id);
@@ -1326,14 +1469,15 @@ function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: 
         if (!("order" in result) || result.order.id !== order.id ||
             !["PARTIALLY_RECEIVED", "RECEIVED", "COMPLETED"].includes(result.order.status))
           throw new Error("Chưa xác nhận được kết quả nhập kho.");
-        toast.success(result.order.status === "PARTIALLY_RECEIVED" ?
-          "Đã nhập một phần số lượng thực nhận vào kho." : "Đã ghi nhận nhận đủ hàng và cập nhật tồn kho.");
+        if (!result.isStockSafe) toast.warning("Tồn khả dụng còn thấp hoặc cần đối soát.");
+        toast.success(result.replayed ? "Phiếu đã được ghi nhận. Không nhập kho lần nữa." : result.order.status === "PARTIALLY_RECEIVED" ?
+          "Đã nhập một phần số lượng thực nhận vào kho." : "Đã nhận đủ hàng và cập nhật tồn kho.");
       }
       setPending(null); setAction(null);
       await onSaved();
     } catch (failure) {
       const status = (failure as { response?: { status?: number } })?.response?.status;
-      let uncertain = !status || status === 408 || status >= 500;
+      let uncertain = !status || status === 408 || status >= 500 || (intent.action === "receive" && status === 429);
       if (intent.action === "receive") {
         try {
           const context = await purchasingApi.getReceiptContext(order.id);
@@ -1365,10 +1509,14 @@ function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: 
     for (const item of detail.items) {
       const rows = (batches[item.id] ?? []).filter(row => row.batchCode.trim() || row.expiry || row.quantity.trim());
       if (!rows.length) continue;
+      for (const row of rows) {
+        const issue = !item.ingredientId && !row.expiry ? "Sản phẩm đóng gói cần hạn sử dụng." :
+          lotImportExpiryError(item.requestItem?.ingredient ?? {}, row.expiry);
+        if (issue) { setError(nameOf(item) + ": " + issue); return; }
+      }
       const converted = rows.map(row => ({ batchCode: row.batchCode.trim(), quantity: Number(row.quantity),
-        expirationDate: Date.parse(row.expiry + "T00:00:00+07:00") }));
-      if (converted.some(row => !row.batchCode || !Number.isSafeInteger(row.quantity) || row.quantity <= 0 ||
-          !Number.isFinite(row.expirationDate) || row.expirationDate <= Date.now())) {
+        expirationDate: row.expiry ? new Date(receiptExpiry(row.expiry)).toISOString() : undefined }));
+      if (converted.some(row => !row.batchCode || !Number.isSafeInteger(row.quantity) || row.quantity <= 0)) {
         setError(nameOf(item) + ": nhập mã lô, số lượng nguyên dương và hạn sử dụng còn hiệu lực."); return;
       }
       const quantity = converted.reduce((sum, row) => sum + row.quantity, 0);
@@ -1379,7 +1527,7 @@ function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: 
         setError(nameOf(item) + ": mã lô bị trùng trong lần nhập này."); return;
       }
       items.push({ purchaseOrderItemId: item.id, receivedQuantity: quantity,
-        batches: converted.map(row => ({ ...row, expirationDate: new Date(row.expirationDate).toISOString() })) });
+        batches: converted });
     }
     if (!items.length) { setError("Nhập ít nhất một lô hàng thực nhận."); return; }
     void perform({ action: "receive", body: { requestId: crypto.randomUUID(), items,
@@ -1390,24 +1538,23 @@ function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: 
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="max-w-2xl space-y-1">
         <h4 className="font-semibold">{finished ? "Đã nhận đủ hàng" : readyToReceive ? "Sẵn sàng nhận hàng" :
-          readyToConfirm ? "Chờ nhà cung cấp xác nhận giao hàng" : "Chưa đủ điều kiện nhận hàng"}</h4>
-        <p className="text-[var(--admin-muted)]">{unsupported ? "Chưa hỗ trợ giao nhận theo đơn mua sản phẩm đóng gói." :
-          disabled ? "Mặt hàng đang chờ xóa. Không thể tiếp tục nhập kho." :
+          manual ? "Đặt hàng ngoài hệ thống" : readyToConfirm ? "Chờ nhà cung cấp xác nhận giao hàng" : "Chưa đủ điều kiện nhận hàng"}</h4>
+        <p className="text-[var(--admin-muted)]">{disabled ? "Mặt hàng đang chờ xóa. Không thể tiếp tục nhập kho." :
           finished ? "Đã ghi nhận đủ số lượng theo đơn mua." :
           readyToReceive ? "Kiểm tra hàng thực tế, nhập số lượng theo lô và hạn sử dụng. Chỉ cộng kho khi xác nhận." :
-          readyToConfirm ? "Chỉ xác nhận sau khi nhà cung cấp phản hồi đồng ý giao hàng." :
+          manual ? "Nếu đã đặt với nhà cung cấp, nhập ghi chú để xác nhận." : readyToConfirm ? "Chỉ xác nhận sau khi nhà cung cấp phản hồi đồng ý giao hàng." :
           "Cần gửi email đặt hàng và xác nhận phản hồi của nhà cung cấp trước khi nhập kho."}</p>
       </div>
       {!finished && <div className="flex flex-wrap gap-2">
-        {!readyToReceive && <Button type="button" disabled={!readyToConfirm || unsupported || disabled || busy || !!pending}
-          onClick={() => void openAction("confirm")}>Xác nhận giao hàng</Button>}
+        {!readyToReceive && <Button type="button" disabled={!readyToConfirm || disabled || busy || !!pending}
+          onClick={() => void openAction("confirm")}>{manual ? "Nhập thủ công" : "Xác nhận giao hàng"}</Button>}
         <Button type="button" variant={readyToReceive ? "primary" : "outline"}
-          disabled={!readyToReceive || unsupported || disabled || busy || !!pending}
+          disabled={!readyToReceive || disabled || busy || !!pending}
           onClick={() => void openAction("receive")}><PackageCheck size={16} className="mr-2" />Nhận hàng</Button>
       </div>}
     </div>
     <Modal isOpen={action !== null} onClose={() => { if (!lock.current && !pending) setAction(null); }}
-      title={action === "confirm" ? "Xác nhận nhà cung cấp đồng ý giao hàng" : "Xác nhận nhập hàng theo đơn mua"}
+      title={action === "confirm" ? "Xác nhận đặt hàng" : "Xác nhận nhập hàng theo đơn mua"}
       size={action === "receive" ? "xl" : "md"}>
       <div className="space-y-4 text-sm text-[var(--admin-ink)]">
         {busy && !detail && <Loading message="Đang tải thông tin đơn mua..." />}
@@ -1416,7 +1563,7 @@ function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: 
           <EmailField label="Đơn mua" value={detail.code} />
           {action === "confirm" ? <>
             <p>Chỉ xác nhận khi nhà cung cấp đã phản hồi đồng ý cung ứng. Thao tác này chưa nhập kho.</p>
-            <label className="block font-semibold">Thông tin phản hồi của nhà cung cấp
+            <label className="block font-semibold">Ghi chú xác nhận đặt hàng
               <textarea rows={4} className={field} maxLength={1000} disabled={busy || !!pending}
                 placeholder="Nhập phản hồi thực tế, số lượng và thời gian giao dự kiến..."
                 value={evidence} onChange={e => setEvidence(e.target.value)} />
@@ -1426,7 +1573,7 @@ function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: 
             {detail.items.filter(item => remaining(item) > 0).map(item => {
               const rows = batches[item.id] ?? [];
               const received = rows.reduce((sum, row) => sum + (Number(row.quantity) || 0), 0);
-              const baseUnit = item.requestItem?.ingredient?.baseUnit ?? item.unit;
+              const baseUnit = item.requestItem?.ingredient?.baseUnit ?? item.requestItem?.inventory?.unit ?? item.unit;
               return <fieldset key={item.id} className="space-y-3 rounded-lg border border-[var(--admin-line)] p-4">
                 <legend className="px-2 font-semibold">{nameOf(item)}</legend>
                 <div className="grid gap-2 sm:grid-cols-3">
@@ -1435,11 +1582,13 @@ function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: 
                   <EmailField label="Còn lại" value={remaining(item) + " " + item.unit} />
                 </div>
                 <p>Quy cách: 1 {item.unit} = {Number(item.conversionToBase).toLocaleString("vi-VN")} {baseUnit}</p>
+                <p>Đơn giá PO {Number(item.unitPrice).toLocaleString("vi-VN")} {item.currency}/{item.unit} · Tổng chi phí dự kiến {(received * Number(item.unitPrice)).toLocaleString("vi-VN", { maximumFractionDigits: 2 })} {item.currency}</p>
                 {rows.map(row => <div key={row.key} className="grid items-end gap-2 rounded-md border border-[var(--admin-line)] p-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
-                  <label>Mã lô<input className={field} value={row.batchCode} maxLength={1000} disabled={busy || !!pending}
+                  <label>Mã lô<input className={field} value={row.batchCode} maxLength={100} disabled={busy || !!pending}
                     onChange={e => changeBatch(item.id, row.key, { batchCode: e.target.value })} /></label>
-                  <label>Hạn sử dụng<input type="date" className={field} value={row.expiry} disabled={busy || !!pending}
-                    onChange={e => changeBatch(item.id, row.key, { expiry: e.target.value })} /></label>
+                  <label>Hạn sử dụng<input type="date" min={minReceiptDay()} className={field} value={row.expiry} disabled={busy || !!pending}
+                    onChange={e => changeBatch(item.id, row.key, { expiry: e.target.value })} />
+                    {!pending && <small role="alert">{lotImportExpiryError(item.requestItem?.ingredient ?? {}, row.expiry)}</small>}</label>
                   <label>Số lượng ({item.unit})<input type="number" min="1" max={remaining(item)} step="1" className={field}
                     value={row.quantity} disabled={busy || !!pending}
                     onChange={e => changeBatch(item.id, row.key, { quantity: e.target.value })} /></label>
@@ -1464,7 +1613,7 @@ function PurchaseOrderFulfillmentPanel({ order, requestId, disabled, onSaved }: 
           <Button type="button" variant="outline" disabled={busy || !!pending} onClick={() => setAction(null)}>Đóng</Button>
           <Button type="button" isLoading={busy} disabled={!detail || busy || disabled ||
             (!pending && (action === "confirm" ? !evidence.trim() : !verified))}
-            onClick={submit}>{pending ? "Xác minh lại kết quả" : action === "confirm" ? "Xác nhận giao hàng" : "Xác nhận nhập kho"}</Button>
+            onClick={submit}>{pending ? "Xác minh lại kết quả" : action === "confirm" ? "Xác nhận đặt hàng" : "Xác nhận nhập kho"}</Button>
         </div>
       </div>
     </Modal>
@@ -1679,7 +1828,7 @@ function PurchaseOrderEmailPanel({ orderId, onStatus }: { orderId: string; onSta
           <EmailField label="Trạng thái" value={statusLabel} />
           <EmailField label="Dịch vụ gửi email" value={preview.smtpEnabled ? "Đã bật chức năng gửi" : "Chưa bật chức năng gửi"} />
           {preview.blockedReason && <p className="rounded-lg border border-[var(--admin-line)] p-3">{preview.blockedReason}</p>}
-          {stalePreview && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">Bản xem trước đã cũ do cấu hình email cửa hàng hoặc nội dung đơn mua vừa thay đổi. Nhấn &quot;Tải lại bản xem trước&quot; và xác nhận lại trước khi gửi.</p>}
+          {stalePreview && <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-300">Bản xem trước đã cũ do cấu hình email cửa hàng hoặc nội dung đơn mua vừa thay đổi. Nhấn &quot;Tải lại bản xem trước&quot; và xác nhận lại trước khi gửi.</p>}
           {canSend && <p className="text-sm font-semibold">Đủ điều kiện gửi. Xác nhận nội dung để tiếp tục.</p>}
           {canSend && <label className="flex items-start gap-2"><input type="checkbox" className="mt-1 accent-[var(--admin-primary)]" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> Tôi đã kiểm tra địa chỉ email, mặt hàng, số lượng và giá trị đơn mua. Xác nhận gửi email thật tới nhà cung cấp.</label>}
           </section>

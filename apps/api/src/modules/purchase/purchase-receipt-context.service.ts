@@ -18,6 +18,9 @@ export const purchaseReceiptContextService = {
                     select: {
                         id: true,
                         ingredientId: true,
+                        requestItem: { select: { ingredient: { select: {
+                            expiryClassification: true, expiryClassificationRequired: true
+                        } } } },
                         quantityOrdered: true,
                         quantityReceived: true,
                         unit: true,
@@ -54,6 +57,7 @@ export const purchaseReceiptContextService = {
             items: order.items.map(item => ({
                 purchaseOrderItemId: item.id,
                 ingredientId: item.ingredientId,
+                ...item.requestItem.ingredient,
                 quantityOrdered: item.quantityOrdered,
                 quantityReceived: item.quantityReceived,
                 remainingQuantity: Math.max(0, item.quantityOrdered - item.quantityReceived),

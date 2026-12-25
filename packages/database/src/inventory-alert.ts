@@ -134,6 +134,19 @@ async function transition(db: PrismaClient, itemType: ItemType, itemId: string,
     return db.$transaction(async tx => {
         const key = keyFor(itemType, itemId);
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))::text`;
+        // The current lease only remembers the latest event. A replay of an older
+        // receipt must not replace a newer pending or running claim for this item.
+        const eventInput = event && JSON.stringify({
+            triggerType: event.triggerType, sourceId: event.sourceId, actorId: event.actorId,
+            itemType, itemId, ...(itemType === 'PRODUCT' ? { productId: itemId } : { ingredientId: itemId })
+        });
+        if (mode === 'PREPARE' && event && eventInput &&
+            ['INGREDIENT_IMPORTED', 'INVENTORY_IMPORTED', 'PURCHASE_RECEIVED'].includes(event.triggerType) &&
+            await tx.agentLog.findFirst({
+                where: { action: 'BACKEND_INVENTORY_EVENT_QUALIFIED', result: 'SUCCESS',
+                    reference_type: itemType, reference_id: itemId, input: eventInput },
+                select: { id: true }
+            })) return false;
         const now = new Date();
         const zero = new Prisma.Decimal(0);
         let available = zero, threshold = zero, valid = false;
@@ -213,7 +226,7 @@ async function transition(db: PrismaClient, itemType: ItemType, itemId: string,
             await tx.agentLog.create({ data: {
                 action: 'BACKEND_INVENTORY_EVENT_QUALIFIED', result: 'SUCCESS',
                 reference_type: itemType, reference_id: itemId,
-                input: JSON.stringify({ ...event, itemType, itemId, ...(itemType === 'PRODUCT' ? { productId: itemId } : { ingredientId: itemId }) }),
+                input: eventInput,
                 output: JSON.stringify({ itemName, available: available.toString(), threshold: threshold.toString(),
                     lowStock, expiryRisk, hasOpenPurchaseRequest: Boolean(openRequest), status: 'PENDING' }),
                 reasoning: `${itemName}: tồn khả dụng ${available}, ngưỡng ${threshold}. ${openRequest ? 'Đã có yêu cầu nhập; cần phân tích lại nhu cầu.' : 'Đủ điều kiện phân tích nhập hàng.'}`

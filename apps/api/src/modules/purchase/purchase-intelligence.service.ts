@@ -21,6 +21,12 @@ import { ACTIVE_PURCHASE_REQUEST_STATUSES } from './purchase.repository';
 
 export type PurchaseItemKind = 'INGREDIENT' | 'PRODUCT';
 export type PurchaseItemRef = { itemType: PurchaseItemKind; itemId: string };
+export type VerifiedPurchaseItemOrigin = PurchaseItemRef & {
+    auditId: string;
+    graphId: string;
+    actionGraphId: string | null;
+    scanSessionId: string | null;
+};
 
 export const purchaseItemRefSchema = z.strictObject({
     itemType: z.enum(['INGREDIENT', 'PRODUCT']),
@@ -101,8 +107,8 @@ export type SupplierCandidateEvaluation = {
     orderQuantityBase: Prisma.Decimal;
     unitPrice: Prisma.Decimal;
     subtotal: Prisma.Decimal;
-    shippingFeeApplied: Prisma.Decimal;
-    totalEstimatedCost: Prisma.Decimal;
+    shippingFeeApplied: Prisma.Decimal | null;
+    totalEstimatedCost: Prisma.Decimal | null;
     isPreferred: boolean;
     supplyConfirmed: boolean;
     supplyAvailablePacks: number | null;
@@ -527,8 +533,8 @@ export async function evaluateEligibleSuppliers(
             const subtotal = unitPrice.mul(orderQuantity).toDecimalPlaces(2);
             if (unitPrice.lte(0) || subtotal.gte('10000000000')) continue;
 
-            const shippingFee = computeShippingFee(link.supplier, subtotal);
-            const totalEstimatedCost = subtotal.add(shippingFee);
+            const shippingFee = computeShippingFee(link.supplier);
+            const totalEstimatedCost = shippingFee === null ? null : subtotal.add(shippingFee);
             const orderQuantityBase = link.conversionQuantity.mul(orderQuantity);
 
             const evidence = await currentSupplyEvidence(tx, {
@@ -617,8 +623,8 @@ export async function evaluateEligibleSuppliers(
         const subtotal = unitPrice.mul(orderQuantity).toDecimalPlaces(2);
         if (unitPrice.lte(0) || subtotal.gte('10000000000')) continue;
 
-        const shippingFee = computeShippingFee(link.supplier, subtotal);
-        const totalEstimatedCost = subtotal.add(shippingFee);
+        const shippingFee = computeShippingFee(link.supplier);
+        const totalEstimatedCost = shippingFee === null ? null : subtotal.add(shippingFee);
         const orderQuantityBase = new Prisma.Decimal(orderQuantity);
         const packsCount = orderQuantity / pack;
 
@@ -671,15 +677,8 @@ export async function evaluateEligibleSuppliers(
     };
 }
 
-function computeShippingFee(
-    supplier: { shippingFee: Prisma.Decimal | null; freeShippingThreshold: Prisma.Decimal | null; neverFreeShipping: boolean },
-    subtotal: Prisma.Decimal
-): Prisma.Decimal {
-    if (!supplier.shippingFee || supplier.shippingFee.lte(0)) return new Prisma.Decimal(0);
-    if (!supplier.neverFreeShipping && supplier.freeShippingThreshold && subtotal.gte(supplier.freeShippingThreshold)) {
-        return new Prisma.Decimal(0);
-    }
-    return supplier.shippingFee;
+function computeShippingFee(supplier: { shippingFee: Prisma.Decimal | null }): Prisma.Decimal | null {
+    return supplier.shippingFee?.gte(0) ? supplier.shippingFee : null;
 }
 
 function compareSupplierCandidates(a: SupplierCandidateEvaluation, b: SupplierCandidateEvaluation): number {
@@ -687,8 +686,12 @@ function compareSupplierCandidates(a: SupplierCandidateEvaluation, b: SupplierCa
     if (a.supplyConfirmed !== b.supplyConfirmed) return a.supplyConfirmed ? -1 : 1;
     if (a.shelfLifeRisk !== b.shelfLifeRisk) return a.shelfLifeRisk ? 1 : -1;
     // 2. Lowest total estimated cost (including MOQ rounding and shipping)
-    const costCmp = a.totalEstimatedCost.cmp(b.totalEstimatedCost);
-    if (costCmp !== 0) return costCmp;
+    if (a.totalEstimatedCost === null || b.totalEstimatedCost === null) {
+        if (a.totalEstimatedCost !== b.totalEstimatedCost) return a.totalEstimatedCost === null ? 1 : -1;
+    } else {
+        const costCmp = a.totalEstimatedCost.cmp(b.totalEstimatedCost);
+        if (costCmp !== 0) return costCmp;
+    }
     // 3. Preferred supplier flag
     if (a.isPreferred !== b.isPreferred) return a.isPreferred ? -1 : 1;
     // 4. Shortest lead time
@@ -703,7 +706,7 @@ function buildSupplierReason(
     purchaseUnit: string,
     baseQty: Prisma.Decimal,
     baseUnit: string,
-    totalCost: Prisma.Decimal,
+    totalCost: Prisma.Decimal | null,
     leadTimeDays: number,
     isPreferred: boolean,
     supplyConfirmed: boolean,
@@ -711,7 +714,8 @@ function buildSupplierReason(
 ): string {
     const parts = [
         `NCC ${supplierName}: ${packs} ${purchaseUnit} (${baseQty} ${baseUnit})`,
-        `chi phí dự kiến ${totalCost.toFixed(0)} VND`,
+        totalCost === null ? 'chưa xác nhận phí vận chuyển' :
+            `chi phí dự kiến nếu đặt riêng ${totalCost.toFixed(2)} VND`,
         `giao hàng ${leadTimeDays} ngày`
     ];
     if (isPreferred) parts.push('NCC ưu tiên');
@@ -808,6 +812,7 @@ export async function assessItemReplenishment(
 
     const missingInfo: string[] = [];
     let supplierHoldReason: string | null = null;
+    if (selected.shippingFeeApplied === null) missingInfo.push('SHIPPING_FEE');
     if (!selectedDemand.hasHistory) {
         missingInfo.push('CONSUMPTION_HISTORY');
         supplierHoldReason = 'PRELIMINARY_NO_CONSUMPTION_HISTORY';
@@ -850,6 +855,7 @@ export function groupAssessmentsBySupplier(
     assessments: readonly ItemReplenishmentAssessment[]
 ): AggregatedPrGroup[] {
     const groups = new Map<string, AggregatedPrGroup>();
+    const shippingByGroup = new Map<string, Prisma.Decimal | null>();
 
     for (const item of assessments) {
         if (item.status !== 'READY' && item.status !== 'NEEDS_ADMIN_VERIFICATION') continue;
@@ -862,6 +868,13 @@ export function groupAssessmentsBySupplier(
 
         if (!Number.isSafeInteger(qty) || qty <= 0 || qty > 2147483647)
             throw new HttpError(409, 'Số lượng nhập vượt giới hạn.', 'DRAFT_AMOUNT_INVALID');
+        if (sup) {
+            const fee = shippingByGroup.get(groupKey);
+            if (fee === undefined) shippingByGroup.set(groupKey, sup.shippingFeeApplied);
+            else if (fee !== null && (sup.shippingFeeApplied === null || !fee.eq(sup.shippingFeeApplied))) {
+                shippingByGroup.set(groupKey, null);
+            }
+        }
         let group = groups.get(groupKey);
         if (!group) {
             group = {
@@ -932,10 +945,15 @@ export function groupAssessmentsBySupplier(
         const header = group.supplierId
             ? `Đề xuất nhập hàng (${group.items.length} mặt hàng) từ NCC ${group.supplierName}.`
             : `[CẦN ADMIN XÁC MINH NCC] Đề xuất nhập hàng cho ${group.items[0]?.name ?? 'mặt hàng'}.`;
+        // PR total stays merchandise-only. Quote one shipment for the whole order.
+        const fee = shippingByGroup.get(group.groupKey);
+        const costNote = fee == null ? '' :
+            ' Phí vận chuyển dự kiến ' + fee.toFixed(0) + ' đ. Tổng dự kiến cả đơn ' +
+            group.totalAmount.add(fee).toFixed(2) + ' đ.';
         const verificationNote = group.missingInfo.length > 0
             ? ` Thiếu thông tin cần ADMIN xác minh: ${group.missingInfo.join(', ')}.`
             : '';
-        group.notes = `${header}${verificationNote}\n` +
+        group.notes = `${header}${costNote}${verificationNote}\n` +
             group.items.map(i => `- ${i.name}: ${i.notes}`).join('\n');
     }
 
@@ -958,9 +976,10 @@ export async function createUnifiedPurchaseRequests(input: {
     scanSessionId?: string;
     graphId?: string;
     requireMissingSupplier?: boolean;
+    requireVerifiedOrigin?: boolean;
     expectedPlans?: Array<PurchaseItemRef & { planHash: string }>;
-    verify?: (tx: Prisma.TransactionClient) => Promise<void>;
-    lineage?: Array<PurchaseItemRef & { graphId: string; auditId: string; actionGraphId: string }>;
+    verify?: (tx: Prisma.TransactionClient) => Promise<VerifiedPurchaseItemOrigin[] | void>;
+    lineage?: Array<PurchaseItemRef & { graphId: string; auditId: string; actionGraphId: string | null; scanSessionId?: string | null }>;
 }): Promise<UnifiedPrCreationOutcome> {
     if (!input.items.length) {
         throw new HttpError(400, 'Danh sách mặt hàng không được rỗng.');
@@ -1007,7 +1026,45 @@ export async function createUnifiedPurchaseRequests(input: {
 
         if (!unique.size) return { created, skipped: [] };
         const uniqueRefs = [...unique.values()];
-        await input.verify?.(tx);
+        const verifiedOrigins = await input.verify?.(tx);
+        const originByItemKey = new Map<string, VerifiedPurchaseItemOrigin>();
+        if (Array.isArray(verifiedOrigins)) {
+            for (const origin of verifiedOrigins) {
+                const key = origin.itemType + ':' + origin.itemId;
+                if (!unique.has(key) || originByItemKey.has(key) ||
+                    !origin.auditId?.trim() || !/^[a-f0-9]{64}$/.test(origin.graphId) ||
+                    (origin.actionGraphId !== null && !/^[a-f0-9]{64}$/.test(origin.actionGraphId))) {
+                    throw new HttpError(403, 'Nguồn phân tích không hợp lệ hoặc không khớp mặt hàng.', 'GRAPH_EVIDENCE_UNVERIFIED');
+                }
+                originByItemKey.set(key, origin);
+            }
+        }
+        const requireOrigin = Boolean(input.requireVerifiedOrigin || input.verify);
+        if (requireOrigin && uniqueRefs.some(ref => !originByItemKey.has(ref.itemType + ':' + ref.itemId))) {
+            throw new HttpError(403, 'Thiếu nguồn nhật ký phân tích đã xác minh cho mặt hàng.', 'GRAPH_EVIDENCE_UNVERIFIED');
+        }
+        if (originByItemKey.size > 0) {
+            const auditIds = [...new Set([...originByItemKey.values()].map(o => o.auditId))];
+            const logs = await tx.agentLog.findMany({
+                where: {
+                    id: { in: auditIds },
+                    reference_type: 'AgentGraphReadOnly',
+                    result: 'SUCCESS',
+                    fallback_used: false
+                },
+                select: { id: true, action: true, reference_id: true }
+            });
+            const logById = new Map(logs.map(l => [l.id, l]));
+            for (const origin of originByItemKey.values()) {
+                const log = logById.get(origin.auditId);
+                const expectedAction = origin.itemType === 'PRODUCT'
+                    ? 'AGENT_LANGGRAPH_PRODUCT_READONLY'
+                    : 'AGENT_LANGGRAPH_READONLY';
+                if (!log || log.action !== expectedAction || log.reference_id !== origin.graphId) {
+                    throw new HttpError(403, 'Nhật ký phân tích nguồn không hợp lệ.', 'GRAPH_EVIDENCE_UNVERIFIED');
+                }
+            }
+        }
         await lockPurchaseItemsInOrder(tx, uniqueRefs);
         const assessments: ItemReplenishmentAssessment[] = [];
         const skipped: UnifiedPrCreationOutcome['skipped'] = [];
@@ -1053,6 +1110,10 @@ export async function createUnifiedPurchaseRequests(input: {
                 }))
             });
 
+            const groupOrigins = group.items
+                .map(line => originByItemKey.get(line.itemType + ':' + line.itemId))
+                .filter((entry): entry is VerifiedPurchaseItemOrigin => Boolean(entry));
+
             const pr = await tx.purchaseRequest.create({
                 data: {
                     requestNumber: (group.supplierId ? 'AI-' : 'AI-HOLD-') + randomUUID(),
@@ -1066,19 +1127,26 @@ export async function createUnifiedPurchaseRequests(input: {
                     requestedBy: input.actorId,
                     totalAmount: group.totalAmount.toDecimalPlaces(2),
                     items: {
-                        create: group.items.map(item => ({
-                            ...(item.ingredientId
-                                ? { ingredient: { connect: { id: item.ingredientId } } }
-                                : {
-                                      inventory: { connect: { id: item.inventoryId! } },
-                                      product: { connect: { id: item.productId! } }
-                                  }),
-                            quantity: item.quantity,
-                            unitPrice: item.unitPrice,
-                            aggregationUnit: item.purchaseUnit,
-                            aggregationConversionToBase: item.conversionQuantity,
-                            notes: item.notes.slice(0, 1000)
-                        }))
+                        create: group.items.map(item => {
+                            const origin = originByItemKey.get(item.itemType + ':' + item.itemId);
+                            return {
+                                ...(item.ingredientId
+                                    ? { ingredient: { connect: { id: item.ingredientId } } }
+                                    : {
+                                          inventory: { connect: { id: item.inventoryId! } },
+                                          product: { connect: { id: item.productId! } }
+                                      }),
+                                ...(origin ? {
+                                    sourceAudit: { connect: { id: origin.auditId } },
+                                    actionGraphId: origin.actionGraphId ?? null
+                                } : {}),
+                                quantity: item.quantity,
+                                unitPrice: item.unitPrice,
+                                aggregationUnit: item.purchaseUnit,
+                                aggregationConversionToBase: item.conversionQuantity,
+                                notes: item.notes.slice(0, 1000)
+                            };
+                        })
                     }
                 },
                 include: { supplier: true, items: true }
@@ -1093,10 +1161,12 @@ export async function createUnifiedPurchaseRequests(input: {
                     reference_type: 'PurchaseRequest',
                     reference_id: pr.id,
                     input: JSON.stringify({
-                        graphId: input.graphId ?? null,
-                        lineage: input.lineage?.filter(entry => group.items.some(line =>
-                            line.itemType === entry.itemType && line.itemId === entry.itemId)),
-                        scanSessionId: input.scanSessionId ?? null,
+                        graphId: input.graphId ?? (groupOrigins.length === 1 ? groupOrigins[0]!.graphId : null),
+                        lineage: groupOrigins.length
+                            ? groupOrigins
+                            : input.lineage?.filter(entry => group.items.some(line =>
+                                line.itemType === entry.itemType && line.itemId === entry.itemId)),
+                        scanSessionId: input.scanSessionId ?? groupOrigins[0]?.scanSessionId ?? null,
                         supplierId: group.supplierId,
                         itemCount: group.items.length,
                         items: group.items.map(i => ({ itemType: i.itemType, itemId: i.itemId, quantity: i.quantity }))

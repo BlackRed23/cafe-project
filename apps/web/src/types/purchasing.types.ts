@@ -10,7 +10,7 @@ export interface PurchasingOrderItem {
   requestItem?: { productId: string | null; inventoryId: string | null;
     product: {name:string;sku:string} | null;
     inventory: {unit:string;product:{name:string;sku:string}} | null;
-    ingredient: {name:string;sku:string;baseUnit:string} | null };
+    ingredient: {name:string;sku:string;baseUnit:string; expiryClassification?: string | null; expiryClassificationRequired?: boolean;} | null };
   quantityOrdered: number; quantityReceived: number;
   unit: string; conversionToBase: string; unitPrice: string; currency: string;
 }
@@ -49,7 +49,8 @@ export interface PurchasingOrder {
 export interface PurchasingReceiptContext {
   orderId: string; status: string; canReceive: boolean;
   items: Array<{
-    purchaseOrderItemId: string; ingredientId: string;
+    purchaseOrderItemId: string; ingredientId: string | null;
+    expiryClassification?: string | null; expiryClassificationRequired?: boolean;
     quantityOrdered: number; quantityReceived: number;
     remainingQuantity: number; unit: string; conversionToBase: string;
   }>;
@@ -66,7 +67,7 @@ export interface PurchasingReceiptContext {
 }
 export interface ReceiptLine {
   purchaseOrderItemId: string; receivedQuantity: number;
-  batches: Array<{batchCode:string;expirationDate:string;quantity:number}>;
+  batches: Array<{batchCode:string;expirationDate?:string;quantity:number}>;
 }
 export interface PurchasingReceipt {
   requestId:string; supplierInvoiceNo?:string; note?:string; items:ReceiptLine[];

@@ -28,7 +28,8 @@ const normalizeProductPayload = (payload: ProductWritePayload) => ({
 });
 
 const productRequestBody = (payload: ProductWritePayload, image?: File) => {
-  const normalized = normalizeProductPayload(payload);
+  const normalized: ProductWritePayload & Pick<Product, "ingredientAvailability"> = normalizeProductPayload(payload);
+  delete normalized.ingredientAvailability;
   if (!image) return normalized;
   const body = new FormData();
   body.append("product", JSON.stringify(normalized));
@@ -79,13 +80,6 @@ export const productsApi = {
       throw new Error("Product deletion eligibility not confirmed");
     }
     return reasons;
-  },
-
-  scheduleDeleteProduct: async (id: string): Promise<Product> => {
-    const response = await apiClient.patch(`/products/${id}/schedule-delete`);
-    const product = unwrapApiField<Product>(response.data, "product");
-    if (response.data?.success === false || !product?.id) throw new Error("Product response not confirmed");
-    return normalizeProduct(product);
   },
 
   restoreProduct: async (id: string): Promise<Product> => {

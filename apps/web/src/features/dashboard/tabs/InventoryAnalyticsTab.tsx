@@ -1,7 +1,7 @@
+import { dashboardStyles } from "../dashboard.styles";
 import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  AlertTriangle,
   ArrowRight,
   ChevronDown,
   ChevronUp,
@@ -15,7 +15,6 @@ import type {
   TrendAnalyticsResponse,
 } from "../dashboard.types";
 import type { AnalyticsSectionKey, AsyncSectionState } from "../hooks/useDashboardAnalytics";
-import { BusinessInsights } from "../components/BusinessInsights";
 import {
   DashboardErrorBanner,
   DashboardKpiCards,
@@ -28,7 +27,6 @@ interface InventoryAnalyticsTabProps {
   inventory: AsyncSectionState<InventoryAnalyticsResponse>;
   trends: AsyncSectionState<TrendAnalyticsResponse>;
   insights: AsyncSectionState<InsightsAnalyticsResponse>;
-  onLoadInsights: () => void;
   onRetrySection: (section: AnalyticsSectionKey) => void;
 }
 
@@ -40,7 +38,7 @@ const formatDaysOfCover = (days: number | null, status: DaysOfCoverStatus): stri
   return `${days.toFixed(1)} ngày`;
 };
 
-const statusBadge = (
+const stockStatus = (
   status: string
 ): { label: string; tone: "ok" | "warn" | "danger" | "neutral" } => {
   switch (status) {
@@ -53,7 +51,7 @@ const statusBadge = (
     case "INTEGRITY_WARNING":
       return { label: "Lệch đối soát", tone: "danger" };
     case "NO_RECIPE":
-      return { label: "Chưa có CT", tone: "neutral" };
+      return { label: "Chưa có công thức", tone: "neutral" };
     default:
       return { label: "Ổn định", tone: "ok" };
   }
@@ -63,8 +61,8 @@ const VALIDATION_LABEL: Record<
   string,
   { label: string; tone: "ok" | "warn" | "danger" | "neutral" }
 > = {
-  VALIDATED_ON_OBSERVED_USAGE: { label: "Đã xác thực backtest", tone: "ok" },
-  INSUFFICIENT_DATA: { label: "Chưa đủ dữ liệu backtest", tone: "warn" },
+  VALIDATED_ON_OBSERVED_USAGE: { label: "Đã kiểm định", tone: "ok" },
+  INSUFFICIENT_DATA: { label: "Chưa đủ dữ liệu kiểm định", tone: "warn" },
   ANOMALY_REVIEW_REQUIRED: { label: "Cần rà soát đột biến", tone: "warn" },
   HISTORY_UNVERIFIED: { label: "Lịch sử chưa xác minh", tone: "danger" },
   HISTORY_TRUNCATED: { label: "Lịch sử bị cắt ngưỡng", tone: "warn" },
@@ -76,58 +74,38 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
   inventory,
   trends,
   insights,
-  onLoadInsights,
   onRetrySection,
 }) => {
   const [activeGroup, setActiveGroup] = useState<InventoryGroupTab>("ingredients");
   const [selectedForecastId, setSelectedForecastId] = useState<string | null>(null);
   const [showBacktest, setShowBacktest] = useState(false);
-  const [showInsightsPanel, setShowInsightsPanel] = useState(false);
 
-  const inventoryInsights = useMemo(
-    () =>
-      (insights.data?.insights ?? []).filter(
-        (i) => i.type === "INVENTORY" || i.type === "DATA_QUALITY"
-      ),
-    [insights.data]
-  );
-
-  const inventoryAnomalies = useMemo(
-    () =>
-      (insights.data?.anomalies ?? []).filter(
-        (a) =>
-          a.code.toUpperCase().includes("STOCK") ||
-          a.code.toUpperCase().includes("INVENTORY") ||
-          a.code.toUpperCase().includes("EXPIR") ||
-          a.code.toUpperCase().includes("LOT")
-      ),
-    [insights.data]
-  );
-
-  const handleToggleInsights = () => {
-    const next = !showInsightsPanel;
-    setShowInsightsPanel(next);
-    if (next && !insights.data && !insights.loading) {
-      onLoadInsights();
-    }
-  };
-
-  if (inventory.loading && !inventory.data) {
-    return (
-      <DashboardSectionSkeleton
-        label="Đang tải phân tích tồn kho, tiêu thụ & dự báo..."
-        cards={4}
-      />
+  const inventoryAnomalies = useMemo(() => {
+    const critical = (insights.data?.anomalies ?? []).filter(
+      (a) => a.severity === "CRITICAL" && /STOCK|INVENTORY|EXPIR|LOT/i.test(a.code)
     );
-  }
-  if (inventory.error && !inventory.data) {
-    return (
-      <DashboardErrorBanner
-        message={inventory.error}
-        onRetry={() => onRetrySection("inventory")}
-      />
-    );
-  }
+    return Array.from(new Map(critical.map((a) => [a.id, a])).values());
+  }, [insights.data]);
+
+  const consumptionRows = useMemo(() => {
+    const rows = trends.data?.ingredientConsumptionTrends ?? [];
+    const included = new Set(rows.map((row) => row.ingredientId));
+    // Trends omits inactive periods. Keep current inventory figures even if Trends fails.
+    const remaining = (inventory.data?.ingredientItems ?? [])
+      .filter((item) => !included.has(item.ingredientId))
+      .map((item) => ({
+        ingredientId: item.ingredientId,
+        ingredientName: item.ingredientName,
+        baseUnit: item.baseUnit,
+        currentPeriodQty: item.consumeQtyInPeriod,
+        previousPeriodQty: null,
+        growthPercent: null,
+        consumeCost: item.consumeCostInPeriod,
+        wasteQty: item.wasteQtyInPeriod,
+        wasteCost: item.wasteCostInPeriod,
+      }));
+    return [...rows, ...remaining];
+  }, [inventory.data, trends.data]);
 
   const invData = inventory.data;
   const forecastList = trends.data?.forecasts ?? [];
@@ -169,6 +147,30 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
 
   return (
     <div className="flex flex-col gap-4">
+      {insights.loading && !insights.data && (
+        <p role="status" className="text-xs text-[var(--admin-muted)]">Đang kiểm tra cảnh báo kho…</p>
+      )}
+      {insights.error && (
+        <DashboardErrorBanner message={insights.error} onRetry={() => onRetrySection("insights")} />
+      )}
+      {inventoryAnomalies.map((an) => (
+        <div key={an.id} className={dashboardStyles.banner} data-tone="danger" role="alert">
+          <ShieldAlert size={16} className="mt-0.5 shrink-0" />
+          <div className="flex flex-col gap-1 text-xs">
+            <strong>{an.title}</strong>
+            <p>{an.description}</p>
+            {an.code === "LOW_STOCK_RISING_DEMAND" && <p>{an.subject}</p>}
+            {an.modulePath && (
+              <Link to={an.modulePath} className="inline-flex items-center gap-1 font-bold hover:underline">
+                Kiểm tra <ArrowRight size={11} />
+              </Link>
+            )}
+          </div>
+        </div>
+      ))}
+      {inventory.loading && !inventory.data && (
+        <DashboardSectionSkeleton label="Đang tải phân tích tồn kho..." cards={4} />
+      )}
       {inventory.error && (
         <DashboardErrorBanner
           message={inventory.error}
@@ -178,17 +180,17 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
 
       {invData && (
         <>
-          <DashboardKpiCards items={kpis} />
+          <DashboardKpiCards items={kpis} variant="inventory" />
 
           {/* 3 Business Groups (Packaged / Prepared / Ingredients) */}
-          <section className="dash-card flex flex-col gap-3">
+          <section className={`${dashboardStyles.card} flex flex-col gap-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="dash-pill-group" role="tablist" aria-label="Nhóm tồn kho hiện tại">
+              <div className={dashboardStyles.pillGroup} role="tablist" aria-label="Nhóm tồn kho hiện tại">
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeGroup === "ingredients"}
-                  className="dash-pill"
+                  className={dashboardStyles.pill}
                   data-active={activeGroup === "ingredients"}
                   onClick={() => setActiveGroup("ingredients")}
                 >
@@ -198,7 +200,7 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={activeGroup === "packaged"}
-                  className="dash-pill"
+                  className={dashboardStyles.pill}
                   data-active={activeGroup === "packaged"}
                   onClick={() => setActiveGroup("packaged")}
                 >
@@ -208,7 +210,7 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={activeGroup === "prepared"}
-                  className="dash-pill"
+                  className={dashboardStyles.pill}
                   data-active={activeGroup === "prepared"}
                   onClick={() => setActiveGroup("prepared")}
                 >
@@ -253,56 +255,50 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                   )}
                 </div>
 
-                <div className="dash-table-wrap">
-                  <table className="dash-table">
+                <div className={dashboardStyles.tableWrap}>
+                  <table className={dashboardStyles.table}>
                     <thead>
                       <tr>
                         <th className="text-left">Nguyên liệu</th>
-                        <th className="text-right">Thực tế</th>
                         <th className="text-right">Khả dụng</th>
                         <th className="text-right">Ngưỡng</th>
-                        <th className="text-right">Tiêu hao kỳ</th>
                         <th className="text-right">Hao hụt kỳ</th>
                         <th className="text-right">Giá trị tồn</th>
-                        <th className="text-right">Days of Cover</th>
+                        <th className="text-right">Đủ dùng</th>
                         <th className="text-left">Trạng thái</th>
                       </tr>
                     </thead>
                     <tbody>
                       {invData.ingredientItems.map((ing) => {
-                        const badge = statusBadge(ing.status);
+                        const status = stockStatus(ing.status);
                         return (
                           <tr key={ing.ingredientId}>
                             <td>
                               <div className="font-bold">{ing.ingredientName}</div>
-                              <div className="text-[11px] text-[var(--admin-muted)]">
-                                {ing.sku} · ĐVT: {ing.baseUnit}
-                                {ing.nearExpiryQty > 0
-                                  ? ` · Sắp hết hạn: ${ing.nearExpiryQty} ${ing.baseUnit}`
-                                  : ""}
-                                {ing.expiredQty > 0
-                                  ? ` · Hết hạn: ${ing.expiredQty} ${ing.baseUnit}`
-                                  : ""}
-                              </div>
-                            </td>
-                            <td className="text-right">
-                              {ing.physicalQty.toLocaleString("vi-VN")} {ing.baseUnit}
+                              {!ing.isActive && <div className="text-xs text-[var(--admin-muted)]">Ngừng sử dụng</div>}
+                              {ing.nearExpiryQty > 0 && (
+                                <div className="text-xs text-[var(--dash-warn-ink)]">
+                                  Sắp hết hạn: {ing.nearExpiryQty} {ing.baseUnit}
+                                </div>
+                              )}
+                              {ing.expiredQty > 0 && (
+                                <div className="text-xs text-[var(--dash-danger-ink)]">
+                                  Hết hạn: {ing.expiredQty} {ing.baseUnit}
+                                </div>
+                              )}
                             </td>
                             <td className="text-right font-bold">
                               {ing.availableQty !== null
                                 ? `${ing.availableQty.toLocaleString("vi-VN")} ${ing.baseUnit}`
                                 : "Lệch lô"}
+                              {ing.physicalQty !== ing.availableQty && (
+                                <div className="text-[11px] font-normal text-[var(--admin-muted)]">
+                                  Thực tế: {ing.physicalQty.toLocaleString("vi-VN")} {ing.baseUnit}
+                                </div>
+                              )}
                             </td>
                             <td className="text-right">
                               {ing.minThreshold.toLocaleString("vi-VN")} {ing.baseUnit}
-                            </td>
-                            <td className="text-right">
-                              <div>
-                                {ing.consumeQtyInPeriod.toLocaleString("vi-VN")} {ing.baseUnit}
-                              </div>
-                              <div className="text-[10px] text-[var(--admin-muted)]">
-                                {formatCurrency(ing.consumeCostInPeriod)}
-                              </div>
                             </td>
                             <td className="text-right">
                               <div>
@@ -321,8 +317,8 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                               {formatDaysOfCover(ing.daysOfCover, ing.daysOfCoverStatus)}
                             </td>
                             <td>
-                              <span className="dash-badge" data-tone={badge.tone}>
-                                {badge.label}
+                              <span className={dashboardStyles.inventoryStatus} data-tone={status.tone}>
+                                {status.label}
                               </span>
                             </td>
                           </tr>
@@ -349,8 +345,8 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                     Không có sản phẩm đóng gói nào trong danh mục.
                   </p>
                 ) : (
-                  <div className="dash-table-wrap">
-                    <table className="dash-table">
+                  <div className={dashboardStyles.tableWrap}>
+                    <table className={dashboardStyles.table}>
                       <thead>
                         <tr>
                           <th className="text-left">Sản phẩm</th>
@@ -360,20 +356,23 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                           <th className="text-right">Ngưỡng</th>
                           <th className="text-right">Sắp hết hạn</th>
                           <th className="text-right">Giá trị tồn</th>
-                          <th className="text-right">Days of Cover</th>
+                          <th className="text-right">Đủ dùng</th>
                           <th className="text-left">Trạng thái</th>
                         </tr>
                       </thead>
                       <tbody>
                         {invData.packagedItems.map((item) => {
-                          const badge = statusBadge(item.status);
+                          const status = stockStatus(item.status);
                           return (
                             <tr key={item.productId}>
                               <td>
                                 <div className="font-bold">{item.productName}</div>
-                                <div className="text-[11px] text-[var(--admin-muted)]">
-                                  {item.sku} {!item.isActive ? "· Ngừng bán" : ""}
-                                </div>
+                                {!item.isActive && <div className="text-xs text-[var(--admin-muted)]">Ngừng bán</div>}
+                                {item.expiredQty > 0 && (
+                                  <div className="text-xs text-[var(--dash-danger-ink)]">
+                                    Hết hạn: {item.expiredQty} {item.unit}
+                                  </div>
+                                )}
                               </td>
                               <td className="text-right">
                                 {item.physicalQty} {item.unit}
@@ -403,8 +402,8 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                                 {formatDaysOfCover(item.daysOfCover, item.daysOfCoverStatus)}
                               </td>
                               <td>
-                                <span className="dash-badge" data-tone={badge.tone}>
-                                  {badge.label}
+                                <span className={dashboardStyles.inventoryStatus} data-tone={status.tone}>
+                                  {status.label}
                                 </span>
                               </td>
                             </tr>
@@ -429,8 +428,8 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                   <span>Chưa có công thức: {invData.summary.prepared.noRecipe}</span>
                 </div>
 
-                <div className="dash-table-wrap">
-                  <table className="dash-table">
+                <div className={dashboardStyles.tableWrap}>
+                  <table className={dashboardStyles.table}>
                     <thead>
                       <tr>
                         <th className="text-left">Món pha chế</th>
@@ -443,14 +442,12 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                     </thead>
                     <tbody>
                       {invData.preparedItems.slice(0, 20).map((item) => {
-                        const badge = statusBadge(item.status);
+                        const status = stockStatus(item.status);
                         return (
                           <tr key={item.productId}>
                             <td>
                               <div className="font-bold">{item.productName}</div>
-                              <div className="text-[11px] text-[var(--admin-muted)]">
-                                {item.sku} {!item.isActive ? "· Ngừng bán" : ""}
-                              </div>
+                              {!item.isActive && <div className="text-xs text-[var(--admin-muted)]">Ngừng bán</div>}
                             </td>
                             <td className="text-right font-bold">
                               {item.maxServings !== null ? item.maxServings : "—"}
@@ -464,8 +461,8 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                             </td>
                             <td className="text-right">{item.soldQtyInPeriod}</td>
                             <td>
-                              <span className="dash-badge" data-tone={badge.tone}>
-                                {badge.label}
+                              <span className={dashboardStyles.inventoryStatus} data-tone={status.tone}>
+                                {status.label}
                               </span>
                             </td>
                           </tr>
@@ -480,9 +477,8 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
         </>
       )}
 
-      {/* DEMAND FORECAST & BACKTEST ACCURACY */}
       {trends.loading && !trends.data ? (
-        <div className="dash-skeleton h-56" />
+        <div className={`${dashboardStyles.skeleton} h-56`} />
       ) : trends.error ? (
         <DashboardErrorBanner
           message={trends.error}
@@ -490,9 +486,9 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
         />
       ) : trends.data ? (
         <>
-          <section className="dash-card flex flex-col gap-3">
+          <section className={`${dashboardStyles.card} flex flex-col gap-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="dash-heading text-base">Dự báo nhu cầu tiêu hao</h3>
+              <h3 className={`${dashboardStyles.heading} text-base`}>Dự báo nhu cầu tiêu hao</h3>
               {forecastList.length > 0 && (
                 <select
                   aria-label="Chọn mặt hàng xem dự báo"
@@ -501,7 +497,10 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                       ? `${selectedForecast.itemType}:${selectedForecast.itemId}`
                       : ""
                   }
-                  onChange={(e) => setSelectedForecastId(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedForecastId(e.target.value);
+                    setShowBacktest(false);
+                  }}
                   className="px-3 py-1.5 text-xs font-semibold"
                 >
                   {forecastList.map((f) => (
@@ -517,36 +516,33 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
             </div>
 
             {!selectedForecast ? (
-              <div className="dash-card-soft py-8 text-center text-xs text-[var(--admin-muted)]">
+              <div className={`${dashboardStyles.softCard} py-8 text-center text-xs text-[var(--admin-muted)]`}>
                 Dữ liệu dự báo chưa khả dụng cho các mặt hàng hiện tại.
               </div>
+            ) : selectedForecast.observedDays30d === 0 ? (
+              <p className="text-xs text-[var(--admin-muted)]">
+                Chưa đủ lịch sử tiêu hao để dự báo (0/30 ngày)
+              </p>
             ) : (
               <div className="flex flex-col gap-3">
                 <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="dash-card-soft">
+                  <div className={dashboardStyles.softCard}>
                     <span className="text-[11px] text-[var(--admin-muted)]">
                       Trạng thái xác thực
                     </span>
                     <div className="mt-1">
                       <span
-                        className="dash-badge"
+                        className={dashboardStyles.inventoryStatus}
                         data-tone={
                           VALIDATION_LABEL[selectedForecast.validationStatus]?.tone ?? "neutral"
                         }
                       >
-                        {VALIDATION_LABEL[selectedForecast.validationStatus]?.label ??
-                          selectedForecast.validationStatus}
+                        {VALIDATION_LABEL[selectedForecast.validationStatus]?.label ?? "Chưa xác định"}
                       </span>
                     </div>
-                    <p className="text-[11px] text-[var(--admin-muted)] mt-1">
-                      Mô hình:{" "}
-                      {selectedForecast.selectedWindowDays
-                        ? `SMA-${selectedForecast.selectedWindowDays}`
-                        : "Chưa đủ backtest"}
-                    </p>
                   </div>
 
-                  <div className="dash-card-soft">
+                  <div className={dashboardStyles.softCard}>
                     <span className="text-[11px] text-[var(--admin-muted)]">
                       Nhu cầu dự báo / ngày
                     </span>
@@ -563,21 +559,18 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                     </p>
                   </div>
 
-                  <div className="dash-card-soft">
+                  <div className={dashboardStyles.softCard}>
                     <span className="text-[11px] text-[var(--admin-muted)]">
                       Lịch sử quan sát
                     </span>
                     <p className="text-base font-bold mt-1 tabular-nums">
                       {selectedForecast.observedDays30d} / 30 ngày
                     </p>
-                    <p className="text-[11px] text-[var(--admin-muted)]">
-                      Điểm backtest: {selectedForecast.commonOrigins} (yêu cầu ≥ 7)
-                    </p>
                   </div>
 
-                  <div className="dash-card-soft">
+                  <div className={dashboardStyles.softCard}>
                     <span className="text-[11px] text-[var(--admin-muted)]">
-                      Tồn khả dụng & Đột biến
+                      Tồn khả dụng
                     </span>
                     <p className="text-base font-bold mt-1 tabular-nums">
                       {selectedForecast.availableStock !== null
@@ -586,14 +579,13 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                     </p>
                     <p className="text-[11px] text-[var(--admin-muted)]">
                       Ngày đột biến: {selectedForecast.anomalousDays} · Tin cậy:{" "}
-                      {selectedForecast.confidence}
+                      {selectedForecast.confidence === "MEDIUM" ? "Trung bình" : "Thấp"}
                     </p>
                   </div>
                 </div>
 
                 <ActualVsForecastChart item={selectedForecast} />
 
-                {/* Collapsible Forecast Accuracy / Backtest Metrics (default collapsed) */}
                 <div className="border-t border-[var(--admin-line)] pt-2.5">
                   <button
                     type="button"
@@ -602,11 +594,11 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                   >
                     {showBacktest ? (
                       <>
-                        Ẩn độ chính xác dự báo (MAE / WAPE / Bias) <ChevronUp size={14} />
+                        Ẩn thông số dự báo <ChevronUp size={14} />
                       </>
                     ) : (
                       <>
-                        Xem độ chính xác dự báo & Backtest (MAE / WAPE / Bias){" "}
+                        Xem thông số và sai số dự báo{" "}
                         <ChevronDown size={14} />
                       </>
                     )}
@@ -615,29 +607,30 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
                   {showBacktest && (
                     <div className="flex flex-col gap-2 mt-2.5">
                       <p className="text-[11px] text-[var(--admin-muted)]">
-                        Mô hình {selectedForecast.version} · Điểm backtest chung:{" "}
-                        {selectedForecast.commonOrigins} · Không hiển thị sai số bằng 0 khi chưa đủ
-                        mẫu.
+                        Phiên bản {selectedForecast.version} · Số mốc kiểm định chung:{" "}
+                        {selectedForecast.commonOrigins} (cần ít nhất 7).
+                        {selectedForecast.selectedWindowDays !== null &&
+                          ` Kỳ trung bình đã chọn: ${selectedForecast.selectedWindowDays} ngày.`}
                       </p>
-                      <div className="dash-table-wrap">
-                        <table className="dash-table">
+                      <div className={dashboardStyles.tableWrap}>
+                        <table className={dashboardStyles.table}>
                           <thead>
                             <tr>
-                              <th className="text-left">Cửa sổ SMA</th>
+                              <th className="text-left">Kỳ trung bình</th>
                               <th className="text-right">Ngày quan sát</th>
                               <th className="text-right">Tổng tiêu hao</th>
                               <th className="text-right">Tốc độ/ngày</th>
-                              <th className="text-right">Mẫu backtest</th>
-                              <th className="text-right">MAE</th>
-                              <th className="text-right">WAPE (%)</th>
-                              <th className="text-right">Bias</th>
+                              <th className="text-right">Mẫu kiểm định</th>
+                              <th className="text-right">Sai số tuyệt đối trung bình</th>
+                              <th className="text-right">Sai số tuyệt đối có trọng số (%)</th>
+                              <th className="text-right">Độ lệch</th>
                             </tr>
                           </thead>
                           <tbody>
                             {selectedForecast.candidates.map((c) => (
                               <tr key={c.windowDays}>
                                 <td className="font-bold">
-                                  SMA-{c.windowDays} ngày
+                                  {c.windowDays} ngày
                                   {selectedForecast.selectedWindowDays === c.windowDays
                                     ? " ★"
                                     : ""}
@@ -678,141 +671,56 @@ export const InventoryAnalyticsTab: React.FC<InventoryAnalyticsTabProps> = ({
             )}
           </section>
 
-          {/* CONSUMPTION ANALYSIS (Comparison vs Previous Period) */}
-          {trends.data.ingredientConsumptionTrends.length > 0 && (
-            <section className="dash-card flex flex-col gap-3">
-              <h3 className="dash-heading text-base">
-                Phân tích tiêu thụ nguyên liệu (so sánh kỳ trước)
-              </h3>
-              <div className="dash-table-wrap">
-                <table className="dash-table">
-                  <thead>
-                    <tr>
-                      <th className="text-left">Nguyên liệu</th>
-                      <th className="text-right">Tiêu hao kỳ này</th>
-                      <th className="text-right">Tiêu hao kỳ trước</th>
-                      <th className="text-right">Biến động</th>
-                      <th className="text-right">Chi phí tiêu hao</th>
-                      <th className="text-right">Hao hụt (WASTE)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {trends.data.ingredientConsumptionTrends.map((t) => (
-                      <tr key={t.ingredientId}>
-                        <td className="font-bold">{t.ingredientName}</td>
-                        <td className="text-right">
-                          {t.currentPeriodQty.toLocaleString("vi-VN")} {t.baseUnit}
-                        </td>
-                        <td className="text-right text-[var(--admin-muted)]">
-                          {t.previousPeriodQty.toLocaleString("vi-VN")} {t.baseUnit}
-                        </td>
-                        <td className="text-right">
-                          {t.growthPercent !== null
-                            ? `${t.growthPercent > 0 ? "+" : ""}${t.growthPercent.toFixed(1)}%`
-                            : "Kỳ trước = 0"}
-                        </td>
-                        <td className="text-right font-semibold">
-                          {formatCurrency(t.consumeCost)}
-                        </td>
-                        <td className="text-right">
-                          {t.wasteQty > 0
-                            ? `${t.wasteQty.toLocaleString("vi-VN")} ${t.baseUnit} (${formatCurrency(t.wasteCost)})`
-                            : "—"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
         </>
       ) : null}
 
-      {/* INVENTORY INSIGHTS (Lazy-loaded on expand) */}
-      <section className="dash-card flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h3 className="dash-heading text-base">Nhận định tồn kho & dự báo</h3>
-            {insights.data && (
-              <span className="dash-badge" data-tone="neutral">
-                {inventoryInsights.length} nhận định
-              </span>
-            )}
+      {consumptionRows.length > 0 && (
+        <section className={`${dashboardStyles.card} flex flex-col gap-3`}>
+          <h3 className={`${dashboardStyles.heading} text-base`}>
+            Phân tích tiêu thụ nguyên liệu (so sánh kỳ trước)
+          </h3>
+          <div className={dashboardStyles.tableWrap}>
+            <table className={dashboardStyles.table}>
+              <thead>
+                <tr>
+                  <th className="text-left">Nguyên liệu</th>
+                  <th className="text-right">Tiêu hao kỳ này</th>
+                  <th className="text-right">Tiêu hao kỳ trước</th>
+                  <th className="text-right">Biến động</th>
+                  <th className="text-right">Chi phí tiêu hao</th>
+                  <th className="text-right">Hao hụt</th>
+                </tr>
+              </thead>
+              <tbody>
+                {consumptionRows.map((t) => (
+                  <tr key={t.ingredientId}>
+                    <td className="font-bold">{t.ingredientName}</td>
+                    <td className="text-right">
+                      {t.currentPeriodQty.toLocaleString("vi-VN")} {t.baseUnit}
+                    </td>
+                    <td className="text-right text-[var(--admin-muted)]">
+                      {t.previousPeriodQty === null
+                        ? "Chưa có dữ liệu"
+                        : `${t.previousPeriodQty.toLocaleString("vi-VN")} ${t.baseUnit}`}
+                    </td>
+                    <td className="text-right">
+                      {t.growthPercent !== null
+                        ? `${t.growthPercent > 0 ? "+" : ""}${t.growthPercent.toFixed(1)}%`
+                        : t.previousPeriodQty === 0 ? "Kỳ trước bằng 0" : "Chưa thể so sánh"}
+                    </td>
+                    <td className="text-right font-semibold">
+                      {formatCurrency(t.consumeCost)}
+                    </td>
+                    <td className="text-right">
+                      {t.wasteQty.toLocaleString("vi-VN")} {t.baseUnit} ({formatCurrency(t.wasteCost)})
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-          <button
-            type="button"
-            onClick={handleToggleInsights}
-            className="text-xs font-semibold text-[var(--admin-primary)] inline-flex items-center gap-1 cursor-pointer"
-          >
-            {showInsightsPanel ? (
-              <>
-                Thu gọn <ChevronUp size={14} />
-              </>
-            ) : (
-              <>
-                Xem nhận định & bằng chứng <ChevronDown size={14} />
-              </>
-            )}
-          </button>
-        </div>
-
-        {showInsightsPanel && (
-          <div className="flex flex-col gap-3 pt-2 border-t border-[var(--admin-line)]">
-            {insights.loading && !insights.data && <div className="dash-skeleton h-32" />}
-            {insights.error && (
-              <DashboardErrorBanner
-                message={insights.error}
-                onRetry={() => onRetrySection("insights")}
-              />
-            )}
-            {insights.data && (
-              <>
-                {inventoryAnomalies.length > 0 && (
-                  <div className="grid gap-2.5 md:grid-cols-2">
-                    {inventoryAnomalies.map((an) => (
-                      <div key={an.id} className="dash-card-soft flex flex-col gap-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {an.severity === "CRITICAL" ? (
-                            <ShieldAlert size={14} className="text-[var(--dash-danger-ink)]" />
-                          ) : (
-                            <AlertTriangle size={14} className="text-[var(--dash-warn-ink)]" />
-                          )}
-                          <span className="dash-badge" data-tone="warn">
-                            Cảnh báo tồn kho
-                          </span>
-                        </div>
-                        <h4 className="text-xs font-bold">{an.title}</h4>
-                        <p className="text-xs text-[var(--admin-muted)]">{an.description}</p>
-                        <div className="text-[11px] pt-1 border-t border-[var(--admin-line)] flex flex-wrap items-center justify-between gap-2">
-                          <span>
-                            Hiện tại: <strong>{an.currentValue}</strong> · Ngưỡng:{" "}
-                            {an.expectedOrThreshold}
-                          </span>
-                          {an.modulePath && (
-                            <Link
-                              to={an.modulePath}
-                              className="inline-flex items-center gap-1 font-bold text-[var(--admin-primary)] hover:underline"
-                            >
-                              Kiểm tra <ArrowRight size={11} />
-                            </Link>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <BusinessInsights
-                  insights={inventoryInsights}
-                  title="Nhận định tồn kho, tiêu thụ & chất lượng dữ liệu"
-                  compact
-                />
-              </>
-            )}
-          </div>
-        )}
-      </section>
+        </section>
+      )}
     </div>
   );
 };

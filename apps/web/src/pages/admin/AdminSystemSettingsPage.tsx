@@ -12,8 +12,7 @@ type SettingField = {
   key: string;
   label: string;
   helper?: string;
-  multiline?: boolean;
-  type?: "text" | "select" | "number" | "boolean" | "time";
+  type?: "text" | "select" | "number" | "boolean";
   options?: Array<{ value: string; label: string }>;
   placeholder?: string;
 };
@@ -31,9 +30,6 @@ const SECTIONS: SettingSection[] = [
     icon: Bot,
     fields: [
       { key: "ai.enabled", label: "Bật AI Agent", type: "boolean" },
-      { key: "ai.slogan", label: "Mô tả ngắn AI Agent", placeholder: "Ví dụ: Trợ lý AI quản lý tồn kho thông minh" },
-      { key: "ai.scanCron", label: "Thời gian quét tồn kho tự động hằng ngày", type: "time" },
-      { key: "ai.promptPrefix", label: "Prompt nền cho AI Agent", placeholder: "Ví dụ: Hãy giải thích ngắn gọn, bám sát dữ liệu tồn kho và không tự suy đoán ngoài dữ liệu hệ thống.", multiline: true },
     ],
   },
   {
@@ -93,23 +89,6 @@ const ALL_KEYS = [
   ...SECTIONS.flatMap((section) => section.fields.map((field) => field.key)),
   ...VIETQR_KEYS,
 ];
-
-const cronToTime = (cronStr: string): string => {
-  const parts = cronStr.trim().split(/\s+/);
-  if (parts.length === 5 && parts[2] === "*" && parts[3] === "*" && parts[4] === "*") {
-    const minute = parts[0].padStart(2, '0');
-    const hour = parts[1].padStart(2, '0');
-    if (!isNaN(Number(minute)) && !isNaN(Number(hour))) {
-      return `${hour}:${minute}`;
-    }
-  }
-  return "00:05";
-};
-
-const timeToCron = (timeStr: string): string => {
-  const [hour, minute] = timeStr.split(":");
-  return `${Number(minute)} ${Number(hour)} * * *`;
-};
 
 export const AdminSystemSettingsPage: React.FC = () => {
   const toast = useToast();
@@ -266,12 +245,6 @@ export const AdminSystemSettingsPage: React.FC = () => {
         return "Số điện thoại cửa hàng không hợp lệ.";
       }
     }
-    if (key === "ai.scanCron") {
-      const timeRegex = /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/;
-      if (!timeRegex.test(value.trim())) {
-        return "Thời gian quét không hợp lệ.";
-      }
-    }
     if (key === "payment.vietqr.enabled" && value !== "true" && value !== "false") {
       return 'Giá trị bật/tắt VietQR phải là "true" hoặc "false".';
     }
@@ -300,10 +273,6 @@ export const AdminSystemSettingsPage: React.FC = () => {
         return "Đã cập nhật thông tin liên hệ cửa hàng.";
       case "ai.enabled":
         return value === "true" ? "AI Agent đã được bật." : "AI Agent đã được tắt. Hệ thống vẫn ghi nhận tồn kho nhưng không tự phân tích bằng AI.";
-      case "ai.scanCron":
-        return "Đã lưu lịch quét tồn kho tự động. Cần restart Agent worker để áp dụng lịch mới.";
-      case "ai.promptPrefix":
-        return "Đã lưu prompt nền AI. Thiết lập sẽ áp dụng cho lần tạo đề xuất AI tiếp theo.";
       case "inventory.defaultMinThreshold":
         return "Đã lưu ngưỡng tồn kho mặc định. Thiết lập áp dụng cho tồn kho mới.";
       case "payment.vietqr.enabled":
@@ -331,11 +300,9 @@ export const AdminSystemSettingsPage: React.FC = () => {
 
     try {
       setSavingKey(key);
-      const valueToSave = key === "ai.scanCron" ? timeToCron(values[key] ?? "00:05") : (values[key] ?? "");
-      const updated = await systemSettingsApi.updateSetting(key, valueToSave);
-      const updatedLocalValue = key === "ai.scanCron" ? cronToTime(updated.value) : updated.value;
-      setValues((prev) => ({ ...prev, [key]: updatedLocalValue }));
-      setInitialValues((prev) => ({ ...prev, [key]: updatedLocalValue }));
+      const updated = await systemSettingsApi.updateSetting(key, values[key] ?? "");
+      setValues((prev) => ({ ...prev, [key]: updated.value }));
+      setInitialValues((prev) => ({ ...prev, [key]: updated.value }));
       setFieldErrors((prev) => {
         if (!(key in prev)) return prev;
         const next = { ...prev };
@@ -385,8 +352,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
       setSavingKey("ALL");
       const results = await Promise.allSettled(
         changedKeys.map(async (key) => {
-          const valueToSave = key === "ai.scanCron" ? timeToCron(values[key] ?? "00:05") : (values[key] ?? "");
-          const setting = await systemSettingsApi.updateSetting(key, valueToSave);
+          const setting = await systemSettingsApi.updateSetting(key, values[key] ?? "");
           return { key, setting };
         })
       );
@@ -411,7 +377,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
 
       if (updatedSettings.length > 0) {
         const updatedValues = updatedSettings.reduce<Record<string, string>>((acc, setting) => {
-          acc[setting.key] = setting.key === "ai.scanCron" ? cronToTime(setting.value) : setting.value;
+          acc[setting.key] = setting.value;
           return acc;
         }, {});
         setValues((prev) => ({ ...prev, ...updatedValues }));
@@ -511,18 +477,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
                       {fieldErrors[field.key] && <p role="alert" className="mt-1 text-xs font-medium text-rose-600">{fieldErrors[field.key]}</p>}
                     </div>
 
-                    {field.multiline ? (
-                      <textarea
-                        id={field.key}
-                        value={values[field.key] ?? ""}
-                        onChange={(event) => handleChange(field.key, event.target.value)}
-                        maxLength={5000}
-                        rows={5}
-                        className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 shadow-sm outline-none transition focus:border-amber-700 focus:ring-4 focus:ring-amber-700/10 disabled:bg-slate-50"
-                        placeholder={field.placeholder || "Nhập giá trị cài đặt..."}
-                        disabled={!!savingKey || (field.key === "inventory.reorderPlanningCustomDays" && values["inventory.reorderPlanningPeriod"] !== "CUSTOM")}
-                      />
-                    ) : field.type === "boolean" ? (
+                    {field.type === "boolean" ? (
                       <div className="flex items-center gap-3 py-1">
                         <button
                           type="button"
@@ -557,7 +512,7 @@ export const AdminSystemSettingsPage: React.FC = () => {
                     ) : (
                       <input
                         id={field.key}
-                        type={field.type === "time" ? "time" : field.type === "number" ? "number" : "text"}
+                        type={field.type === "number" ? "number" : "text"}
                         min={field.type === "number" ? 0 : undefined}
                         value={values[field.key] ?? ""}
                         onChange={(event) => handleChange(field.key, event.target.value)}
@@ -932,7 +887,7 @@ function buildValues(settings: SystemSetting[]): Record<string, string> {
 
   settings.forEach((setting) => {
     if (setting.key in values) {
-      values[setting.key] = setting.key === "ai.scanCron" ? cronToTime(setting.value ?? "5 0 * * *") : (setting.value ?? "");
+      values[setting.key] = setting.value ?? "";
     }
   });
 

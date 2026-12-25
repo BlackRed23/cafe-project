@@ -569,51 +569,31 @@ export const orderRepository = {
         return prisma.order.findUnique({ where: { id }, include: orderInclude });
     },
 
-    async findStaleUnpaidOnlineOrders(cutoffDate: Date, now: Date = new Date()): Promise<OrderRecord[]> {
+    async findStaleUnpaidOnlineOrders(_cutoffDate: Date, now: Date = new Date()): Promise<OrderRecord[]> {
         return prisma.order.findMany({
             where: {
                 status: OrderStatus.PENDING,
                 paymentStatus: PaymentStatus.PENDING,
-                OR: [
-                    {
-                        paymentMethod: { in: [PaymentMethod.VNPAY] },
-                        createdAt: { lt: cutoffDate },
-                        payments: {
-                            none: {
-                                OR: [
-                                    { status: TransactionStatus.PAID },
-                                    {
-                                        status: { in: [TransactionStatus.INITIATED, TransactionStatus.PENDING] },
-                                        expiresAt: { gt: now }
-                                    }
-                                ]
-                            }
-                        }
-                    },
-                    {
-                        paymentMethod: PaymentMethod.VIET_QR,
-                        payments: {
-                            none: { status: TransactionStatus.PAID },
-                            some: {
-                                method: PaymentMethod.VIET_QR,
-                                status: {
-                                    in: [
-                                        TransactionStatus.INITIATED,
-                                        TransactionStatus.PENDING,
-                                        TransactionStatus.EXPIRED
-                                    ]
-                                },
-                                expiresAt: { lte: now }
-                            }
-                        }
+                paymentMethod: PaymentMethod.VIET_QR,
+                payments: {
+                    none: { status: TransactionStatus.PAID },
+                    some: {
+                        method: PaymentMethod.VIET_QR,
+                        status: {
+                            in: [
+                                TransactionStatus.INITIATED,
+                                TransactionStatus.PENDING,
+                                TransactionStatus.EXPIRED
+                            ]
+                        },
+                        expiresAt: { lte: now }
                     }
-                ]
+                }
             },
             include: orderInclude,
             orderBy: { createdAt: 'asc' }
         });
     },
-
     async create(userId: string, input: CreateOrderInput): Promise<OrderRecord> {
         return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             const submissionId = input.requestId ? submissionOrderId(userId, input.requestId) : undefined;
@@ -720,13 +700,10 @@ export const orderRepository = {
             const shippingFee = calculateShippingFee(shippingZone, subtotal);
             const grandTotal = subtotal + shippingFee;
 
-            const isOnlineGateway = input.paymentMethod === PaymentMethod.VNPAY;
-            const initialTxStatus = isOnlineGateway ? TransactionStatus.INITIATED : TransactionStatus.PENDING;
             const vietqrExpiresAt =
                 input.paymentMethod === PaymentMethod.VIET_QR
                     ? new Date(now.getTime() + resolveVietQRPaymentExpireMinutes() * 60 * 1000)
                     : undefined;
-
             const order = await tx.order.create({
                 data: {
                     ...(submissionId ? { id: submissionId } : {}),
@@ -777,7 +754,7 @@ export const orderRepository = {
                             ...(paymentId ? { id: paymentId } : {}),
                             method: input.paymentMethod,
                             amount: grandTotal,
-                            status: initialTxStatus,
+                            status: TransactionStatus.PENDING,
                             attemptNo: 1,
                             ...(vietqrExpiresAt ? { expiresAt: vietqrExpiresAt } : {})
                         }

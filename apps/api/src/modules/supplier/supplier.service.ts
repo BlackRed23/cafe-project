@@ -44,8 +44,8 @@ const resolvePurchaseTerms = (input: UpdateSupplierProductInput, factor: number,
     const conversion = new Prisma.Decimal(factor);
     if (input.leadTimeDays === undefined)
         throw new HttpError(400, 'Vui lòng nhập thời gian giao hàng dự kiến (số ngày).');
-    if (!Number.isSafeInteger(input.leadTimeDays) || input.leadTimeDays < 0 || input.leadTimeDays > 2147483647)
-        throw new HttpError(400, 'Thời gian giao hàng phải là số nguyên không âm trong giới hạn cho phép.');
+    if (!Number.isSafeInteger(input.leadTimeDays) || input.leadTimeDays < 0 || input.leadTimeDays > 365)
+        throw new HttpError(400, 'Thời gian giao hàng phải là số nguyên từ 0 đến 365 ngày.');
     if (!price.isFinite() || price.lte(0) || price.decimalPlaces() > 2 || price.gt('9999999999.99'))
         throw new HttpError(400, 'Giá mỗi đơn vị đặt hàng không hợp lệ.');
     if (!Number.isSafeInteger(moq) || moq <= 0)
@@ -176,18 +176,18 @@ const toSupplierProductDto = (mapping: SupplierProductRecord) => ({
 
 const ensureSupplier = async (id: string, tx?: Prisma.TransactionClient): Promise<SupplierRecord> => {
     const supplier = await supplierRepository.findSupplierById(id, tx);
-    if (!supplier) throw new HttpError(404, 'Supplier not found.');
+    if (!supplier) throw new HttpError(404, 'Không tìm thấy nhà cung cấp.');
     return supplier;
 };
 
 const ensureSupplierProduct = async (id: string): Promise<SupplierProductRecord> => {
     const mapping = await supplierRepository.findSupplierProductById(id);
-    if (!mapping) throw new HttpError(404, 'Supplier product mapping not found.');
+    if (!mapping) throw new HttpError(404, 'Không tìm thấy liên kết mặt hàng.');
     return mapping;
 };
 
 const ensureProduct = async (productId: string, tx?: Prisma.TransactionClient): Promise<void> => {
-    if (!(await supplierRepository.productExists(productId, tx))) throw new HttpError(404, 'Product not found.');
+    if (!(await supplierRepository.productExists(productId, tx))) throw new HttpError(404, 'Không tìm thấy sản phẩm.');
 };
 
 export const supplierService = {
@@ -250,7 +250,7 @@ export const supplierService = {
     /** Tool read policy: no legacy Product fallback; informational prices only. */
     async findIngredientSuppliers(ingredientId: string) {
         const ingredient = await supplierRepository.findActiveIngredientById(ingredientId);
-        if (!ingredient) throw new HttpError(404, 'Ingredient not found.');
+        if (!ingredient) throw new HttpError(404, 'Không tìm thấy nguyên liệu.');
         const mappings = await supplierRepository.findSupplierIngredientsByIngredient(ingredientId);
         return mappings.filter(row => row.supplier.status === 'ACTIVE' && row.supplier.deletedAt === null).map(row => {
             const conversion = Number(row.conversionQuantity);
@@ -271,46 +271,41 @@ export const supplierService = {
     async listSuppliers() { return (await supplierRepository.findSuppliers()).map(toSupplierDto); },
     async getSupplier(id: string) { return toSupplierDto(await ensureSupplier(id)); },
     async createSupplier(input: CreateSupplierInput) {
-        if (input.neverFreeShipping && input.freeShippingThreshold != null)
-            throw new HttpError(400, 'Không thể vừa không miễn phí vận chuyển vừa thiết lập ngưỡng miễn phí.');
         return toSupplierDto(await supplierRepository.createSupplier({
             name: input.name, email: normalize(input.email), contact: contactFromInput(input), address: normalize(input.address),
-            shippingFee: input.shippingFee, minimumOrderValue: input.minimumOrderValue, freeShippingThreshold: input.freeShippingThreshold,
-            neverFreeShipping: input.neverFreeShipping,
+            shippingFee: input.shippingFee, status: input.status,
             paymentTerms: normalize(input.paymentTerms)
         }));
     },
     async updateSupplier(id: string, input: UpdateSupplierInput, tx?: Prisma.TransactionClient): Promise<ReturnType<typeof toSupplierDto>> {
         if (!tx) return prisma.$transaction(client => supplierService.updateSupplier(id, input, client),
             { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-        const existing = await ensureSupplier(id, tx);
-        if ((input.neverFreeShipping ?? existing.neverFreeShipping) &&
-            (input.freeShippingThreshold === undefined ? existing.freeShippingThreshold : input.freeShippingThreshold) != null)
-            throw new HttpError(400, 'Không thể vừa không miễn phí vận chuyển vừa thiết lập ngưỡng miễn phí.');
+        await ensureSupplier(id, tx);
         return toSupplierDto(await supplierRepository.updateSupplier(id, {
             ...(input.name !== undefined ? { name: input.name } : {}),
             ...(input.email !== undefined ? { email: normalize(input.email) } : {}),
             ...(input.phone !== undefined || input.contact !== undefined ? { contact: contactFromInput(input) } : {}),
             ...(input.address !== undefined ? { address: normalize(input.address) } : {}),
             ...(input.shippingFee !== undefined ? { shippingFee: input.shippingFee } : {}),
-            ...(input.minimumOrderValue !== undefined ? { minimumOrderValue: input.minimumOrderValue } : {}),
-            ...(input.freeShippingThreshold !== undefined ? { freeShippingThreshold: input.freeShippingThreshold } : {}),
-            ...(input.neverFreeShipping !== undefined ? { neverFreeShipping: input.neverFreeShipping } : {}),
             ...(input.paymentTerms !== undefined ? { paymentTerms: normalize(input.paymentTerms) } : {}),
             ...(input.status !== undefined ? { status: input.status } : {})
         }, tx));
     },
     async deleteSupplier(id: string) {
-        const supplier = await ensureSupplier(id);
-        const supplierProductsCount = supplier.products.length + (supplier.ingredients?.length ?? 0);
-        const purchaseRequestsCount = await supplierRepository.countPurchaseRequests(id);
-        const agentLogsCount = await supplierRepository.countAgentLogs(id);
+        return prisma.$transaction(async tx => {
+            const supplier = await ensureSupplier(id, tx);
+            const supplierProductsCount = supplier.products.length + (supplier.ingredients?.length ?? 0);
+            const purchaseRequestsCount = await supplierRepository.countPurchaseRequests(id, tx);
+            const agentLogsCount = await supplierRepository.countAgentLogs(id, tx);
 
-        if (supplierProductsCount > 0 || purchaseRequestsCount > 0 || agentLogsCount > 0) {
-            throw new HttpError(409, 'Không thể xoá nhà cung cấp vì đã có dữ liệu liên quan. Hãy chuyển nhà cung cấp sang trạng thái ngưng hoạt động.', 'SUPPLIER_HAS_RELATIONS');
-        }
+            if (supplierProductsCount > 0 || purchaseRequestsCount > 0 || agentLogsCount > 0 ||
+                await tx.purchaseOrder.count({ where: { supplierId: id } }) ||
+                await tx.supplierSupplyEvidence.count({ where: { supplierId: id } })) {
+                throw new HttpError(409, 'Không thể xoá nhà cung cấp vì đã có dữ liệu liên quan. Hãy chuyển nhà cung cấp sang trạng thái ngưng hoạt động.', 'SUPPLIER_HAS_RELATIONS');
+            }
 
-        return toSupplierDto(await supplierRepository.deleteSupplier(id));
+            return toSupplierDto(await supplierRepository.deleteSupplier(id, tx));
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     },
 
     async listSupplierProducts() {
@@ -352,7 +347,9 @@ export const supplierService = {
             const conversion = resolveConversion(input, ingredient.baseUnit, false);
             const convQty = conversion?.conversionQuantity ?? 1;
             const terms = input.termsBasis === 'PURCHASE_UNIT' ? resolvePurchaseTerms(input, convQty, false) : undefined;
-            const pricePerBaseUnit = terms?.unitPrice ?? new Prisma.Decimal(input.price || 0).div(convQty);
+            const pricePerBaseUnit = terms?.unitPrice ?? new Prisma.Decimal(input.price).div(convQty);
+            if (pricePerBaseUnit.decimalPlaces() > 4 || pricePerBaseUnit.gt('99999999999999.9999'))
+                throw new HttpError(400, 'Giá sau quy đổi vượt giới hạn lưu trữ.');
             try {
                 return toSupplierIngredientDto(await supplierRepository.createSupplierIngredient({
                     supplierId: input.supplierId,
@@ -360,7 +357,7 @@ export const supplierService = {
                     pricePerBaseUnit,
                     supplierSku: normalize(input.supplierSku),
                     minOrderQuantity: terms?.minOrderQuantity ?? input.minOrderQuantity ?? 1,
-                    leadTimeDays: input.leadTimeDays ?? 2,
+                    leadTimeDays: input.leadTimeDays,
                     isPreferred: input.isPreferred ?? true,
                     purchaseUnit: conversion?.purchaseUnit ?? ingredient.baseUnit,
                     conversionQuantity: new Prisma.Decimal(convQty),
@@ -375,7 +372,7 @@ export const supplierService = {
         }
 
         await ensureProduct(input.productId, tx);
-        if (await supplierRepository.findSupplierProductByPair(input.supplierId, input.productId, tx)) throw new HttpError(409, 'Supplier already provides this product.');
+        if (await supplierRepository.findSupplierProductByPair(input.supplierId, input.productId, tx)) throw new HttpError(409, 'Nhà cung cấp đã được gán cho sản phẩm này.');
         const conversion = resolveConversion(input, await productStockUnit(input.productId, tx), true);
         if (input.termsBasis === 'PURCHASE_UNIT' && !conversion)
             throw new HttpError(400, 'Vui lòng nhập quy cách đặt hàng.');
@@ -387,25 +384,25 @@ export const supplierService = {
                 price: terms?.unitPrice ?? input.price,
                 supplierSku: normalize(input.supplierSku),
                 minOrderQuantity: terms?.minOrderQuantity ?? input.minOrderQuantity ?? 1,
-                leadTimeDays: input.leadTimeDays ?? 3,
+                leadTimeDays: input.leadTimeDays,
                 isPreferred: input.isPreferred ?? false,
                 purchaseUnit: conversion?.purchaseUnit ?? null,
                 conversionQuantity: conversion?.conversionQuantity ?? null,
                 conversionTargetUnit: conversion?.conversionTargetUnit ?? null
             }, tx));
         }
-        catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new HttpError(409, 'Supplier already provides this product.'); throw error; }
+        catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new HttpError(409, 'Nhà cung cấp đã được gán cho sản phẩm này.'); throw error; }
     },
     async updateSupplierProduct(id: string, input: UpdateSupplierProductInput) {
         const existingIngMapping = await supplierRepository.findSupplierIngredientById(id);
         if (existingIngMapping) {
             const supplierId = input.supplierId ?? existingIngMapping.supplierId;
             const ingredientId = input.productId ?? existingIngMapping.ingredientId;
+            if (supplierId !== existingIngMapping.supplierId || ingredientId !== existingIngMapping.ingredientId)
+                throw new HttpError(400, 'Không thể đổi nhà cung cấp hoặc mặt hàng của liên kết.');
             await ensureSupplier(supplierId);
             const ingredient = await supplierRepository.findActiveIngredientById(ingredientId);
-            if (!ingredient) throw new HttpError(404, 'Ingredient not found.');
-            const duplicate = await supplierRepository.findSupplierIngredientByPair(supplierId, ingredientId);
-            if (duplicate && duplicate.id !== id) throw new HttpError(409, 'Nhà cung cấp này đã được gán cho nguyên liệu này.');
+            if (!ingredient) throw new HttpError(404, 'Không tìm thấy nguyên liệu.');
 
             const updateConversion = hasConversionUpdate(input);
             const conversion = updateConversion ? resolveConversion({
@@ -417,13 +414,13 @@ export const supplierService = {
             const convQty = updateConversion ? conversion?.conversionQuantity ?? 1 : Number(existingIngMapping.conversionQuantity || 1);
             const packPrice = input.price !== undefined
                 ? Number(input.price)
-                : Number(existingIngMapping.pricePerBaseUnit || 0) * Number(existingIngMapping.conversionQuantity || 1);
+                : existingIngMapping.pricePerBaseUnit.mul(existingIngMapping.conversionQuantity);
             const terms = input.termsBasis === 'PURCHASE_UNIT' ? resolvePurchaseTerms(input, convQty, false) : undefined;
             const pricePerBaseUnit = terms?.unitPrice ?? new Prisma.Decimal(packPrice).div(convQty);
+            if (pricePerBaseUnit.lte(0) || pricePerBaseUnit.decimalPlaces() > 4 || pricePerBaseUnit.gt('99999999999999.9999'))
+                throw new HttpError(400, 'Giá sau quy đổi không hợp lệ hoặc vượt giới hạn lưu trữ.');
 
             return toSupplierIngredientDto(await supplierRepository.updateSupplierIngredient(id, {
-                ...(input.supplierId !== undefined ? { supplierId } : {}),
-                ...(input.productId !== undefined ? { ingredientId } : {}),
                 pricePerBaseUnit,
                 ...(input.supplierSku !== undefined ? { supplierSku: normalize(input.supplierSku) } : {}),
                 ...(input.minOrderQuantity !== undefined ? { minOrderQuantity: terms?.minOrderQuantity ?? input.minOrderQuantity } : {}),
@@ -437,9 +434,9 @@ export const supplierService = {
         const current = await ensureSupplierProduct(id);
         const supplierId = input.supplierId ?? current.supplierId;
         const productId = input.productId ?? current.productId;
+        if (supplierId !== current.supplierId || productId !== current.productId)
+            throw new HttpError(400, 'Không thể đổi nhà cung cấp hoặc mặt hàng của liên kết.');
         await ensureSupplier(supplierId); await ensureProduct(productId);
-        const duplicate = await supplierRepository.findSupplierProductByPair(supplierId, productId);
-        if (duplicate && duplicate.id !== id) throw new HttpError(409, 'Supplier already provides this product.');
         const updateConversion = hasConversionUpdate(input);
         const conversion = updateConversion ? resolveConversion({
             purchaseUnit: input.purchaseUnit === undefined ? current.purchaseUnit : input.purchaseUnit,
@@ -451,8 +448,6 @@ export const supplierService = {
             throw new HttpError(400, 'Vui lòng nhập quy cách đặt hàng.');
         const terms = input.termsBasis === 'PURCHASE_UNIT' ? resolvePurchaseTerms(input, conversion!.conversionQuantity, true) : undefined;
         return toSupplierProductDto(await supplierRepository.updateSupplierProduct(id, {
-            ...(input.supplierId !== undefined ? { supplierId } : {}),
-            ...(input.productId !== undefined ? { productId } : {}),
             ...(input.price !== undefined ? { price: terms?.unitPrice ?? input.price } : {}),
             ...(input.supplierSku !== undefined ? { supplierSku: normalize(input.supplierSku) } : {}),
             ...(input.minOrderQuantity !== undefined ? { minOrderQuantity: terms?.minOrderQuantity ?? input.minOrderQuantity } : {}),

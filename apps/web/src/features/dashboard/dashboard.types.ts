@@ -456,48 +456,37 @@ export interface OverviewAnalyticsResponse {
   metadata: AnalyticsMetadata;
   kpis: {
     recognizedRevenue: PeriodComparisonMetric;
-    cogs: PeriodComparisonMetric;
     grossProfit: PeriodComparisonMetric;
     grossMarginPercent: PeriodComparisonMetric;
     totalOrders: PeriodComparisonMetric;
     completedOrders: PeriodComparisonMetric;
-    aov: PeriodComparisonMetric;
-    soldQuantity: PeriodComparisonMetric;
   };
-  financialBreakdown: {
-    shippingRevenue: number;
-    grossOrderValue: number;
-    unpaidCompletedOrders: number;
-    unpaidCompletedRevenue: number;
-    orderCompletionRate: number | null;
-    cancelledOrders: number;
-    pendingOrders: number;
+  orderStatusCounts: {
+    PENDING: number;
+    PROCESSING: number;
+    PREPARING: number;
+    COMPLETED: number;
+    CANCELLED: number;
   };
   operationsSnapshot: {
     snapshotAt: string;
     activeProducts: number;
     totalProducts: number;
+    packagedOutOfStockNames: string[];
+    packagedLowStockNames: string[];
+    ingredientOutOfStockNames: string[];
+    ingredientLowStockNames: string[];
+    unavailableDrinks: Array<{ productName: string; limitingIngredientName: string | null }>;
     packagedLowStock: number;
     packagedOutOfStock: number;
     ingredientLowStock: number;
     ingredientOutOfStock: number;
     preparedUnavailable: number;
-    pendingPurchaseRequests: number;
+    preparedReady: number;
+    preparedActive: number;
   };
   dailyTrend: TrendDailyPoint[];
-  revenueComposition: RevenueCompositionItem[];
   topProducts: ProductPerformanceRow[];
-  recentOrders: Array<{
-    id: string;
-    orderCode: string;
-    customerName: string;
-    totalAmount: number;
-    itemsRevenue: number;
-    shippingFee: number;
-    paymentStatus: string;
-    status: string;
-    createdAt: string;
-  }>;
   highlightedInsights: BusinessInsightItem[];
 }
 

@@ -122,7 +122,7 @@ export function toSafeAuditEvent(value: unknown): AgentAuditEvent | null {
     itemName: safeBusinessText(row.ingredientName, 100) ?? safeBusinessText(row.productName, 100),
     itemType: row.itemType === 'INGREDIENT' || row.itemType === 'PRODUCT' ? row.itemType : null,
     scanSessionId: typeof row.scanSessionId === 'string' &&
-      /^scan_[0-9]{1,16}_[a-z0-9]{1,16}(?:_[0-9]{1,8}(?:_retry1)?)?$/.test(row.scanSessionId)
+      /^(?:scan_[0-9]{1,16}_[a-z0-9]{1,16}(?:_[0-9]{1,8}(?:_retry1|_a[1-9][0-9]{0,5}(?:_[a-f0-9]{8})?)?)?|event_[a-f0-9]{48})$/.test(row.scanSessionId)
       ? row.scanSessionId : null,
     message: safeBusinessText(row.message, 240),
     scanSummary
@@ -190,7 +190,9 @@ const AUDIT_REASON_TEXT: Record<string, string> = {
   GRAPH_ANALYSIS_INCOMPLETE: 'Chưa hoàn tất kiểm tra tồn kho và kế hoạch nhập.',
   GRAPH_CHECKPOINT_INVALID: 'Không đối chiếu được bản lưu tiến trình của lần kiểm tra. Agent dừng để tránh lập yêu cầu sai.',
   D4_CONTEXT_UNVERIFIED: 'Chưa đủ dữ liệu để hoàn tất kế hoạch mua hàng. Xem chi tiết để biết thông tin còn thiếu.',
-  INVENTORY_OBSERVATION_UNVERIFIED: 'Chưa kiểm tra được tồn khả dụng, lô hàng và ngưỡng tối thiểu. Chưa thể tính lượng cần bổ sung.',
+    INVENTORY_OBSERVATION_UNVERIFIED: 'Chưa kiểm tra được tồn khả dụng, lô hàng và ngưỡng tối thiểu. Chưa thể tính lượng cần bổ sung.',
+    INVALID_BASE_UNIT: 'Đơn vị chuẩn chưa được hỗ trợ. Cần xác minh quy đổi về g, ml hoặc cái.',
+    ANOMALOUS_INVENTORY: 'Dữ liệu tồn kho hoặc lô hàng chưa nhất quán. Cần đối chiếu trước khi lập yêu cầu.',
   PURCHASE_SCAN_COMPLETED: 'Đã hoàn tất kiểm tra kho và xử lý việc lập yêu cầu nhập.',
   PURCHASE_SCAN_PARTIAL: 'Một số mặt hàng chưa kiểm tra hoặc chưa lập được yêu cầu nhập. Xem kết quả từng mặt hàng.',
   AGENT_SERVICE_TIMEOUT: 'AI Agent chưa phản hồi trong thời gian cho phép. Chưa xác nhận được kết quả kiểm tra. Hãy xem nhật ký phiên trước khi quét lại.',

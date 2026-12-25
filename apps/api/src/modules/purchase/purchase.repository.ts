@@ -24,6 +24,17 @@ import { HttpError } from '../../common/http-error';
 import { createHash } from 'node:crypto';
 import { verifyAndLockAutomaticNeed, lockProductPurchaseSource, ensureNoProductPurchaseInProgress, type VerifiedPurchaseNeed } from './purchase-need.guard';
 
+const sourceAuditSelect = {
+    id: true,
+    action: true,
+    reference_type: true,
+    reference_id: true,
+    result: true,
+    fallback_used: true,
+    triggered_at: true,
+    output: true
+} satisfies Prisma.AgentLogSelect;
+
 export const purchaseInclude = {
     aggregationMember: { include: { aggregation: { select: { mergedRequestId: true, requestId: true,
         reason: true, members: { select: { purchaseRequestId: true } } } } } },
@@ -35,7 +46,29 @@ export const purchaseInclude = {
         include: {
             inventory: { include: { product: { include: { category: true } } } },
             product: true,
-            ingredient: { include: { category: true } }
+            ingredient: { include: { category: true } },
+            sourceAudit: { select: sourceAuditSelect },
+            sourceItems: {
+                select: {
+                    id: true,
+                    requestId: true,
+                    ingredientId: true,
+                    productId: true,
+                    sourceAuditId: true,
+                    actionGraphId: true,
+                    sourceAudit: { select: sourceAuditSelect },
+                    request: {
+                        select: {
+                            id: true,
+                            requestNumber: true,
+                            aiGenerated: true,
+                            requestedBy: true,
+                            agentProposalId: true,
+                            demandSourceKey: true
+                        }
+                    }
+                }
+            }
         }
     },
     receipts: {
@@ -349,7 +382,7 @@ export const purchaseRepository = {
 
                     const currentRequest = await tx.purchaseRequest.findUnique({
                         where: { id: request.id },
-                        select: { status: true, emailSentAt: true }
+                        select: { status: true, emailSentAt: true, receivedAmount: true }
                     });
                     if (
                         currentRequest?.status === PurchaseRequestStatus.RECEIVED ||
@@ -358,7 +391,7 @@ export const purchaseRepository = {
                         throw new Error('Yêu cầu nhập hàng này đã được nhận đủ trước đó, không thể cộng kho lần nữa.');
                     }
                     if (currentRequest?.status !== PurchaseRequestStatus.SENT && !currentRequest?.emailSentAt) {
-                        throw new Error('Chỉ có thể nhận hàng sau khi đã gửi email đặt hàng cho nhà cung cấp.');
+                        throw new Error('Chỉ có thể nhận hàng sau khi xác nhận đặt hàng.');
                     }
 
                     const receiptNumber = `GR-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -412,13 +445,31 @@ export const purchaseRepository = {
                         if (!prQuantity.isInteger() || !prQuantity.gt(0) || prQuantity.gt(2147483647))
                             throw new HttpError(409, 'Số lượng quy đổi nhận hàng không hợp lệ.');
                         const receivedPrQty = prQuantity.toNumber();
-                        const effectiveUnitPrice = poItem ? poItem.unitPrice : receiveItem.unitPrice !== undefined
-                            ? toDecimal(receiveItem.unitPrice)
-                            : toDecimal(requestItem.unitPrice ?? 0);
-
-                        totalReceivedAmountToIncrement = totalReceivedAmountToIncrement.add(
-                            effectiveUnitPrice.mul(receiveItem.receivedQuantity)
-                        );
+                        const effectiveUnitPrice = poItem?.unitPrice ?? toDecimal(receiveItem.unitPrice ?? 0);
+                        if (!effectiveUnitPrice.isFinite() || !effectiveUnitPrice.gt(0))
+                            throw new HttpError(400, 'Thiếu đơn giá thực nhận hợp lệ.');
+                        const actualCost = effectiveUnitPrice.mul(receiveItem.receivedQuantity);
+                        if (!receiveItem.batches?.length ||
+                            receiveItem.batches.reduce((sum, b) => sum + b.quantity, 0) !== receiveItem.receivedQuantity)
+                            throw new HttpError(400, 'Phải ghi đầy đủ lô và số lượng thực nhận.');
+                        const codes = new Set<string>();
+                        for (const batch of receiveItem.batches) {
+                            const code = batch.batchCode?.trim();
+                            if (code && codes.has(code)) throw new HttpError(400, 'Mã lô trùng trên cùng dòng nhận hàng.');
+                            if (code) codes.add(code);
+                            if (batch.expirationDate == null) {
+                                if (packaged) throw new HttpError(400, 'Sản phẩm đóng gói cần hạn sử dụng.');
+                                continue;
+                            }
+                            const day = batch.expirationDate.slice(0, 10);
+                            const date = new Date(day + 'T00:00:00Z');
+                            if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day ||
+                                !(Date.parse(batch.expirationDate) > Date.now()))
+                                throw new HttpError(400, 'Hạn sử dụng của lô không hợp lệ hoặc đã hết hạn.');
+                        }
+                        totalReceivedAmountToIncrement = totalReceivedAmountToIncrement.add(actualCost);
+                        if (!currentRequest || currentRequest.receivedAmount.add(totalReceivedAmountToIncrement).gte('1e10'))
+                            throw new HttpError(400, 'Tổng giá trị nhận hàng vượt giới hạn lưu trữ.');
 
                         const currentQuantityReceived = latestItem.quantityReceived || 0;
                         const remaining = requestItem.quantity - currentQuantityReceived;
@@ -471,49 +522,28 @@ export const purchaseRepository = {
                                 targetUnit,
                                 currentIng.baseUnit
                             );
-                            const totalImportBaseQty = roundQty3(
-                                singlePurchaseUnitInBase.mul(receiveItem.receivedQuantity)
-                            );
-
-                            // Mục 2.2: unitCost = giá mua 1 đơn vị đặt / số lượng base nhận được trên 1 đơn vị đặt
-                            let unitCostPerBase: Prisma.Decimal;
-                            if (effectiveUnitPrice.gt(0) && singlePurchaseUnitInBase.gt(0)) {
-                                unitCostPerBase = roundCost4(effectiveUnitPrice.div(singlePurchaseUnitInBase));
-                            } else if (supIng && toDecimal(supIng.pricePerBaseUnit).gt(0)) {
-                                unitCostPerBase = roundCost4(toDecimal(supIng.pricePerBaseUnit));
-                            } else {
-                                unitCostPerBase = roundCost4(toDecimal(currentIng.costPerBaseUnit));
-                            }
-
+                            if (!currentIng.expiryClassification && currentIng.expiryClassificationRequired)
+                                throw new HttpError(409, 'Cần phân loại hạn dùng trước khi nhận nguyên liệu.');
+                            const totalImportBaseQty = singlePurchaseUnitInBase.mul(receiveItem.receivedQuantity);
+                            if (!totalImportBaseQty.isFinite() || !totalImportBaseQty.gt(0) ||
+                                totalImportBaseQty.gte('1e11') || currentIng.quantity.add(totalImportBaseQty).gte('1e11'))
+                                throw new HttpError(400, 'Số lượng quy đổi không hợp lệ.');
+                            const rawUnitCost = actualCost.div(totalImportBaseQty);
+                            const unitCostPerBase = roundCost4(rawUnitCost);
+                            if (unitCostPerBase.gte('1e14'))
+                                throw new HttpError(400, 'Đơn giá quy đổi vượt giới hạn lưu trữ.');
                             const newMovingAvg = calculateMovingAverageCost(
-                                currentIng.quantity,
-                                currentIng.costPerBaseUnit,
-                                totalImportBaseQty,
-                                unitCostPerBase
+                                currentIng.quantity, currentIng.costPerBaseUnit, totalImportBaseQty, rawUnitCost
                             );
 
-                            const batchesToCreate =
-                                receiveItem.batches && receiveItem.batches.length > 0
-                                    ? receiveItem.batches
-                                    : [
-                                          {
-                                              batchCode: null,
-                                              expirationDate: currentIng.shelfLifeDays
-                                                  ? new Date(Date.now() + currentIng.shelfLifeDays * 86400000).toISOString()
-                                                  : null,
-                                              quantity: receiveItem.receivedQuantity
-                                          }
-                                      ];
-
-                            for (const b of batchesToCreate) {
-                                // LO-08: No arbitrary fallback (previously +180 days).
-                                // Validate at the DB transaction boundary as well as at the HTTP layer.
+                            for (const b of receiveItem.batches) {
                                 const expiresAt = b.expirationDate ? new Date(b.expirationDate) : null;
-                                if (!expiresAt || !Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
-                                    throw new HttpError(400, 'Phiếu nhận nguyên liệu phải có hạn sử dụng hợp lệ trong tương lai cho từng lô.');
-                                }
-                                const batchBaseQty = roundQty3(singlePurchaseUnitInBase.mul(b.quantity));
-                                const batchTotalCost = roundMoney2(batchBaseQty.mul(unitCostPerBase));
+                                if (!expiresAt && currentIng.expiryClassification === 'PERISHABLE')
+                                    throw new HttpError(400, 'Nguyên liệu dễ hỏng cần hạn sử dụng.');
+                                const batchBaseQty = singlePurchaseUnitInBase.mul(b.quantity);
+                                if (!batchBaseQty.equals(roundQty3(batchBaseQty)))
+                                    throw new HttpError(400, 'Số lượng lô vượt độ chính xác của đơn vị cơ sở.');
+                                const batchTotalCost = roundMoney2(effectiveUnitPrice.mul(b.quantity));
                                 const batchCode =
                                     b.batchCode?.trim() ||
                                     `${currentIng.sku}-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${Math.floor(Math.random() * 9000 + 1000)}`;
@@ -583,19 +613,23 @@ export const purchaseRepository = {
                             inventory.reservedStock < 0 || inventory.batches.some(lot => lot.quantity < 0) ||
                             inventory.quantity + receivedPrQty > 2147483647)
                             throw new HttpError(409, 'Tồn tổng và tổng lô chưa hợp lệ; cần đối chiếu trước khi nhận.');
-                        if (!receiveItem.batches?.length ||
-                            receiveItem.batches.reduce((sum, b) => sum + b.quantity, 0) !== receiveItem.receivedQuantity)
-                            throw new HttpError(400, 'Phải ghi đầy đủ lô và số lượng thực nhận.');
-
                         await tx.inventory.update({
                             where: { id: inventory.id },
                             data: { quantity: { increment: receivedPrQty } }
                         });
 
-                        const unitCostLegacy = roundCost4(effectiveUnitPrice.div(factor));
+                        const incomingCost = actualCost.div(receivedPrQty);
+                        const costPrice = calculateMovingAverageCost(
+                            inventory.quantity, inventory.product.costPrice, receivedPrQty, incomingCost
+                        );
+                        await tx.product.update({
+                            where: { id: inventory.productId, requiresRecipe: false }, data: { costPrice }
+                        });
+                        const unitCostLegacy = roundCost4(incomingCost);
 
                         if (receiveItem.batches && receiveItem.batches.length > 0) {
                             for (const b of receiveItem.batches) {
+                                if (!b.expirationDate) throw new HttpError(400, 'Sản phẩm đóng gói cần hạn sử dụng.');
                                 const expiry = new Date(b.expirationDate);
                                 const converted = factor.mul(b.quantity);
                                 if (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= Date.now() ||

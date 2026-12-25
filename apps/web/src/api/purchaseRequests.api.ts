@@ -132,12 +132,15 @@ export const purchaseRequestsApi = {
 
   receivePurchaseRequest: async (
     id: string,
-    payload: { notes?: string; items: Array<{ purchaseRequestItemId: string; receivedQuantity: number }> }
+    payload: { note?: string; idempotencyKey: string; items: Array<{
+      purchaseRequestItemId: string; receivedQuantity: number; unitPrice: number;
+      batches: Array<{ batchCode?: string; expirationDate?: string; quantity: number }>;
+    }> }
   ): Promise<{ purchaseRequest: PurchaseRequest; isStockSafe: boolean }> => {
     const response = await apiClient.patch(`/purchase-requests/${id}/receive`, payload);
     const data = response.data;
     const purchaseRequest = normalizePurchaseRequest(unwrapApiField<PurchaseRequestWire>(data, "purchaseRequest"));
-    const isStockSafe = data?.data?.isStockSafe ?? true;
+    const isStockSafe = data?.data?.isStockSafe ?? false;
     return { purchaseRequest, isStockSafe };
   },
 

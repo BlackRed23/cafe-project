@@ -121,6 +121,10 @@ export const CustomerOrderTracking: React.FC<CustomerOrderTrackingProps> = ({
               Thử lại
             </button>
           </div>
+        ) : tracking?.orderStatus === "CANCELLED" && !tracking.currentShipment ? (
+          <div className="text-xs text-slate-500 py-1">
+            Đơn hàng đã hủy.
+          </div>
         ) : !tracking?.currentShipment ? (
           <div className="flex items-center gap-2.5 text-xs text-slate-500 py-1">
             <Clock size={14} className="text-amber-700 shrink-0" />

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { AgentLog } from '../../types/agentLog.types';
 import type { WorkflowRunEvidence } from './agentWorkspace.types';
+import type { WorkflowEvidenceSummary } from '../../api/agentWorkspace.api';
 import { Modal } from '../../components/common/Modal';
 import { Button } from '../../components/common/Button';
 import { formatDate } from '../../utils/formatDate';
@@ -224,6 +225,7 @@ export interface AgentLogDetailModalProps {
   evidenceError: boolean;
   primaryRun: WorkflowRunEvidence | null;
   sessionRuns: WorkflowRunEvidence[];
+  evidenceSummary?: WorkflowEvidenceSummary | null;
   onClose: () => void;
 }
 
@@ -237,32 +239,58 @@ export const AgentLogDetailModal: React.FC<AgentLogDetailModalProps> = ({
   evidenceError,
   primaryRun,
   sessionRuns,
+  evidenceSummary,
   onClose,
 }) => {
   const isSessionLog = log.action === 'SCAN_INVENTORY_SESSION';
-  const itemName =
-    log.ingredientName ||
-    log.productName ||
-    primaryRun?.ingredients?.[0]?.name ||
-    primaryRun?.products?.[0]?.name ||
-    null;
+  const isRecoveryLog = log.action === 'AGENT_ALERT_RECOVERY';
+  const isMultiRunSession = isSessionLog || isRecoveryLog;
+  const effectivePrimaryRun = isRecoveryLog ? null : primaryRun;
+  const itemName = isRecoveryLog
+    ? null
+    : log.ingredientName ||
+      log.productName ||
+      effectivePrimaryRun?.ingredients?.[0]?.name ||
+      effectivePrimaryRun?.products?.[0]?.name ||
+      null;
 
   const modalTitle = isSessionLog
     ? 'Chi tiết phiên kiểm tra tồn kho'
-    : itemName
-      ? `Chi tiết phân tích — ${itemName}`
-      : 'Chi tiết phân tích';
+    : isRecoveryLog
+      ? 'Chi tiết phiên phục hồi kiểm tra tồn kho'
+      : itemName
+        ? `Chi tiết phân tích — ${itemName}`
+        : 'Chi tiết phân tích';
 
-  const { status: businessStatus, tone: statusTone } = resolveLogBusinessStatus(log, primaryRun);
-  const stopConclusion = buildStopConclusion(log, primaryRun, businessStatus);
-  const cta = resolveDetailCta(log, primaryRun, isAdmin);
+  const { status: businessStatus, tone: statusTone } = resolveLogBusinessStatus(log, effectivePrimaryRun);
+  const stopConclusion = buildStopConclusion(log, effectivePrimaryRun, businessStatus);
+  const cta = resolveDetailCta(log, effectivePrimaryRun, isAdmin);
 
   const triggerRaw =
     log.triggerType ||
     String(asRecord(log.output).triggerType || asRecord(log.input).triggerType || '');
   const triggerText = agentTriggerLabel(triggerRaw);
   const timeText = log.createdAt ? formatDate(log.createdAt) : '—';
-  const stockText = formatAvailableStock(primaryRun);
+  const stockText = formatAvailableStock(effectivePrimaryRun);
+
+  const completenessNotice = evidenceSummary && (!evidenceSummary.complete || isRecoveryLog)
+    ? (() => {
+        const parts: string[] = [];
+        if (evidenceSummary.expected !== null) parts.push(`mong đợi ${evidenceSummary.expected}`);
+        parts.push(`tìm thấy ${evidenceSummary.found}`);
+        parts.push(`hợp lệ ${evidenceSummary.verified}`);
+        if (evidenceSummary.missing !== null && evidenceSummary.missing > 0) {
+          parts.push(`không tìm thấy ${evidenceSummary.missing}`);
+        }
+        if (evidenceSummary.invalid > 0) {
+          parts.push(`bị loại khi xác minh ${evidenceSummary.invalid}`);
+        }
+        return {
+          complete: evidenceSummary.complete,
+          summaryText: parts.join(' · '),
+        };
+      })()
+    : null;
 
   return (
     <Modal isOpen={true} onClose={onClose} title={modalTitle} size="lg">
@@ -314,11 +342,30 @@ export const AgentLogDetailModal: React.FC<AgentLogDetailModalProps> = ({
                 Đang tải bằng chứng đã lưu…
               </p>
             </section>
-          ) : isSessionLog && sessionRuns.length > 0 ? (
+          ) : isMultiRunSession && sessionRuns.length > 0 ? (
             <section className="border-t border-[var(--admin-line)]/60 pt-4 space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--admin-muted)]">
-                Mặt hàng trong phiên ({sessionRuns.length})
-              </h3>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--admin-muted)]">
+                  {isRecoveryLog
+                    ? `Kết quả phân tích hợp lệ trong phiên phục hồi (${sessionRuns.length})`
+                    : `Mặt hàng trong phiên (${sessionRuns.length})`}
+                </h3>
+                {completenessNotice && (
+                  <span
+                    className={`text-xs font-medium ${
+                      completenessNotice.complete
+                        ? SEMANTIC_TEXT_CLASS.good
+                        : SEMANTIC_TEXT_CLASS.warn
+                    }`}
+                  >
+                    {completenessNotice.complete
+                      ? 'Bằng chứng đầy đủ'
+                      : 'Chưa đầy đủ bằng chứng'}
+                    {' · '}
+                    {completenessNotice.summaryText}
+                  </span>
+                )}
+              </div>
               <div className="divide-y divide-[var(--admin-line)]/50">
                 {sessionRuns.map(run => {
                   const runItemName =
@@ -327,7 +374,7 @@ export const AgentLogDetailModal: React.FC<AgentLogDetailModalProps> = ({
                       .join(', ') || 'Mặt hàng';
                   const runStatus = resolveLogBusinessStatus(log, run);
                   return (
-                    <details key={run.auditId} className="py-2.5">
+                    <details key={run.auditId} className="py-2.5" open={isRecoveryLog}>
                       <summary className="cursor-pointer flex flex-wrap items-baseline justify-between gap-2 text-sm">
                         <span className="font-medium text-[var(--admin-ink)]">{runItemName}</span>
                         <span className={`text-xs font-medium ${SEMANTIC_TEXT_CLASS[runStatus.tone]}`}>
@@ -342,14 +389,18 @@ export const AgentLogDetailModal: React.FC<AgentLogDetailModalProps> = ({
                 })}
               </div>
             </section>
-          ) : primaryRun ? (
-            <RunEvidenceSections run={primaryRun} />
+          ) : effectivePrimaryRun ? (
+            <RunEvidenceSections run={effectivePrimaryRun} />
           ) : (
-            <section className="border-t border-[var(--admin-line)]/60 pt-4">
+            <section className="border-t border-[var(--admin-line)]/60 pt-4 space-y-1">
               <p className="text-sm font-normal text-[var(--admin-muted)]">
                 {evidenceError
                   ? 'Không tải được bằng chứng hoặc không có quyền truy cập.'
-                  : 'Chưa tìm thấy bằng chứng đã lưu cho đúng nhật ký này. Không suy diễn dữ liệu từ nhật ký khác.'}
+                  : evidenceSummary && evidenceSummary.invalid > 0 && (evidenceSummary.missing ?? 0) === 0
+                    ? `Tìm thấy ${evidenceSummary.found} bản ghi nhưng có ${evidenceSummary.invalid} bản ghi không vượt qua bước xác minh tính toàn vẹn hoặc liên kết. Không hiển thị dữ liệu chưa xác minh.`
+                    : evidenceSummary && (evidenceSummary.missing ?? 0) > 0
+                      ? `Chưa tìm thấy đầy đủ bản ghi bằng chứng đã lưu (${completenessNotice?.summaryText ?? `thiếu ${evidenceSummary.missing}`}). Không suy diễn nguyên nhân từ dữ liệu khác.`
+                      : 'Chưa tìm thấy bằng chứng đã lưu cho đúng nhật ký này. Không suy diễn dữ liệu từ nhật ký khác.'}
               </p>
             </section>
           )

@@ -21,6 +21,13 @@ export interface Product {
   saleStatus?: "AVAILABLE" | "TEMPORARILY_UNAVAILABLE" | "INACTIVE" | "PENDING_DELETE";
   saleUnavailableReason?: "INSUFFICIENT_INGREDIENTS" | "RECIPE_INVALID" | "STOCK_UNVERIFIED" | "OUT_OF_STOCK" | "CLASSIFICATION_REQUIRED" | null;
   missingIngredients?: string[];
+  ingredientAvailability?: {
+    recipeId: string;
+    items: Array<{
+      ingredientId: string;
+      status: "SUFFICIENT" | "INSUFFICIENT" | "UNKNOWN";
+    }>;
+  } | null;
   is_active?: boolean;
   updatedAt?: string;
   expectedUpdatedAt?: string;
@@ -50,5 +57,5 @@ export interface Product {
   } | null;
 }
 
-export type ProductWritePayload = Omit<Partial<Product>, "requiresRecipe" | "expectedUpdatedAt"> & { requiresRecipe?: boolean };
+export type ProductWritePayload = Omit<Partial<Product>, "requiresRecipe" | "expectedUpdatedAt" | "ingredientAvailability"> & { requiresRecipe?: boolean };
 export type ProductUpdatePayload = ProductWritePayload & { expectedUpdatedAt: string };

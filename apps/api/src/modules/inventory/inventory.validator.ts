@@ -1,18 +1,30 @@
 import { z } from 'zod';
 
+const unitCostSchema = z.number().finite().nonnegative().refine(value =>
+    /^\d{1,14}(?:\.\d{1,4})?$/.test(String(value)), 'Đơn giá tối đa 14 chữ số nguyên và 4 chữ số thập phân.');
+const totalCostSchema = z.number().finite().nonnegative().refine(value =>
+    /^\d{1,12}(?:\.\d{1,2})?$/.test(String(value)), 'Tổng tiền tối đa 12 chữ số nguyên và 2 chữ số thập phân.');
+
 export const inventoryIdSchema = z.string().trim().min(1, 'Mã tồn kho là bắt buộc.');
 
 export const importInventorySchema = z.object({
     inventoryId: inventoryIdSchema,
     supplierProductId: z.string().trim().min(1, 'Supplier product is required.').optional(),
     supplierId: z.string().trim().min(1, 'Supplier is required.').optional(),
-    quantity: z.coerce.number().int('Số lượng phải là số nguyên.').positive('Số lượng phải lớn hơn 0.').optional(),
-    purchaseQuantity: z.coerce.number().finite().positive('Số lượng nhập phải lớn hơn 0.').optional(),
-    batchCode: z.string().trim().optional(),
-    expirationDate: z.string().trim().min(1, 'Ngày hết hạn là bắt buộc.'),
+    requestId: z.string().uuid(),
+    unitCost: unitCostSchema.optional(),
+    totalCost: totalCostSchema.optional(),
+    quantity: z.number().int('Số lượng phải là số nguyên.').positive('Số lượng phải lớn hơn 0.').max(2147483647).optional(),
+    purchaseQuantity: z.number().finite().positive('Số lượng nhập phải lớn hơn 0.').optional(),
+    batchCode: z.string().trim().min(1).max(100).optional(),
+    expirationDate: z.string().trim().transform(day => day.length === 10 ? day + 'T00:00:00+07:00' : day)
+        .pipe(z.string().datetime({ offset: true })),
     note: z.string().trim().max(1000, 'Ghi chú tối đa 1000 ký tự.').optional().nullable()
 }).superRefine((data, ctx) => {
-    if (data.quantity === undefined && data.purchaseQuantity === undefined) {
+    if ((data.unitCost === undefined) === (data.totalCost === undefined)) {
+        ctx.addIssue({ code: 'custom', path: ['unitCost'], message: 'Nhập đúng một trong hai giá trị đơn giá hoặc tổng chi phí.' });
+    }
+    if ((data.quantity === undefined) === (data.purchaseQuantity === undefined)) {
         ctx.addIssue({
             code: 'custom',
             message: 'Quantity or purchaseQuantity is required.',

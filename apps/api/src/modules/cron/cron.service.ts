@@ -56,19 +56,29 @@ export const runProductPurge = async () => {
   }
 };
 
+export const scheduleProductPurgeCron = () => {
+  const enabled = process.env.ENABLE_PRODUCT_PURGE_CRON !== 'false';
+  const schedule = process.env.PRODUCT_PURGE_CRON_SCHEDULE || '0 0 * * *';
+
+  if (enabled) {
+    cron.schedule(schedule, runProductPurge);
+    console.log(`Scheduled product purge cron: ${schedule}`);
+  }
+};
+
 export const runPaymentExpiration = async (): Promise<number> => {
   try {
     const now = new Date();
     const expiredCount = await paymentRepository.expireStaleOnlinePayments(now);
     if (expiredCount > 0) {
-      console.log(`[PAYMENT][CRON] Expired ${expiredCount} stale online payment attempt(s).`);
+      console.log(`[PAYMENT][CRON] Expired ${expiredCount} stale VietQR payment attempt(s).`);
     }
 
     if (process.env.ENABLE_UNPAID_ORDER_AUTO_CANCEL !== 'false') {
       const { cancelledCount, failedCount, cancelledOrderIds } = await autoCancelStaleUnpaidOnlineOrders(now);
       if (cancelledCount > 0 || failedCount > 0) {
         console.log(
-          `[PAYMENT][CRON] Auto-cancelled ${cancelledCount} stale unpaid online order(s) and released reserved stock` +
+          `[PAYMENT][CRON] Auto-cancelled ${cancelledCount} stale unpaid VietQR order(s) and released reserved stock` +
             (failedCount > 0 ? ` (failed: ${failedCount})` : '') +
             (cancelledOrderIds.length > 0 ? `: ${cancelledOrderIds.join(', ')}` : '')
         );
@@ -79,16 +89,6 @@ export const runPaymentExpiration = async (): Promise<number> => {
   } catch (error) {
     console.error(`[PAYMENT][CRON] Payment expiration job failed: ${errorMessage(error)}`);
     return 0;
-  }
-};
-
-export const scheduleProductPurgeCron = () => {
-  const enabled = process.env.ENABLE_PRODUCT_PURGE_CRON !== 'false';
-  const schedule = process.env.PRODUCT_PURGE_CRON_SCHEDULE || '0 0 * * *';
-
-  if (enabled) {
-    cron.schedule(schedule, runProductPurge);
-    console.log(`Scheduled product purge cron: ${schedule}`);
   }
 };
 
@@ -106,7 +106,7 @@ export const schedulePaymentExpirationCron = () => {
 
 export const scheduleJobs = async () => {
   // Inventory scan cron is now handled exclusively by apps/agent worker.
-  // API schedules product purge cron and online payment expiration cron.
+  // API schedules product purge cron, VietQR payment expiration cron, and product image cleanup cron.
   scheduleProductPurgeCron();
   schedulePaymentExpirationCron();
   cron.schedule('*/5 * * * *', runProductImageCleanup, { noOverlap: true });

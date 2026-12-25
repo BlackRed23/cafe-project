@@ -321,15 +321,6 @@ export const productRepository = {
         }, { isolationLevel: 'Serializable' });
     },
 
-    async categoryExists(categoryId: string): Promise<boolean> {
-        const category = await prisma.category.findUnique({
-            where: { id: categoryId },
-            select: { id: true }
-        });
-
-        return Boolean(category);
-    },
-
     async findCategoryById(categoryId: string): Promise<Pick<Category, 'id' | 'kind'> | null> {
         return prisma.category.findUnique({
             where: { id: categoryId },

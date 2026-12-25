@@ -6,11 +6,10 @@ import { findSystemSetting, listSystemSettings, patchSystemSetting } from './sys
 import { updateSystemSettingSchema } from './system-setting.validator';
 
 const router = Router();
-const canRead = [authenticate, requireRole(['ADMIN'])];
 const adminOnly = [authenticate, requireRole(['ADMIN'])];
 
-router.get('/', ...canRead, asyncHandler(listSystemSettings));
-router.get('/:key', ...canRead, asyncHandler(findSystemSetting));
+router.get('/', ...adminOnly, asyncHandler(listSystemSettings));
+router.get('/:key', ...adminOnly, asyncHandler(findSystemSetting));
 router.patch('/:key', ...adminOnly, validateBody(updateSystemSettingSchema), asyncHandler(patchSystemSetting));
 
 export default router;

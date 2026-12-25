@@ -97,10 +97,6 @@ export const getStorefrontCategories = async (): Promise<StorefrontCategoryDto[]
     return categories.map(toStorefrontCategoryDto);
 };
 
-export const getCategoryById = async (id: string): Promise<CategoryDto> => {
-    return toCategoryDto(await ensureCategoryExists(id));
-};
-
 export const createCategory = async (input: CreateCategoryInput): Promise<CategoryDto> => {
     const displayName = normalizeCategoryDisplayName(input.name);
     const kind = input.kind ?? CategoryKind.PRODUCT;
@@ -146,6 +142,9 @@ export const updateCategory = async (id: string, input: UpdateCategoryInput): Pr
 
         return toCategoryDto(updatedCategory);
     } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+            throw new HttpError(404, 'Không tìm thấy danh mục.');
+        }
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
             throw new HttpError(409, 'Tên danh mục đã tồn tại trong cùng loại danh mục.');
         }
@@ -173,6 +172,9 @@ export const deleteCategory = async (id: string): Promise<CategoryDto> => {
     try {
         return toCategoryDto(await categoryRepository.delete(category.id));
     } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+            throw new HttpError(404, 'Không tìm thấy danh mục.');
+        }
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
             throw new HttpError(
                 409,

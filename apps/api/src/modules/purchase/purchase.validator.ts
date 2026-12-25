@@ -33,19 +33,20 @@ export const rejectPurchaseRequestSchema = z.object({
 });
 
 export const receivePurchaseRequestSchema = z.object({
-    idempotencyKey: z.string().trim().max(200).optional(),
+    idempotencyKey: z.string().trim().min(1).max(200),
     purchaseOrderId: z.string().trim().min(1).optional(),
     supplierInvoiceNo: z.string().trim().max(200).optional().nullable(),
     note: z.string().trim().max(1000, 'Note must be at most 1000 characters.').optional().nullable(),
     items: z.array(z.object({
         purchaseRequestItemId: z.string().trim().min(1, 'Purchase request item is required.'),
-        receivedQuantity: z.coerce.number().int('Received quantity must be an integer.').min(0, 'Received quantity must be greater than or equal to 0.'),
-        unitPrice: z.coerce.number().min(0).optional(),
+        receivedQuantity: z.number().int().positive().max(2147483647),
+        unitPrice: z.number().finite().positive().refine(v => /^\d{1,10}(?:\.\d{1,2})?$/.test(String(v)),
+            'Đơn giá tối đa 10 chữ số nguyên và 2 chữ số thập phân.').optional(),
         batches: z.array(z.object({
-            batchCode: z.string().trim().optional().nullable(),
-            expirationDate: z.string().trim().min(1, 'Expiration date is required.'),
-            quantity: z.coerce.number().int('Quantity must be an integer.').positive('Quantity must be greater than 0.')
-        })).optional()
+            batchCode: z.string().trim().min(1).max(100).optional().nullable(),
+            expirationDate: z.string().trim().transform(day => day.length === 10 ? day + 'T00:00:00+07:00' : day).pipe(z.string().datetime({ offset: true })).optional().nullable(),
+            quantity: z.number().int().positive().max(2147483647)
+        }).strict()).min(1)
     }).superRefine((data, ctx) => {
         if (data.batches && data.batches.length > 0) {
             const totalBatchQty = data.batches.reduce((sum, b) => sum + b.quantity, 0);

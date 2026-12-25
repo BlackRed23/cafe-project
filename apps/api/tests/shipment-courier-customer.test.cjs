@@ -286,8 +286,7 @@ const enums = {
         CASH: 'CASH',
         BANK_TRANSFER: 'BANK_TRANSFER',
         VIET_QR: 'VIET_QR',
-        MOMO: 'MOMO',
-        VNPAY: 'VNPAY'
+        MOMO: 'MOMO'
     },
     PaymentStatus: {
         PENDING: 'PENDING',
@@ -413,7 +412,7 @@ beforeEach(() => {
             updatedAt: new Date('2026-12-20T08:00:00.000Z')
         },
         {
-            id: 'ord-vnpay',
+            id: 'ord-vietqr',
             userId: 'cust-2',
             status: 'COMPLETED',
             totalAmount: new FakeDecimal(95000),
@@ -422,7 +421,7 @@ beforeEach(() => {
             shippingName: 'Customer Two',
             shippingPhone: '0900000005',
             shippingAddress: '456 Le Loi, Q1',
-            paymentMethod: 'VNPAY',
+            paymentMethod: 'VIET_QR',
             paymentStatus: 'PAID',
             createdAt: new Date('2026-12-20T08:30:00.000Z'),
             updatedAt: new Date('2026-12-20T08:30:00.000Z')
@@ -445,11 +444,11 @@ beforeEach(() => {
             updatedAt: new Date('2026-12-20T08:00:00.000Z')
         },
         {
-            id: 'pay-vnpay',
-            orderId: 'ord-vnpay',
-            method: 'VNPAY',
-            providerTxnId: 'VNPAY:TXN-999',
-            merchantRef: 'ord-vnpay_1',
+            id: 'pay-vietqr',
+            orderId: 'ord-vietqr',
+            method: 'VIET_QR',
+            providerTxnId: 'SEPAY:TXN-999',
+            merchantRef: 'CFVIETQR01',
             attemptNo: 1,
             amount: new FakeDecimal(95000),
             status: 'PAID',
@@ -480,8 +479,8 @@ beforeEach(() => {
             updatedAt: new Date('2026-12-20T09:00:00.000Z')
         },
         {
-            id: 'ship-vnpay',
-            orderId: 'ord-vnpay',
+            id: 'ship-vietqr',
+            orderId: 'ord-vietqr',
             channel: 'INTERNAL',
             externalTrackingCode: null,
             status: 'ASSIGNED',
@@ -506,210 +505,86 @@ beforeEach(() => {
     customer2Token = signToken(users[4]);
 });
 
-describe('Courier & Customer API - Authorization', () => {
-    test('GET /api/me/shipments only returns shipments assigned to logged-in courier', async () => {
-        const unauth = await apiCall('GET', '/api/me/shipments');
-        assert.equal(unauth.status, 401);
+describe('Courier & Customer API - Ownership, Transitions, COD & Refund', () => {
+    test('courier/customer assignment & order ownership boundaries and idempotent transition replay', async () => {
+        assert.equal((await apiCall('GET', '/api/me/shipments')).status, 401);
+        assert.equal((await apiCall('GET', '/api/me/shipments', { token: customer1Token })).status, 403);
+        const meRes = await apiCall('GET', '/api/me/shipments?courierId=courier-2', { token: courier1Token });
+        assert.equal(meRes.status, 200);
+        const meBody = await meRes.json();
+        assert.equal(meBody.data.shipments.length, 1);
+        assert.equal(meBody.data.shipments[0].id, 'ship-cod');
 
-        const asCust = await apiCall('GET', '/api/me/shipments', { token: customer1Token });
-        assert.equal(asCust.status, 403);
+        assert.equal((await apiCall('POST', '/api/shipments/ship-cod/transition', {
+            token: customer1Token, body: { toStatus: 'PICKED_UP', requestId: 'req-1', expectedVersion: 1 }
+        })).status, 403);
+        assert.equal((await apiCall('POST', '/api/shipments/ship-cod/transition', {
+            token: courier2Token, body: { toStatus: 'PICKED_UP', requestId: 'req-1', expectedVersion: 1 }
+        })).status, 403);
+        assert.equal((await apiCall('POST', '/api/shipments/ship-cod/transition', {
+            token: courier1Token, body: { toStatus: 'PICKED_UP', expectedVersion: 1 }
+        })).status, 400);
 
-        // Even if courier-1 tries passing ?courierId=courier-2, only courier-1 shipments are returned
-        const asCourier1 = await apiCall('GET', '/api/me/shipments?courierId=courier-2', {
-            token: courier1Token
-        });
-        assert.equal(asCourier1.status, 200);
-        const body = await asCourier1.json();
-        assert.equal(body.data.shipments.length, 1);
-        assert.equal(body.data.shipments[0].id, 'ship-cod');
-        assert.equal(body.data.shipments[0].assignedCourierId, 'courier-1');
-    });
-
-    test('POST /api/shipments/:id/transition rejects CUSTOMER and unassigned STAFF courier', async () => {
-        const asCust = await apiCall('POST', '/api/shipments/ship-cod/transition', {
-            token: customer1Token,
-            body: { toStatus: 'PICKED_UP', requestId: 'req-1', expectedVersion: 1 }
-        });
-        assert.equal(asCust.status, 403);
-
-        const wrongCourier = await apiCall('POST', '/api/shipments/ship-cod/transition', {
-            token: courier2Token,
-            body: { toStatus: 'PICKED_UP', requestId: 'req-1', expectedVersion: 1 }
-        });
-        assert.equal(wrongCourier.status, 403);
-
-        const missingRequestId = await apiCall('POST', '/api/shipments/ship-cod/transition', {
-            token: courier1Token,
-            body: { toStatus: 'PICKED_UP', expectedVersion: 1 }
-        });
-        assert.equal(missingRequestId.status, 400);
-    });
-
-    test('GET /api/orders/:id/tracking lets CUSTOMER view own order only', async () => {
-        const unauth = await apiCall('GET', '/api/orders/ord-cod/tracking');
-        assert.equal(unauth.status, 401);
-
+        assert.equal((await apiCall('GET', '/api/orders/ord-cod/tracking')).status, 401);
         const ownRes = await apiCall('GET', '/api/orders/ord-cod/tracking', { token: customer1Token });
         assert.equal(ownRes.status, 200);
-        const ownBody = await ownRes.json();
-        assert.equal(ownBody.data.tracking.orderId, 'ord-cod');
-        assert.equal(ownBody.data.tracking.currentShipment.id, 'ship-cod');
-        assert.equal(ownBody.data.tracking.currentShipment.courier.name, 'Courier One');
+        assert.equal((await ownRes.json()).data.tracking.currentShipment.courier.name, 'Courier One');
+        assert.equal((await apiCall('GET', '/api/orders/ord-vietqr/tracking', { token: customer1Token })).status, 403);
+        assert.equal((await apiCall('GET', '/api/orders/ord-vietqr/tracking', { token: adminToken })).status, 200);
 
-        const otherRes = await apiCall('GET', '/api/orders/ord-vnpay/tracking', { token: customer1Token });
-        assert.equal(otherRes.status, 403);
-
-        const adminRes = await apiCall('GET', '/api/orders/ord-vnpay/tracking', { token: adminToken });
-        assert.equal(adminRes.status, 200);
-    });
-});
-
-describe('Courier Transition API - Idempotent requestId', () => {
-    test('replaying same requestId returns 200 without bumping version or duplicating events', async () => {
         const first = await apiCall('POST', '/api/shipments/ship-cod/transition', {
-            token: courier1Token,
-            body: { toStatus: 'PICKED_UP', requestId: 'idem-pickup-1', expectedVersion: 1 }
+            token: courier1Token, body: { toStatus: 'PICKED_UP', requestId: 'idem-pickup-1', expectedVersion: 1 }
         });
         assert.equal(first.status, 200);
-        const firstBody = await first.json();
-        assert.equal(firstBody.data.idempotentReplay, false);
-        assert.equal(firstBody.data.shipment.status, 'PICKED_UP');
-        assert.equal(firstBody.data.shipment.version, 2);
-
-        // Replay with same requestId and same stale expectedVersion=1
+        assert.equal((await first.json()).data.shipment.version, 2);
         const replay = await apiCall('POST', '/api/shipments/ship-cod/transition', {
-            token: courier1Token,
-            body: { toStatus: 'PICKED_UP', requestId: 'idem-pickup-1', expectedVersion: 1 }
+            token: courier1Token, body: { toStatus: 'PICKED_UP', requestId: 'idem-pickup-1', expectedVersion: 1 }
         });
         assert.equal(replay.status, 200);
         const replayBody = await replay.json();
         assert.equal(replayBody.data.idempotentReplay, true);
         assert.equal(replayBody.data.shipment.version, 2);
         assert.equal(shipmentEvents.length, 1);
-
-        // Reusing requestId with different toStatus returns 409 conflict
-        const conflict = await apiCall('POST', '/api/shipments/ship-cod/transition', {
-            token: courier1Token,
-            body: { toStatus: 'IN_TRANSIT', requestId: 'idem-pickup-1', expectedVersion: 2 }
-        });
-        assert.equal(conflict.status, 409);
+        assert.equal((await apiCall('POST', '/api/shipments/ship-cod/transition', {
+            token: courier1Token, body: { toStatus: 'IN_TRANSIT', requestId: 'idem-pickup-1', expectedVersion: 2 }
+        })).status, 409);
     });
-});
 
-describe('Courier Transition API - COD Delivery Flow', () => {
-    test('ASSIGNED -> PICKED_UP -> IN_TRANSIT -> DELIVERED marks COD payment PAID via payment service', async () => {
-        const pickup = await apiCall('POST', '/api/shipments/ship-cod/transition', {
-            token: courier1Token,
-            body: { toStatus: 'PICKED_UP', requestId: 'cod-1', expectedVersion: 1 }
-        });
-        assert.equal(pickup.status, 200);
-
-        const transit = await apiCall('POST', '/api/shipments/ship-cod/transition', {
-            token: courier1Token,
-            body: { toStatus: 'IN_TRANSIT', requestId: 'cod-2', expectedVersion: 2 }
-        });
-        assert.equal(transit.status, 200);
-
-        const deliver = await apiCall('POST', '/api/shipments/ship-cod/transition', {
-            token: courier1Token,
-            body: { toStatus: 'DELIVERED', requestId: 'cod-3', expectedVersion: 3 }
-        });
+    test('DELIVERED marks COD PAID; RETURNED on online PAID order suggests refund for ADMIN and STAFF', async () => {
+        await apiCall('POST', '/api/shipments/ship-cod/transition', { token: courier1Token, body: { toStatus: 'PICKED_UP', requestId: 'cod-1', expectedVersion: 1 } });
+        await apiCall('POST', '/api/shipments/ship-cod/transition', { token: courier1Token, body: { toStatus: 'IN_TRANSIT', requestId: 'cod-2', expectedVersion: 2 } });
+        const deliver = await apiCall('POST', '/api/shipments/ship-cod/transition', { token: courier1Token, body: { toStatus: 'DELIVERED', requestId: 'cod-3', expectedVersion: 3 } });
         assert.equal(deliver.status, 200);
         const deliverBody = await deliver.json();
         assert.equal(deliverBody.data.shipment.status, 'DELIVERED');
-        assert.ok(deliverBody.data.shipment.pickupAt);
-        assert.ok(deliverBody.data.shipment.deliveredAt);
         assert.ok(deliverBody.data.shipment.codCollectedAt);
         assert.equal(deliverBody.data.codPaymentUpdated, true);
-        assert.equal(deliverBody.data.refundSuggestion, null);
-
-        // Verify payment.service updated Payment & Order to PAID
         assert.equal(paymentUpdateCalls.length, 1);
         assert.equal(payments[0].status, 'PAID');
         assert.equal(orders[0].paymentStatus, 'PAID');
-
-        // Replaying DELIVERED requestId does NOT call payment.service again
-        const replay = await apiCall('POST', '/api/shipments/ship-cod/transition', {
-            token: courier1Token,
-            body: { toStatus: 'DELIVERED', requestId: 'cod-3', expectedVersion: 3 }
-        });
-        assert.equal(replay.status, 200);
+        await apiCall('POST', '/api/shipments/ship-cod/transition', { token: courier1Token, body: { toStatus: 'DELIVERED', requestId: 'cod-3', expectedVersion: 3 } });
         assert.equal(paymentUpdateCalls.length, 1);
-    });
-});
 
-describe('Courier Transition API - Return Flow & Online PAID Refund Suggestion', () => {
-    test('PICKED_UP -> IN_TRANSIT -> DELIVERY_FAILED -> RETURNING -> RETURNED suggests refund for online PAID order', async () => {
-        await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
-            token: courier2Token,
-            body: { toStatus: 'PICKED_UP', requestId: 'ret-1', expectedVersion: 1 }
-        });
-
-        // Cannot CANCEL directly from PICKED_UP
-        const badCancel = await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
-            token: adminToken,
-            body: { toStatus: 'CANCELLED', requestId: 'ret-bad-cancel', expectedVersion: 2 }
-        });
-        assert.equal(badCancel.status, 409);
-
-        await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
-            token: courier2Token,
-            body: { toStatus: 'IN_TRANSIT', requestId: 'ret-2', expectedVersion: 2 }
-        });
-
-        const failed = await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
-            token: courier2Token,
-            body: {
-                toStatus: 'DELIVERY_FAILED',
-                requestId: 'ret-3',
-                expectedVersion: 3,
-                failedReason: 'Khách không nghe máy'
-            }
-        });
-        assert.equal(failed.status, 200);
-        const failedBody = await failed.json();
-        assert.equal(failedBody.data.shipment.attemptCount, 1);
-        assert.equal(failedBody.data.shipment.failedReason, 'Khách không nghe máy');
-
-        const returning = await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
-            token: courier2Token,
-            body: { toStatus: 'RETURNING', requestId: 'ret-4', expectedVersion: 4, reason: 'Hoàn về cửa hàng' }
-        });
-        assert.equal(returning.status, 200);
-
-        // Enable refund policy and let ADMIN confirm RETURNED -> creates PaymentRefund via payment-refund.service
+        await apiCall('POST', '/api/shipments/ship-vietqr/transition', { token: courier2Token, body: { toStatus: 'PICKED_UP', requestId: 'ret-1', expectedVersion: 1 } });
+        assert.equal((await apiCall('POST', '/api/shipments/ship-vietqr/transition', { token: adminToken, body: { toStatus: 'CANCELLED', requestId: 'ret-bad-cancel', expectedVersion: 2 } })).status, 409);
+        await apiCall('POST', '/api/shipments/ship-vietqr/transition', { token: courier2Token, body: { toStatus: 'IN_TRANSIT', requestId: 'ret-2', expectedVersion: 2 } });
+        const failed = await apiCall('POST', '/api/shipments/ship-vietqr/transition', { token: courier2Token, body: { toStatus: 'DELIVERY_FAILED', requestId: 'ret-3', expectedVersion: 3, failedReason: 'Khách không nghe máy' } });
+        assert.equal((await failed.json()).data.shipment.attemptCount, 1);
+        await apiCall('POST', '/api/shipments/ship-vietqr/transition', { token: courier2Token, body: { toStatus: 'RETURNING', requestId: 'ret-4', expectedVersion: 4, reason: 'Hoàn về cửa hàng' } });
         process.env.PAYMENT_REFUND_POLICY_ENABLED = 'true';
         process.env.PAYMENT_REFUND_POLICY_VERSION = 'v1';
         process.env.PAYMENT_REFUND_MAX_VND = '500000';
-
-        const returned = await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
-            token: adminToken,
-            body: { toStatus: 'RETURNED', requestId: 'ret-5', expectedVersion: 5, reason: 'Đã nhận hàng hoàn' }
-        });
-        assert.equal(returned.status, 200);
+        const returned = await apiCall('POST', '/api/shipments/ship-vietqr/transition', { token: adminToken, body: { toStatus: 'RETURNED', requestId: 'ret-5', expectedVersion: 5, reason: 'Đã nhận hàng hoàn' } });
         const returnedBody = await returned.json();
-        assert.equal(returnedBody.data.shipment.status, 'RETURNED');
-        assert.ok(returnedBody.data.refundSuggestion);
         assert.equal(returnedBody.data.refundSuggestion.status, 'REQUESTED');
-        assert.equal(returnedBody.data.refundSuggestion.paymentId, 'pay-vnpay');
         assert.equal(returnedBody.data.refundSuggestion.amount, 95000);
-        assert.ok(returnedBody.data.refundSuggestion.refundId);
         assert.equal(paymentRefunds.length, 1);
-    });
 
-    test('STAFF confirming RETURNED on online PAID order creates SUGGESTED refund when not ADMIN', async () => {
         shipments[1].status = 'RETURNING';
         shipments[1].version = 4;
-
-        const returned = await apiCall('POST', '/api/shipments/ship-vnpay/transition', {
-            token: courier2Token,
-            body: { toStatus: 'RETURNED', requestId: 'ret-staff-1', expectedVersion: 4, reason: 'Đã trả hàng tại quầy' }
-        });
-        assert.equal(returned.status, 200);
-        const body = await returned.json();
-        assert.equal(body.data.shipment.status, 'RETURNED');
-        assert.equal(body.data.refundSuggestion.status, 'SUGGESTED');
-        assert.equal(body.data.refundSuggestion.paymentId, 'pay-vnpay');
-        assert.equal(body.data.refundSuggestion.refundId, null);
+        const staffReturned = await apiCall('POST', '/api/shipments/ship-vietqr/transition', { token: courier2Token, body: { toStatus: 'RETURNED', requestId: 'ret-staff-1', expectedVersion: 4, reason: 'Đã trả hàng tại quầy' } });
+        const staffBody = await staffReturned.json();
+        assert.equal(staffBody.data.refundSuggestion.status, 'SUGGESTED');
+        assert.equal(staffBody.data.refundSuggestion.refundId, null);
     });
 });

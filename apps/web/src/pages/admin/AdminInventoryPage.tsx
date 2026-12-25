@@ -1,13 +1,13 @@
 import { schedulePageLoad } from "../../utils/schedulePageLoad";
 import { AdjustmentBatchSelect } from "../../features/inventory/AdjustmentBatchSelect";
 import { eligibleAdjustmentBatches } from "../../features/inventory/eligibleAdjustmentBatches";
+import { lotNeedsExpiryAttention, lotImportExpiryError, minReceiptDay, receiptExpiry } from "../../features/inventory/lotFeedback";
 import React, { useState, useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { inventoryApi } from "../../api/inventory.api";
 import { ingredientsApi } from "../../api/ingredients.api";
 import type { Ingredient } from "../../types/ingredient.types";
 import { InventoryAnalysisPanel } from "../../features/inventory/InventoryAnalysisPanel";
-import { AgentDemandAnalysisPanel } from "../../features/agent/AgentDemandAnalysisPanel";
 import { StockReconciliation } from "../../features/inventory/StockReconciliation";
 import { AdminStocktakesPage } from "./AdminStocktakesPage";
 import "../../features/agent/agent-workspace.css";
@@ -28,11 +28,94 @@ import { useToast } from "../../contexts/ToastContext";
 
 type InventoryTab = "ALL" | "LOW_STOCK" | "WARNING" | "EXPIRING_SOON";
 
-export const AdminInventoryPage: React.FC = () => <LegacyAdminInventoryPage />;
+type ImportIntentRecord = {
+  userId: string;
+  inventoryId: string;
+  productName: string;
+  unit: string;
+  hadUnknownAttempt: boolean;
+  status: "SUBMITTING" | "UNKNOWN" | "CONFLICT";
+  formSnapshot: {
+    inputValue: number;
+    inputNote: string;
+    batchCode: string;
+    expirationDate: string;
+    receiptCost: string;
+    costMode: "unitCost" | "totalCost";
+    importMode: "internal" | "supplier";
+  };
+  supplierSummary: {
+    purchaseQuantity: number;
+    purchaseUnit: string;
+    finalQuantity: number;
+    inventoryUnit: string;
+  } | null;
+  payload: Parameters<typeof inventoryApi.importInventory>[0];
+};
+
+const getImportStorageKey = (uid: string) => `cafe.inventory.import-intent.v1:${uid}`;
+
+const loadPersistedImportIntent = (uid: string, isStaffRole: boolean): { record: ImportIntentRecord | null; degraded: boolean } => {
+  if (!uid || isStaffRole || typeof window === "undefined") return { record: null, degraded: false };
+  try {
+    const raw = window.sessionStorage.getItem(getImportStorageKey(uid));
+    if (!raw) return { record: null, degraded: false };
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") {
+      window.sessionStorage.removeItem(getImportStorageKey(uid));
+      return { record: null, degraded: false };
+    }
+    const candidate = parsed as Partial<ImportIntentRecord>;
+    if (
+      candidate.userId !== uid ||
+      !candidate.payload ||
+      typeof candidate.payload.requestId !== "string" ||
+      !candidate.payload.requestId.trim() ||
+      typeof candidate.payload.productId !== "string" ||
+      typeof candidate.payload.expirationDate !== "string" ||
+      typeof candidate.inventoryId !== "string" ||
+      !candidate.formSnapshot
+    ) {
+      window.sessionStorage.removeItem(getImportStorageKey(uid));
+      return { record: null, degraded: false };
+    }
+    const restoredStatus: "UNKNOWN" | "CONFLICT" = candidate.status === "CONFLICT" ? "CONFLICT" : "UNKNOWN";
+    const record: ImportIntentRecord = {
+      userId: uid,
+      inventoryId: candidate.inventoryId,
+      productName: typeof candidate.productName === "string" && candidate.productName ? candidate.productName : "Sản phẩm",
+      unit: typeof candidate.unit === "string" && candidate.unit ? candidate.unit : "đơn vị",
+      hadUnknownAttempt: true,
+      status: restoredStatus,
+      formSnapshot: {
+        inputValue: Number(candidate.formSnapshot.inputValue) || 0,
+        inputNote: typeof candidate.formSnapshot.inputNote === "string" ? candidate.formSnapshot.inputNote : "",
+        batchCode: typeof candidate.formSnapshot.batchCode === "string" ? candidate.formSnapshot.batchCode : "",
+        expirationDate: typeof candidate.formSnapshot.expirationDate === "string" ? candidate.formSnapshot.expirationDate : "",
+        receiptCost: typeof candidate.formSnapshot.receiptCost === "string" ? candidate.formSnapshot.receiptCost : "",
+        costMode: candidate.formSnapshot.costMode === "unitCost" ? "unitCost" : "totalCost",
+        importMode: candidate.formSnapshot.importMode === "supplier" ? "supplier" : "internal",
+      },
+      supplierSummary: candidate.supplierSummary ?? null,
+      payload: candidate.payload,
+    };
+    window.sessionStorage.setItem(getImportStorageKey(uid), JSON.stringify(record));
+    return { record, degraded: false };
+  } catch {
+    return { record: null, degraded: true };
+  }
+};
+
+export const AdminInventoryPage: React.FC = () => {
+  const { user } = useAuth();
+  return <LegacyAdminInventoryPage key={user?.id ?? "guest"} />;
+};
 
 const LegacyAdminInventoryPage: React.FC = () => {
   const navigate = useNavigate();
-  const { isAdmin, isStaff } = useAuth();
+  const { user, isAdmin, isStaff } = useAuth();
+  const currentUserId = user?.id ?? "";
+  const [initialRestored] = useState(() => loadPersistedImportIntent(currentUserId, isStaff));
   const [inventories, setInventories] = useState<Inventory[]>([]);
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab");
@@ -42,9 +125,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
       ? "RECONCILE"
       : tab === "stocktake-history"
         ? "HISTORY"
-        : isAdmin && (tab === "demand-analysis" || tab === "analysis")
-          ? "DEMAND_ANALYSIS"
-          : "PACKAGED";
+        : "PACKAGED";
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [preparedLoading, setPreparedLoading] = useState(true);
   const [preparedError, setPreparedError] = useState<string | null>(null);
@@ -55,16 +136,48 @@ const LegacyAdminInventoryPage: React.FC = () => {
 
   const [activeInventoryTab, setActiveInventoryTab] = useState<InventoryTab>("ALL");
 
-  const [selectedInventory, setSelectedInventory] = useState<Inventory | null>(null);
-  const [modalType, setModalType] = useState<"import" | "adjust" | "threshold" | "create_pr" | null>(null);
+  const [selectedInventory, setSelectedInventory] = useState<Inventory | null>(() =>
+    initialRestored.record
+      ? {
+          id: initialRestored.record.inventoryId,
+          productId: initialRestored.record.payload.productId,
+          quantity: 0,
+          unit: initialRestored.record.unit,
+          product: {
+            id: initialRestored.record.payload.productId,
+            name: initialRestored.record.productName,
+            unit: initialRestored.record.unit,
+          },
+        }
+      : null
+  );
+  const [modalType, setModalType] = useState<"import" | "adjust" | "threshold" | "create_pr" | null>(() =>
+    initialRestored.record ? "import" : null
+  );
   const [prQuantity, setPrQuantity] = useState<number>(0);
   const [prSupplierId, setPrSupplierId] = useState<string>("");
-  const [inputValue, setInputValue] = useState<number>(0);
-  const [inputNote, setInputNote] = useState("");
+  const [inputValue, setInputValue] = useState<number>(() => initialRestored.record?.formSnapshot.inputValue ?? 0);
+  const [inputNote, setInputNote] = useState(() => initialRestored.record?.formSnapshot.inputNote ?? "");
   const [adjustmentBatchId, setAdjustmentBatchId] = useState("");
-  const [batchCode, setBatchCode] = useState("");
-  const [expirationDate, setExpirationDate] = useState("");
-  const [importMode, setImportMode] = useState<"internal" | "supplier">("internal");
+  const [batchCode, setBatchCode] = useState(() => initialRestored.record?.formSnapshot.batchCode ?? "");
+  const [expirationDate, setExpirationDate] = useState(() => initialRestored.record?.formSnapshot.expirationDate ?? "");
+  const [receiptCost, setReceiptCost] = useState(() => initialRestored.record?.formSnapshot.receiptCost ?? "");
+  const [costMode, setCostMode] = useState<"unitCost" | "totalCost">(() => initialRestored.record?.formSnapshot.costMode ?? "totalCost");
+  const [importUncertain, setImportUncertain] = useState(() => Boolean(initialRestored.record));
+  const [activeImportRequestId, setActiveImportRequestId] = useState(() => initialRestored.record?.payload.requestId ?? "");
+  const [importStatus, setImportStatus] = useState<"IDLE" | "SUBMITTING" | "UNKNOWN" | "CONFLICT">(() =>
+    initialRestored.record ? initialRestored.record.status : "IDLE"
+  );
+  const [importPersistenceDegraded, setImportPersistenceDegraded] = useState(() => initialRestored.degraded);
+  const [reconcileHint, setReconcileHint] = useState<string | null>(() =>
+    initialRestored.record
+      ? "Đã khôi phục giao dịch nhập kho chưa xác định kết quả từ phiên trước. Hệ thống không tự gửi lại; vui lòng đối soát hoặc thử lại cùng mã yêu cầu."
+      : null
+  );
+  const [verifiedNotCommittedRequestId, setVerifiedNotCommittedRequestId] = useState<string | null>(null);
+  const importLock = React.useRef(false);
+  const importIntent = React.useRef<ImportIntentRecord | null>(initialRestored.record);
+  const [importMode, setImportMode] = useState<"internal" | "supplier">(() => initialRestored.record?.formSnapshot.importMode ?? "internal");
   const [supplierProducts, setSupplierProducts] = useState<SupplierProduct[]>([]);
   const [modalLoading, setModalLoading] = useState(false);
   const [thresholdSuggestion, setThresholdSuggestion] = useState<Awaited<ReturnType<typeof inventoryApi.getThresholdSuggestion>> | null>(null);
@@ -74,15 +187,60 @@ const LegacyAdminInventoryPage: React.FC = () => {
 
 
 
-  const fetchInventories = async () => {
+  const persistImportIntent = (record: ImportIntentRecord) => {
+    if (!record.userId) return;
     try {
-      setIsLoading(true);
+      window.sessionStorage.setItem(getImportStorageKey(record.userId), JSON.stringify(record));
+      setImportPersistenceDegraded(false);
+    } catch {
+      setImportPersistenceDegraded(true);
+    }
+  };
+
+  const clearPersistedImportIntent = (uid: string) => {
+    if (!uid) return;
+    try {
+      window.sessionStorage.removeItem(getImportStorageKey(uid));
+    } catch {
+      /* Ignore storage removal errors */
+    }
+  };
+
+  const clearActiveImportIntent = (uid = importIntent.current?.userId || currentUserId) => {
+    clearPersistedImportIntent(uid);
+    importIntent.current = null;
+    setImportUncertain(false);
+    setActiveImportRequestId("");
+    setImportStatus("IDLE");
+    setReconcileHint(null);
+    setVerifiedNotCommittedRequestId(null);
+  };
+
+  const fetchInventories = async (options?: { silent?: boolean; throwOnError?: boolean }) => {
+    try {
+      if (!options?.silent) setIsLoading(true);
       const data = await inventoryApi.getInventories();
       setInventories(data);
-    } catch {
-      setError("Không thể tải thông tin tồn kho.");
+      const pending = importIntent.current;
+      if (pending) {
+        const matched = data.find(
+          (inv) => inv.id === pending.inventoryId || inv.inventoryId === pending.inventoryId || inv.productId === pending.payload.productId
+        );
+        if (matched) setSelectedInventory(matched);
+      } else {
+        setSelectedInventory((prev) => {
+          if (!prev) return null;
+          return data.find((inv) => inv.id === prev.id || inv.productId === prev.productId) ?? prev;
+        });
+      }
+      if (!options?.silent) setError(null);
+      return data;
+    } catch (err) {
+      if (!options?.silent) setError("Không thể tải thông tin tồn kho.");
+      if (options?.throwOnError) throw err;
+      return null;
     } finally {
-      setIsLoading(false);
+      if (!options?.silent) setIsLoading(false);
     }
   };
 
@@ -99,9 +257,9 @@ const LegacyAdminInventoryPage: React.FC = () => {
   }, [isStaff]);
 
   useEffect(() => {
-    const cleanup = schedulePageLoad(fetchInventories);
+    const cleanup = schedulePageLoad(() => { void fetchInventories(); });
     const handleInventoryUpdated = () => {
-      void fetchInventories();
+      void fetchInventories({ silent: true });
       setPreparedRefreshKey((prev) => prev + 1);
     };
     window.addEventListener("inventory-updated", handleInventoryUpdated);
@@ -216,10 +374,40 @@ const LegacyAdminInventoryPage: React.FC = () => {
   };
 
   const handleOpenModal = async (inv: Inventory, type: "import" | "adjust" | "threshold" | "create_pr") => {
+    if (importLock.current) return;
+    if (importIntent.current && importIntent.current.userId === currentUserId) {
+      const matched = inventories.find(
+        (item) => item.id === importIntent.current?.inventoryId || item.productId === importIntent.current?.payload.productId
+      );
+      setSelectedInventory(matched ?? inv);
+      setModalType("import");
+      setImportUncertain(true);
+      setActiveImportRequestId(importIntent.current.payload.requestId);
+      setInputValue(importIntent.current.formSnapshot.inputValue);
+      setInputNote(importIntent.current.formSnapshot.inputNote);
+      setBatchCode(importIntent.current.formSnapshot.batchCode);
+      setExpirationDate(importIntent.current.formSnapshot.expirationDate);
+      setReceiptCost(importIntent.current.formSnapshot.receiptCost);
+      setCostMode(importIntent.current.formSnapshot.costMode);
+      setImportMode(importIntent.current.formSnapshot.importMode);
+      if (type !== "import" || inv.productId !== importIntent.current.payload.productId) {
+        globalToast.warning("Đang có giao dịch nhập kho chưa xác định kết quả. Vui lòng hoàn tất đối soát trước khi mở thao tác mới.");
+      }
+      return;
+    }
     setSelectedInventory(inv);
     setModalType(type);
     setInputValue(type === "threshold" ? (inv.minThreshold ?? inv.min_threshold ?? 0) : type === "adjust" ? inv.quantity : 0);
     setInputNote("");
+    if (type === "import") {
+      setBatchCode("");
+      setExpirationDate("");
+      setReceiptCost("");
+      setCostMode("totalCost");
+      setImportMode("internal");
+      setReconcileHint(null);
+      setVerifiedNotCommittedRequestId(null);
+    }
     
     if (type === "create_pr") {
       const sps = supplierProducts.filter(sp => sp.productId === inv.productId);
@@ -251,7 +439,8 @@ const LegacyAdminInventoryPage: React.FC = () => {
 
 
 
-  const handleCloseModal = () => {
+  const forceCloseAndResetModal = () => {
+    clearActiveImportIntent();
     setSelectedInventory(null);
     setModalType(null);
     setAdjustmentBatchId("");
@@ -259,10 +448,106 @@ const LegacyAdminInventoryPage: React.FC = () => {
     setInputNote("");
     setBatchCode("");
     setExpirationDate("");
+    setReceiptCost("");
+    setCostMode("totalCost");
     setPrQuantity(0);
     setPrSupplierId("");
     setImportMode("internal");
     setThresholdSuggestion(null);
+  };
+
+  const handleCloseModal = () => {
+    if (importLock.current) return;
+    if (modalType === "import" && (importUncertain || importIntent.current)) return;
+    forceCloseAndResetModal();
+  };
+
+  const handleReconcilePendingImport = async () => {
+    const pending = importIntent.current;
+    if (!pending || importLock.current) return;
+    importLock.current = true;
+    setModalLoading(true);
+    try {
+      const [latestInventories, transactions] = await Promise.all([
+        fetchInventories({ silent: true, throwOnError: true }),
+        inventoryApi.getInventoryTransactions(),
+      ]);
+      const matchedTx = transactions.find(
+        (tx) =>
+          tx.referenceType === "InventoryImport" &&
+          tx.referenceId === pending.payload.requestId &&
+          (tx.productId === pending.payload.productId || tx.product_id === pending.payload.productId)
+      );
+      if (matchedTx) {
+        clearActiveImportIntent(pending.userId);
+        setSelectedInventory(null);
+        setModalType(null);
+        setInputValue(0);
+        setInputNote("");
+        setBatchCode("");
+        setExpirationDate("");
+        setReceiptCost("");
+        setCostMode("totalCost");
+        setImportMode("internal");
+        window.dispatchEvent(new CustomEvent("refresh-notifications"));
+        window.dispatchEvent(new CustomEvent("inventory-updated"));
+        globalToast.success(
+          `Đối soát xác nhận phiếu nhập (mã ${pending.payload.requestId.slice(0, 8)}...${matchedTx.batchCode ? `, lô ${matchedTx.batchCode}` : ""}) đã được ghi nhận. Không gửi lại để tránh trùng.`
+        );
+        return;
+      }
+
+      const refreshedTarget = latestInventories?.find(
+        (inv) => inv.id === pending.inventoryId || inv.productId === pending.payload.productId
+      );
+      const requestedBatchCode = pending.payload.batchCode?.trim();
+      const conflictingBatch = requestedBatchCode
+        ? refreshedTarget?.batches?.find((b) => b.batchCode === requestedBatchCode)
+        : undefined;
+
+      if (conflictingBatch) {
+        const nextConflictRecord: NonNullable<typeof importIntent.current> = {
+          ...pending,
+          status: "CONFLICT",
+        };
+        importIntent.current = nextConflictRecord;
+        persistImportIntent(nextConflictRecord);
+        setImportStatus("CONFLICT");
+        setVerifiedNotCommittedRequestId(pending.payload.requestId);
+        setReconcileHint(
+          `Lịch sử kho không có giao dịch mang mã yêu cầu ${pending.payload.requestId}, nhưng mã lô "${requestedBatchCode}" đã tồn tại ở giao dịch khác (tồn lô: ${conflictingBatch.quantity}). Giao dịch đang giữ chưa được ghi nhận; bạn có thể mở khóa để đổi mã lô và tạo mã yêu cầu mới.`
+        );
+        globalToast.warning("Đối soát phát hiện mã lô bị trùng với giao dịch khác và mã yêu cầu này chưa được ghi nhận.");
+        return;
+      }
+
+      setVerifiedNotCommittedRequestId(pending.payload.requestId);
+      if (pending.status === "CONFLICT") {
+        setReconcileHint(
+          `Lịch sử giao dịch kho đã tải thành công (${transactions.length} bản ghi) và xác nhận mã yêu cầu ${pending.payload.requestId} không được ghi nhận cho phiếu này (xung đột HTTP 409). Bạn có thể bấm mở phiên mới bên dưới để chỉnh sửa dữ liệu.`
+        );
+      } else {
+        setReconcileHint(
+          `Đã đối soát ${transactions.length} bản ghi lịch sử giao dịch kho: chưa thấy mã yêu cầu ${pending.payload.requestId} được ghi nhận. Phiên vẫn được giữ nguyên; bạn có thể bấm "Thử lại cùng mã nhập kho" để hoàn tất an toàn hoặc xác nhận hủy để tạo mã mới.`
+        );
+      }
+      globalToast.info("Đã đối soát lịch sử giao dịch kho: chưa thấy giao dịch này được ghi nhận.");
+    } catch (err) {
+      setVerifiedNotCommittedRequestId(null);
+      setReconcileHint("Không thể tải lịch sử giao dịch kho để xác minh. Hệ thống tiếp tục giữ nguyên mã yêu cầu để bảo vệ dữ liệu.");
+      globalToast.error(getErrorMessage(err) || "Chưa tải được lịch sử giao dịch kho để đối soát.");
+    } finally {
+      importLock.current = false;
+      setModalLoading(false);
+    }
+  };
+
+  const handleReleaseVerifiedNotCommitted = () => {
+    const pending = importIntent.current;
+    if (!pending || importLock.current) return;
+    if (verifiedNotCommittedRequestId !== pending.payload.requestId) return;
+    clearActiveImportIntent(pending.userId);
+    globalToast.info("Đã kết thúc mã yêu cầu cũ sau khi đối soát lịch sử xác nhận chưa ghi nhận. Bạn có thể sửa dữ liệu và gửi với mã mới.");
   };
 
   const handleSaveSuggestedThreshold = async () => {
@@ -287,7 +572,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
     e.preventDefault();
     if (!selectedInventory) return;
 
-    if (modalType === "import" && inputValue <= 0) {
+    if (modalType === "import" && !importIntent.current && inputValue <= 0) {
       globalToast.error("Số lượng nhập thêm phải lớn hơn 0");
       return;
     }
@@ -343,55 +628,202 @@ const LegacyAdminInventoryPage: React.FC = () => {
       return;
     }
 
-    setModalLoading(true);
+    if (modalType === "import") {
+      if (importLock.current) return;
+      importLock.current = true;
+      setModalLoading(true);
+      try {
+        const wasRetry = Boolean(importIntent.current);
+        let currentRecord = importIntent.current;
 
-    try {
-      if (modalType === "import") {
-        const supplierProduct = supplierProducts.find(sp => sp.productId === selectedInventory.productId);
-        const hasSupplierConversion = Boolean(
-          supplierProduct?.purchaseUnit &&
-          supplierProduct?.conversionQuantity &&
-          supplierProduct?.conversionTargetUnit
-        );
-        const conversionWarning = hasSupplierConversion && supplierProduct?.conversionTargetUnit !== selectedInventory.product?.unit;
-        const isSupplierMode = importMode === "supplier" && hasSupplierConversion && !conversionWarning;
-        const finalQuantity = isSupplierMode ? inputValue * (supplierProduct!.conversionQuantity || 1) : inputValue;
-
-        if (inputValue <= 0) {
-          globalToast.error(isSupplierMode ? "Số lượng nhập theo NCC phải lớn hơn 0" : "Số lượng nhập thêm phải lớn hơn 0");
-          setModalLoading(false);
+        if (currentRecord && currentRecord.userId && currentUserId && currentRecord.userId !== currentUserId) {
+          importIntent.current = null;
+          setImportUncertain(false);
+          setActiveImportRequestId("");
+          setImportStatus("IDLE");
+          globalToast.error("Phiên tài khoản đã thay đổi. Không sử dụng lại mã yêu cầu của tài khoản khác.");
           return;
         }
 
-        if (!expirationDate) {
-          globalToast.error("Vui lòng nhập ngày hết hạn");
-          setModalLoading(false);
+        if (currentRecord && currentRecord.status === "CONFLICT") {
+          globalToast.warning("Giao dịch đang ở trạng thái xung đột (HTTP 409). Vui lòng bấm Đối soát lịch sử giao dịch kho thay vì gửi lặp.");
           return;
         }
 
-        const res = await inventoryApi.importInventory({
-          productId: selectedInventory.productId,
-          quantity: finalQuantity,
-          note: inputNote.trim() || undefined,
-          batchCode: batchCode.trim() || undefined,
-          expirationDate,
-        });
+        if (!currentRecord) {
+          const supplierProduct = supplierProducts.find((sp) => sp.productId === selectedInventory.productId);
+          const hasSupplierConversion = Boolean(
+            supplierProduct?.purchaseUnit &&
+            supplierProduct?.conversionQuantity &&
+            supplierProduct?.conversionTargetUnit
+          );
+          const inventoryUnit = selectedInventory.unit || selectedInventory.product?.unit || "đơn vị";
+          const conversionWarning = hasSupplierConversion && supplierProduct?.conversionTargetUnit !== inventoryUnit;
+          const isSupplierMode = importMode === "supplier" && hasSupplierConversion && !conversionWarning;
+          if (importMode === "supplier" && !isSupplierMode) {
+            globalToast.error("Quy cách nhập đã thay đổi. Chọn lại đơn vị nhập kho.");
+            return;
+          }
+          const finalQuantity = isSupplierMode ? inputValue * supplierProduct!.conversionQuantity! : inputValue;
+
+          if (!Number.isSafeInteger(finalQuantity) || finalQuantity <= 0 || finalQuantity > 2147483647) {
+            globalToast.error("Số lượng tồn sau quy đổi phải là số nguyên dương.");
+            return;
+          }
+          const expiryError = lotImportExpiryError({}, expirationDate);
+          if (!expirationDate || expiryError) {
+            globalToast.error(expiryError || "Vui lòng nhập ngày hết hạn");
+            return;
+          }
+          const numericCost = Number(receiptCost);
+          if (!receiptCost.trim() || !Number.isFinite(numericCost) || numericCost < 0) {
+            globalToast.error("Vui lòng nhập chi phí hợp lệ.");
+            return;
+          }
+          if (costMode === "unitCost" && !/^\d{1,14}(?:\.\d{1,4})?$/.test(String(numericCost))) {
+            globalToast.error("Đơn giá tối đa 14 chữ số nguyên và 4 chữ số thập phân.");
+            return;
+          }
+          if (costMode === "totalCost" && !/^\d{1,12}(?:\.\d{1,2})?$/.test(String(numericCost))) {
+            globalToast.error("Tổng tiền tối đa 12 chữ số nguyên và 2 chữ số thập phân.");
+            return;
+          }
+
+          const generatedRequestId = crypto.randomUUID();
+          const frozenPayload: Parameters<typeof inventoryApi.importInventory>[0] = {
+            productId: selectedInventory.productId,
+            requestId: generatedRequestId,
+            ...(isSupplierMode ? { purchaseQuantity: inputValue, supplierId: supplierProduct!.supplierId } : { quantity: finalQuantity }),
+            ...(costMode === "unitCost" ? { unitCost: numericCost } : { totalCost: numericCost }),
+            note: inputNote.trim() || undefined,
+            batchCode: batchCode.trim() || undefined,
+            expirationDate: receiptExpiry(expirationDate),
+          };
+          currentRecord = {
+            userId: currentUserId,
+            inventoryId: selectedInventory.inventoryId ?? selectedInventory.id,
+            productName: selectedInventory.product?.name || selectedInventory.productName || "Sản phẩm",
+            unit: inventoryUnit,
+            hadUnknownAttempt: false,
+            status: "SUBMITTING",
+            formSnapshot: {
+              inputValue,
+              inputNote,
+              batchCode,
+              expirationDate,
+              receiptCost,
+              costMode,
+              importMode,
+            },
+            supplierSummary: isSupplierMode
+              ? {
+                  purchaseQuantity: inputValue,
+                  purchaseUnit: supplierProduct!.purchaseUnit!,
+                  finalQuantity,
+                  inventoryUnit,
+                }
+              : null,
+            payload: frozenPayload,
+          };
+          importIntent.current = currentRecord;
+          setActiveImportRequestId(generatedRequestId);
+          setImportStatus("SUBMITTING");
+          setReconcileHint(null);
+          setVerifiedNotCommittedRequestId(null);
+          persistImportIntent(currentRecord);
+        } else {
+          setImportStatus("SUBMITTING");
+          setVerifiedNotCommittedRequestId(null);
+        }
+
+        const res = await inventoryApi.importInventory(currentRecord.payload);
         const minThreshold = res.minThreshold ?? res.min_threshold ?? 0;
         const warning = res.warnings?.[0]?.message;
+        const frozenSummary = currentRecord.supplierSummary;
 
-        let successMessage = "Nhập kho thành công.";
-        if (isSupplierMode) {
-          successMessage = `Đã nhập ${inputValue} ${supplierProduct!.purchaseUnit}, quy đổi thành ${finalQuantity} ${selectedInventory.product?.unit || "đơn vị"}.`;
+        // CONFIRMED_SUCCESS: release intent and close modal immediately before refreshing UI
+        forceCloseAndResetModal();
+        setInventories((prev) =>
+          prev.map((item) =>
+            item.id === res.inventory.id || item.productId === res.inventory.productId
+              ? { ...item, ...res.inventory, product: res.inventory.product ?? item.product }
+              : item
+          )
+        );
+
+        let successMessage = "Đã xác nhận phiếu nhập kho.";
+        if (frozenSummary) {
+          successMessage = `Đã nhập ${frozenSummary.purchaseQuantity} ${frozenSummary.purchaseUnit}, quy đổi thành ${frozenSummary.finalQuantity} ${frozenSummary.inventoryUnit}.`;
         } else if (res.message) {
           successMessage = res.message;
         }
 
-        if (res.quantity <= minThreshold) {
+        if (wasRetry) {
+          globalToast.success("Đã xác nhận phiếu nhập kho theo mã yêu cầu cũ.");
+          if (warning) globalToast.warning(warning);
+        } else if (res.quantity <= minThreshold) {
           globalToast.warning(warning || "Nhập kho thành công nhưng số lượng sau nhập vẫn thấp hơn ngưỡng tối thiểu.");
         } else {
           globalToast.success(successMessage);
         }
-      } else if (modalType === "adjust") {
+
+        window.dispatchEvent(new CustomEvent("refresh-notifications"));
+        window.dispatchEvent(new CustomEvent("inventory-updated"));
+        try {
+          await fetchInventories({ silent: true, throwOnError: true });
+        } catch {
+          globalToast.warning("Nhập kho đã thành công nhưng chưa tải lại được danh sách mới nhất. Vui lòng tải lại trang.");
+        }
+      } catch (err) {
+        const msg = getErrorMessage(err);
+        const status = (err as { response?: { status?: number } })?.response?.status;
+        const active = importIntent.current;
+        const isFirstAttemptDefiniteNotCommitted =
+          Boolean(active && !active.hadUnknownAttempt) &&
+          typeof status === "number" &&
+          status >= 400 &&
+          status < 500 &&
+          status !== 408 &&
+          status !== 409 &&
+          status !== 429;
+
+        if (isFirstAttemptDefiniteNotCommitted && active) {
+          // CONFIRMED_NOT_COMMITTED on first attempt only
+          clearActiveImportIntent(active.userId);
+        } else if (active) {
+          // UNKNOWN or HTTP 409 (or 4xx after a prior UNKNOWN attempt — H09/RID-09)
+          const nextStatus: "UNKNOWN" | "CONFLICT" = status === 409 ? "CONFLICT" : "UNKNOWN";
+          const updatedRecord: NonNullable<typeof importIntent.current> = {
+            ...active,
+            hadUnknownAttempt: true,
+            status: nextStatus,
+          };
+          importIntent.current = updatedRecord;
+          persistImportIntent(updatedRecord);
+          setActiveImportRequestId(updatedRecord.payload.requestId);
+          setImportStatus(nextStatus);
+          setImportUncertain(true);
+          if (status === 409) {
+            setReconcileHint(
+              "Máy chủ trả về xung đột (HTTP 409 — mã yêu cầu hoặc mã lô bị xung đột). Hệ thống giữ nguyên thông tin và tạm khóa gửi lặp; hãy bấm \"Đối soát lịch sử giao dịch kho\" để xác minh kết quả thực tế."
+            );
+          } else if (active.hadUnknownAttempt && status && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+            setReconcileHint(
+              `Lần gửi lại nhận mã HTTP ${status}, nhưng giao dịch trước đó đã ở trạng thái chưa rõ kết quả nên lỗi này không chứng minh lần đầu chưa ghi nhận. Hãy bấm "Đối soát lịch sử giao dịch kho" để kiểm tra.`
+            );
+          }
+        }
+        globalToast.error(msg || "Không thể nhập kho, vui lòng thử lại.");
+      } finally {
+        importLock.current = false;
+        setModalLoading(false);
+      }
+      return;
+    }
+
+    setModalLoading(true);
+    try {
+      if (modalType === "adjust") {
         const batch = eligibleAdjustmentBatches(selectedInventory).find(item => item.id === adjustmentBatchId);
         if (!batch) throw new Error("Vui lòng chọn lô còn hạn để điều chỉnh.");
         if (!Number.isInteger(inputValue) || inputValue < 0) throw new Error("Số lượng thực tế của lô phải là số nguyên không âm.");
@@ -399,7 +831,6 @@ const LegacyAdminInventoryPage: React.FC = () => {
         if (diff === 0) {
           globalToast.success("Điều chỉnh tồn kho thành công.");
           handleCloseModal();
-          setModalLoading(false);
           return;
         }
         const res = await inventoryApi.adjustInventory({
@@ -424,14 +855,12 @@ const LegacyAdminInventoryPage: React.FC = () => {
           globalToast.success(res.message || "Cập nhật ngưỡng tồn kho thành công.");
         }
       }
-      await fetchInventories();
       handleCloseModal();
       window.dispatchEvent(new CustomEvent("refresh-notifications"));
+      await fetchInventories({ silent: true });
     } catch (err) {
       const msg = getErrorMessage(err);
-      if (modalType === "import") {
-        globalToast.error(msg || "Không thể nhập kho, vui lòng thử lại.");
-      } else if (modalType === "adjust") {
+      if (modalType === "adjust") {
         globalToast.error(msg || "Không thể điều chỉnh tồn kho, vui lòng thử lại.");
       } else {
         globalToast.error(msg || "Không thể cập nhật ngưỡng, vui lòng thử lại.");
@@ -459,11 +888,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
     }
     if (activeInventoryTab === "EXPIRING_SOON") {
       const hasExpiringBatch = inv.batches?.some((b) => {
-          const startOfToday = new Date();
-          startOfToday.setHours(0, 0, 0, 0);
-          const expDate = new Date(b.expirationDate);
-          const daysLeft = Math.ceil((expDate.getTime() - startOfToday.getTime()) / (1000 * 60 * 60 * 24));
-          return daysLeft <= 7 && b.quantity > 0;
+          return b.quantity > 0 && lotNeedsExpiryAttention(b);
       });
       return matchesSearch && hasExpiringBatch;
     }
@@ -491,11 +916,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
 
   const expiringCount = inventories.filter((inv) => {
     return inv.batches?.some((b) => {
-        const startOfToday = new Date();
-        startOfToday.setHours(0, 0, 0, 0);
-        const expDate = new Date(b.expirationDate);
-        const daysLeft = Math.ceil((expDate.getTime() - startOfToday.getTime()) / (1000 * 60 * 60 * 24));
-        return daysLeft <= 7 && b.quantity > 0;
+        return b.quantity > 0 && lotNeedsExpiryAttention(b);
     });
   }).length;
 
@@ -510,11 +931,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
         const isLow = !discontinued && (status === "OUT_OF_STOCK" || status === "LOW_STOCK");
         
         const expiringBatches = (inv.batches || []).filter((b) => {
-            const startOfToday = new Date();
-            startOfToday.setHours(0, 0, 0, 0);
-            const expDate = new Date(b.expirationDate);
-            const daysLeft = Math.ceil((expDate.getTime() - startOfToday.getTime()) / (1000 * 60 * 60 * 24));
-            return daysLeft <= 7 && b.quantity > 0;
+            return b.quantity > 0 && lotNeedsExpiryAttention(b);
         });
 
         return (
@@ -705,8 +1122,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
   const ingredientLow = (row: Ingredient) => ["OUT_OF_STOCK", "LOW_STOCK"].includes(ingredientStatus(row));
   const ingredientWarning = (row: Ingredient) => ["WARNING", "MISSING_THRESHOLD", "UNKNOWN"].includes(ingredientStatus(row));
   const ingredientExpiring = (row: Ingredient) => row.batches?.some(batch =>
-    Number(batch.quantityRemaining) > 0 && !!batch.expirationDate &&
-    Date.parse(batch.expirationDate) <= Date.now() + 7 * 86400000) ?? false;
+    Number(batch.quantityRemaining) > 0 && lotNeedsExpiryAttention(batch)) ?? false;
   const filteredIngredients = ingredients.filter(row =>
     (row.name + " " + row.sku).toLocaleLowerCase("vi").includes(search.trim().toLocaleLowerCase("vi")) &&
     (activeInventoryTab === "ALL" || (activeInventoryTab === "LOW_STOCK" && ingredientLow(row)) ||
@@ -752,7 +1168,6 @@ const LegacyAdminInventoryPage: React.FC = () => {
           {([
             { key: "PACKAGED", label: "Kho sản phẩm đóng gói" },
             { key: "PREPARED", label: "Sản phẩm pha chế" },
-            ...(isAdmin ? [{ key: "DEMAND_ANALYSIS" as const, label: "Phân tích nhu cầu" }] : []),
           ] as const).map(group => (
             <button
               key={group.key}
@@ -766,13 +1181,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
                   setPreparedError(null);
                   setPreparedRefreshKey(value => value + 1);
                 }
-                setParams(
-                  group.key === "PACKAGED"
-                    ? {}
-                    : group.key === "PREPARED"
-                      ? { tab: "prepared" }
-                      : { tab: "demand-analysis" }
-                );
+                setParams(group.key === "PREPARED" ? { tab: "prepared" } : {});
                 setSearch("");
                 setActiveInventoryTab("ALL");
               }}
@@ -853,11 +1262,6 @@ const LegacyAdminInventoryPage: React.FC = () => {
             {preparedLoading ? <Loading message="Đang tải tồn kho nguyên liệu..." /> : !preparedError && <DataTable key="prepared-ingredients" columns={ingredientColumns} data={filteredIngredients} searchPlaceholder="Tìm tên hoặc SKU nguyên liệu..." searchValue={search} onSearchChange={setSearch} />}
           </section>
         )}
-        {inventoryGroup === "DEMAND_ANALYSIS" && isAdmin && (
-          <div className="agent-workspace">
-            <AgentDemandAnalysisPanel />
-          </div>
-        )}
         {inventoryGroup === "RECONCILE" && <StockReconciliation />}
         {inventoryGroup === "HISTORY" && <AdminStocktakesPage />}
 
@@ -865,17 +1269,17 @@ const LegacyAdminInventoryPage: React.FC = () => {
         {modalType && selectedInventory && (
           <Modal
             isOpen={true}
-            onClose={handleCloseModal}
+            onClose={() => { if (!importLock.current && !(modalType === "import" && (importUncertain || importIntent.current))) handleCloseModal(); }}
             title={
               modalType === "import"
-                ? `Nhập thêm kho: ${selectedInventory.product?.name}`
+                ? `Nhập kho: ${selectedInventory.product?.name}`
                 : modalType === "adjust"
                   ? `Điều chỉnh số lượng: ${selectedInventory.product?.name}`
                   : modalType === "threshold"
                     ? `Cập nhật ngưỡng tối thiểu: ${selectedInventory.product?.name}`
                     : `Tạo yêu cầu nhập hàng: ${selectedInventory.product?.name}`
             }
-            size={modalType === "threshold" ? "md" : "sm"}
+            size={modalType === "import" ? "lg" : modalType === "threshold" ? "md" : "sm"}
           >
             <form onSubmit={handleModalSubmit} className="space-y-4">
               {modalType === "threshold" && (
@@ -1007,6 +1411,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
                 </div>
               )}
 
+              <fieldset className="min-w-0 space-y-4" disabled={modalType === "import" && (modalLoading || importUncertain)}>
               {modalType === "import" ? (() => {
                 const supplierProduct = supplierProducts.find(sp => sp.productId === selectedInventory.productId);
                 const hasSupplierConversion = Boolean(
@@ -1021,19 +1426,19 @@ const LegacyAdminInventoryPage: React.FC = () => {
 
                 return (
                   <div className="space-y-4">
-                    <div className="bg-slate-50 p-3 rounded-lg border border-slate-200 text-sm flex items-center justify-between">
-                      <span className="text-slate-600 font-medium">Đơn vị tồn kho nội bộ:</span>
-                      <span className="font-bold text-slate-800">{inventoryUnit}</span>
+                    <div className="bg-[var(--admin-soft)] p-3 rounded-lg border border-[var(--admin-line)] text-sm flex items-center justify-between">
+                      <span className="text-[var(--admin-muted)] font-medium">Đơn vị tồn kho nội bộ:</span>
+                      <span className="font-bold text-[var(--admin-ink)]">{inventoryUnit}</span>
                     </div>
 
                     {hasSupplierConversion && (
                       <div className="space-y-2 border-b border-slate-100 pb-4">
-                        <label className="block text-sm font-semibold text-slate-800 mb-1">Nhập theo</label>
+                        <label className="block text-sm font-semibold text-[var(--admin-ink)] mb-1">Nhập theo</label>
                         <div className="flex gap-3">
                           <button
                             type="button"
                             onClick={() => setImportMode("internal")}
-                            className={`flex-1 py-2 px-3 border rounded-lg text-sm font-medium transition-colors ${importMode === "internal" ? "border-amber-500 bg-amber-50 text-amber-800" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}
+                            className={`flex-1 py-2 px-3 border rounded-lg text-sm font-medium transition-colors ${importMode === "internal" ? "border-[var(--admin-primary)] bg-[var(--admin-primary)] text-[var(--admin-on-primary)]" : "border-[var(--admin-line)] text-[var(--admin-muted)] hover:bg-[var(--admin-soft)]"}`}
                           >
                             Đơn vị tồn kho nội bộ
                           </button>
@@ -1041,7 +1446,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
                             type="button"
                             onClick={() => setImportMode("supplier")}
                             disabled={conversionWarning}
-                            className={`flex-1 py-2 px-3 border rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${importMode === "supplier" ? "border-amber-500 bg-amber-50 text-amber-800" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}
+                            className={`flex-1 py-2 px-3 border rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${importMode === "supplier" ? "border-[var(--admin-primary)] bg-[var(--admin-primary)] text-[var(--admin-on-primary)]" : "border-[var(--admin-line)] text-[var(--admin-muted)] hover:bg-[var(--admin-soft)]"}`}
                           >
                             Quy cách nhà cung cấp
                           </button>
@@ -1055,7 +1460,7 @@ const LegacyAdminInventoryPage: React.FC = () => {
                         )}
 
                         {!conversionWarning && isSupplierMode && (
-                          <div className="text-xs font-medium text-emerald-700 bg-emerald-50 px-3 py-2 rounded-lg border border-emerald-100 flex items-center gap-2">
+                          <div className="text-xs font-medium text-[var(--admin-ink)] bg-[var(--admin-soft)] px-3 py-2 rounded-lg border border-[var(--admin-line)] flex items-center gap-2">
                             <Info size={14} />
                             Quy đổi: 1 {supplierProduct!.purchaseUnit} = {supplierProduct!.conversionQuantity} {supplierProduct!.conversionTargetUnit}
                           </div>
@@ -1067,13 +1472,15 @@ const LegacyAdminInventoryPage: React.FC = () => {
                       <Input
                         label={isSupplierMode ? `Số lượng nhập theo NCC (${supplierProduct!.purchaseUnit})` : `Số lượng nhập thêm (${inventoryUnit})`}
                         type="number"
+                        min={isSupplierMode ? 0 : 1} step={isSupplierMode ? "any" : "1"}
+                        error={inputValue < 0 ? "Số lượng nhập phải lớn hơn 0." : undefined}
                         value={inputValue}
                         onChange={(e) => setInputValue(Number(e.target.value))}
                         required
                       />
 
                       {isSupplierMode && inputValue > 0 ? (
-                        <p className="text-sm font-bold text-emerald-700 mt-2 bg-emerald-50 px-3 py-2 rounded border border-emerald-100">
+                        <p className="text-sm font-bold text-[var(--admin-ink)] mt-2 bg-[var(--admin-soft)] px-3 py-2 rounded border border-[var(--admin-line)]">
                           Số lượng sẽ cộng vào kho: {inputValue * supplierProduct!.conversionQuantity!} {inventoryUnit}
                         </p>
                       ) : (
@@ -1083,18 +1490,32 @@ const LegacyAdminInventoryPage: React.FC = () => {
                       )}
                     </div>
 
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="text-sm font-medium">Cách tính chi phí
+                        <select className="mt-1 block w-full rounded-lg border bg-transparent p-2" value={costMode}
+                          onChange={e => setCostMode(e.target.value === "unitCost" ? "unitCost" : "totalCost")}>
+                          <option value="totalCost">Tổng chi phí</option>
+                          <option value="unitCost">Đơn giá nhập</option>
+                        </select>
+                      </label>
+                      <Input label={costMode === "totalCost" ? "Tổng chi phí (đ)" : 'Đơn giá (đ/' + (isSupplierMode ? supplierProduct!.purchaseUnit : inventoryUnit) + ')'}
+                        type="number" min="0" step={costMode === "totalCost" ? "0.01" : "0.0001"}
+                        error={receiptCost && (!Number.isFinite(Number(receiptCost)) || Number(receiptCost) < 0) ? "Chi phí phải là số không âm." : undefined}
+                        required value={receiptCost} onChange={e => setReceiptCost(e.target.value)} />
+                    </div>
                     <div>
                       <Input
                         label="Mã lô (Tùy chọn, để trống sẽ tự sinh)"
-                        value={batchCode}
+                        maxLength={100} value={batchCode}
                         onChange={(e) => setBatchCode(e.target.value)}
                       />
                     </div>
                     <div>
                       <Input
-                        label="Ngày hết hạn"
-                        type="date"
+                        label="Hạn sử dụng (bắt buộc)"
+                        type="date" min={minReceiptDay()}
                         value={expirationDate}
+                        error={importUncertain ? undefined : lotImportExpiryError({}, expirationDate) || undefined}
                         onChange={(e) => setExpirationDate(e.target.value)}
                         required
                       />
@@ -1142,12 +1563,63 @@ const LegacyAdminInventoryPage: React.FC = () => {
                 </div>
               )}
 
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2.5">
-                <Button type="button" variant="outline" onClick={handleCloseModal}>
+              </fieldset>
+              {modalType === "import" && importUncertain && (
+                <div role="status" className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                  <p className="font-semibold">
+                    {importStatus === "CONFLICT"
+                      ? "Giao dịch nhập kho gặp xung đột (HTTP 409). Mã yêu cầu và dữ liệu đã được giữ lại để đối soát, không tự động gửi lặp."
+                      : "Chưa rõ kết quả nhập kho từ máy chủ. Mã yêu cầu và dữ liệu đã khóa để tránh cộng tồn hai lần."}
+                  </p>
+                  {activeImportRequestId && (
+                    <p>
+                      Mã yêu cầu đang chờ: <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">{activeImportRequestId}</code>
+                    </p>
+                  )}
+                  {importPersistenceDegraded && (
+                    <p className="text-rose-700 font-medium">
+                      Lưu ý: Trình duyệt đang chặn bộ nhớ phiên (sessionStorage), nên mã yêu cầu này chỉ được giữ trong phiên hiện tại và không tự khôi phục nếu tải lại trang (F5).
+                    </p>
+                  )}
+                  {reconcileHint && (
+                    <p className="rounded-lg border border-amber-300 bg-white/80 p-2 text-amber-950">
+                      {reconcileHint}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button type="button" size="sm" variant="outline" disabled={modalLoading} onClick={handleReconcilePendingImport}>
+                      Đối soát lịch sử giao dịch kho
+                    </Button>
+                    {activeImportRequestId && verifiedNotCommittedRequestId === activeImportRequestId && (
+                      <Button type="button" size="sm" variant="outline" disabled={modalLoading} onClick={handleReleaseVerifiedNotCommitted}>
+                        Xác nhận chưa ghi nhận — sửa dữ liệu &amp; tạo mã mới
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
+                {modalType === "import" && receiptCost && inputValue > 0 && Number.isFinite(Number(receiptCost)) && Number(receiptCost) >= 0 && (
+                  <span className="mr-auto text-sm">Tổng chi phí dự kiến {Number(Number(receiptCost) * (costMode === "unitCost" ? inputValue : 1)).toLocaleString("vi-VN", { maximumFractionDigits: 2 })} đ</span>
+                )}
+                <Button type="button" variant="outline" disabled={modalLoading || (modalType === "import" && importUncertain)} onClick={handleCloseModal}>
                   Hủy
                 </Button>
-                <Button type="submit" isLoading={modalLoading} className={modalType === "create_pr" ? "bg-emerald-600 hover:bg-emerald-700 text-white" : ""}>
-                  {modalType === "create_pr" ? "Xác nhận tạo yêu cầu" : "Xác nhận"}
+                <Button
+                  type="submit"
+                  isLoading={modalLoading}
+                  disabled={modalLoading || (modalType === "import" && importStatus === "CONFLICT")}
+                  className={modalType === "create_pr" ? "bg-emerald-600 hover:bg-emerald-700 text-white" : ""}
+                >
+                  {modalType === "create_pr"
+                    ? "Xác nhận tạo yêu cầu"
+                    : modalType === "import" && importUncertain
+                      ? importStatus === "CONFLICT"
+                        ? "Đang khóa gửi lại (cần đối soát 409)"
+                        : "Thử lại cùng mã nhập kho"
+                      : modalType === "import"
+                        ? "Xác nhận nhập kho"
+                        : "Xác nhận"}
                 </Button>
               </div>
             </form>

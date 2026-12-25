@@ -36,10 +36,14 @@ const categoryDescriptionSchema = z
     .optional()
     .nullable();
 
-const categorySortOrderSchema = z.coerce
-    .number({ message: 'Thứ tự hiển thị phải là số nguyên.' })
-    .int('Thứ tự hiển thị phải là số nguyên.')
-    .min(0, 'Thứ tự hiển thị không được âm.')
+const categorySortOrderSchema = z
+    .union([z.number(), z.string().trim().min(1).transform(Number)], {
+        message: 'Thứ tự hiển thị phải là số nguyên.'
+    })
+    .pipe(z.number({ message: 'Thứ tự hiển thị phải là số nguyên.' })
+        .int('Thứ tự hiển thị phải là số nguyên.')
+        .min(0, 'Thứ tự hiển thị không được âm.')
+        .max(2147483647, 'Thứ tự hiển thị tối đa 2147483647.'))
     .optional();
 
 export const createCategorySchema = z.object({

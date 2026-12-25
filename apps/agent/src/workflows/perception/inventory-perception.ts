@@ -84,7 +84,8 @@ export function analyzeInventoryPerception(
         prior.reserved !== row.reserved.toString()) {
         throw new Error('STALE_CONTEXT');
     }
-    if (!id.safeParse(row.id).success || !['g', 'ml', 'piece'].includes(row.baseUnit) ||
+    if (!['g', 'ml', 'piece'].includes(row.baseUnit)) throw new Error('INVALID_BASE_UNIT');
+    if (!id.safeParse(row.id).success ||
         !Number.isSafeInteger(row.rowVersion) || row.rowVersion < 0 ||
         row.batches.length > 1000 || row.movementCursor < 0n) {
         throw new Error('ANOMALOUS_INVENTORY');

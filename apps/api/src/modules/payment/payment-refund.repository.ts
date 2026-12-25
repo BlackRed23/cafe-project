@@ -3,7 +3,6 @@ import {
     PaymentMethod, PaymentRefundStatus, PaymentStatus, Prisma, TransactionStatus, prisma
 } from '@cafe-project/database';
 import { HttpError } from '../../common/http-error';
-import type { ProviderRefundResult } from './payment-provider';
 
 const lockOrder = async (tx: Prisma.TransactionClient, orderId: string) => {
     await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
@@ -52,7 +51,7 @@ export const paymentRefundRepository = {
             }
             const payment = await tx.payment.findUniqueOrThrow({ where: { id: input.paymentId } });
             if (payment.status !== TransactionStatus.PAID) throw new HttpError(409, 'Chỉ cho phép tạo hoàn tiền cho payment đã nhận tiền.');
-            if (payment.method !== PaymentMethod.CASH && payment.method !== PaymentMethod.VNPAY) {
+            if (payment.method !== PaymentMethod.CASH && payment.method !== PaymentMethod.VIET_QR) {
                 throw new HttpError(409, 'Phương thức thanh toán chưa được hỗ trợ hoàn tiền.');
             }
             if (payment.method !== PaymentMethod.CASH && !payment.providerTxnId) {
@@ -74,95 +73,6 @@ export const paymentRefundRepository = {
 
     async get(paymentId: string, refundId: string) {
         return prisma.paymentRefund.findFirst({ where: { id: refundId, paymentId }, include: { events: { orderBy: { createdAt: 'asc' } } } });
-    },
-
-    async beginDispatch(paymentId: string, refundId: string, actorId: string) {
-        const config = policy();
-        if (process.env.PAYMENT_REFUND_EXECUTION_ENABLED !== 'true') {
-            throw new HttpError(403, 'Chưa phê duyệt việc gọi API hoàn tiền nhà cung cấp.', 'REFUND_EXECUTION_DISABLED');
-        }
-        return prisma.$transaction(async tx => {
-            const payment = await tx.payment.findUnique({ where: { id: paymentId } });
-            if (!payment) throw new HttpError(404, 'Không tìm thấy payment.');
-            await lockOrder(tx, payment.orderId);
-            const refund = await tx.paymentRefund.findFirst({ where: { id: refundId, paymentId } });
-            if (!refund) throw new HttpError(404, 'Không tìm thấy yêu cầu hoàn tiền.');
-            if (refund.policyVersion !== config.version) {
-                throw new HttpError(409, 'Chính sách hoàn tiền đã thay đổi; cần duyệt lại.');
-            }
-            if (![PaymentRefundStatus.REQUESTED, PaymentRefundStatus.FAILED].includes(refund.status as 'REQUESTED' | 'FAILED')) {
-                throw new HttpError(409, 'Giao dịch hoàn tiền đang xử lý, chưa rõ kết quả hoặc đã thành công; phải đối soát trước.');
-            }
-            if (payment.status !== TransactionStatus.PAID) throw new HttpError(409, 'Payment gốc không còn trạng thái PAID.');
-            if (payment.method === PaymentMethod.CASH || !payment.providerTxnId || !payment.merchantRef) {
-                throw new HttpError(409, 'CASH chỉ xác nhận bằng biên nhận riêng; online cần mã giao dịch provider.');
-            }
-            const anotherInFlight = await tx.paymentRefund.findFirst({ where: {
-                paymentId, id: { not: refundId }, status: { in: [PaymentRefundStatus.PROCESSING, PaymentRefundStatus.UNKNOWN] }
-            } });
-            if (anotherInFlight) throw new HttpError(409, 'Đang có một khoản hoàn tiền chưa xác định kết quả.');
-            if ((await totalReserved(tx, paymentId, refundId)).plus(refund.amount).greaterThan(payment.amount)) {
-                throw new HttpError(409, 'Khoản hoàn vượt số tiền đã thanh toán.');
-            }
-            const updated = await tx.paymentRefund.update({ where: { id: refundId }, data: {
-                status: PaymentRefundStatus.PROCESSING, startedAt: new Date(), attemptCount: { increment: 1 },
-                providerCode: null, failureMessage: null
-            } });
-            await tx.paymentRefundEvent.create({ data: {
-                refundId, status: PaymentRefundStatus.PROCESSING, kind: 'DISPATCH', actorId,
-                detail: { attempt: updated.attemptCount }
-            } });
-            return { refund: updated, payment };
-        });
-    },
-
-    async recordProviderResult(refundId: string, result: ProviderRefundResult, actorId?: string) {
-        return prisma.$transaction(async tx => {
-            const identity = await tx.paymentRefund.findUniqueOrThrow({ where: { id: refundId }, select: { paymentId: true } });
-            const payment = await tx.payment.findUniqueOrThrow({ where: { id: identity.paymentId } });
-            await lockOrder(tx, payment.orderId);
-            const refund = await tx.paymentRefund.findUniqueOrThrow({ where: { id: refundId } });
-            if (![PaymentRefundStatus.PROCESSING, PaymentRefundStatus.UNKNOWN].includes(refund.status as 'PROCESSING' | 'UNKNOWN')) {
-                throw new HttpError(409, 'Trạng thái hoàn tiền đã được xử lý bởi tiến trình khác.');
-            }
-            const status = result.outcome === 'SUCCEEDED' ? PaymentRefundStatus.SUCCEEDED
-                : result.outcome === 'FAILED' ? PaymentRefundStatus.FAILED : PaymentRefundStatus.UNKNOWN;
-            const updated = await tx.paymentRefund.update({ where: { id: refundId }, data: {
-                status, providerRefundId: result.providerRefundId ?? refund.providerRefundId,
-                providerCode: result.code, failureMessage: result.outcome === 'UNKNOWN' ? 'Provider outcome not final' : null,
-                completedAt: status === PaymentRefundStatus.SUCCEEDED || status === PaymentRefundStatus.FAILED ? new Date() : null
-            } });
-            await tx.paymentRefundEvent.create({ data: {
-                refundId, status, kind: 'PROVIDER_RESULT', actorId, providerRef: result.providerRefundId,
-                detail: result.evidence as Prisma.InputJsonValue
-            } });
-
-            if (status === PaymentRefundStatus.SUCCEEDED) {
-                const succeeded = await tx.paymentRefund.aggregate({ where: {
-                    paymentId: payment.id, status: PaymentRefundStatus.SUCCEEDED
-                }, _sum: { amount: true } });
-                if ((succeeded._sum.amount ?? new Prisma.Decimal(0)).greaterThanOrEqualTo(payment.amount)) {
-                    await tx.payment.update({ where: { id: payment.id }, data: { status: TransactionStatus.REFUNDED } });
-                    const anotherPaid = await tx.payment.count({ where: {
-                        orderId: payment.orderId, id: { not: payment.id }, status: TransactionStatus.PAID
-                    } });
-                    if (!anotherPaid) await tx.order.update({ where: { id: payment.orderId }, data: { paymentStatus: PaymentStatus.REFUNDED } });
-                }
-            }
-            return updated;
-        });
-    },
-
-    async markTransportUnknown(refundId: string, error: unknown) {
-        const message = error instanceof Error ? error.message.slice(0, 150) : 'Provider transport failed';
-        return this.recordProviderResult(refundId, {
-            outcome: 'UNKNOWN', code: 'TRANSPORT_UNKNOWN', providerRefundId: null,
-            evidence: { code: 'TRANSPORT_UNKNOWN', errorType: error instanceof Error ? error.name : 'unknown' }
-        }).then(async updated => {
-            await prisma.paymentRefund.updateMany({ where: { id: refundId, status: PaymentRefundStatus.UNKNOWN },
-                data: { failureMessage: message } });
-            return updated;
-        });
     },
 
     async attestCashRefund(paymentId: string, refundId: string, receiptRef: string, actorId: string) {

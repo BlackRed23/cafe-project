@@ -164,8 +164,9 @@ async function request(route, body, token) {
     return { status: response.status, body: await response.json() };
 }
 
-for (const role of [undefined, 'CUSTOMER']) {
-    test(`valid registration (${role ?? 'omitted role'}) stores CUSTOMER and hashes password`, async () => {
+test('valid registration (omitted or CUSTOMER role) stores CUSTOMER and hashes password', async () => {
+    for (const role of [undefined, 'CUSTOMER']) {
+        users = []; writes.length = 0; loginUpdates.length = 0;
         const payload = { ...input(), ...(role ? { role } : {}) };
         const result = await request('/api/auth/register', payload);
         assert.equal(result.status, 201);
@@ -177,40 +178,42 @@ for (const role of [undefined, 'CUSTOMER']) {
         assert.equal(await bcrypt.compare(payload.password, writes[0].password), true);
         assert.equal(result.body.user.role, 'CUSTOMER');
         assert.equal('password' in result.body.user, false);
-    });
-}
-for (const role of ['ADMIN', 'STAFF', 'OWNER', 'customer', '', null, 1, {}, ['CUSTOMER']]) {
-    test(`registration rejects role=${JSON.stringify(role)} with no user creation`, async () => {
+    }
+});
+test('registration rejects invalid or privileged roles and direct service never persists privileged role', async () => {
+    for (const role of ['ADMIN', 'STAFF', 'OWNER', 'customer', '', null, 1, {}, ['CUSTOMER']]) {
+        users = []; writes.length = 0;
         const result = await request('/api/auth/register', { ...input(), role });
-        assert.equal(result.status, 400);
+        assert.equal(result.status, 400, `Expected 400 for role=${JSON.stringify(role)}`);
         assert.equal(writes.length, 0);
         assert.equal(users.length, 0);
-    });
-}
-for (const role of ['ADMIN', 'STAFF', 'OWNER', undefined]) {
-    test(`direct service input role=${role} cannot persist a privileged role`, async () => {
-        // Deliberately bypass the TypeScript input type and HTTP validation.
+    }
+    for (const role of ['ADMIN', 'STAFF', 'OWNER', undefined]) {
+        users = []; writes.length = 0;
         const result = await registerUser({ ...input(), role });
         assert.equal(writes.length, 1);
         assert.equal(writes[0].role, 'CUSTOMER');
         assert.equal(result.role, 'CUSTOMER');
-    });
-}
-test('duplicate email remains 409 and creates no second user', async () => {
+    }
+});
+test('duplicate email and database unique-email race return 409 without second user', async () => {
     await request('/api/auth/register', input());
     const result = await request('/api/auth/register', input());
     assert.equal(result.status, 409);
     assert.equal(result.body.message, 'Email đã tồn tại.');
     assert.equal(writes.length, 1);
-});
-test('database unique-email race remains 409', async () => {
+
+    users = []; writes.length = 0;
     createError = new KnownRequestError('P2002');
-    const result = await request('/api/auth/register', input());
-    assert.equal(result.status, 409);
+    const raced = await request('/api/auth/register', input());
+    assert.equal(raced.status, 409);
     assert.equal(users.length, 0);
 });
-test('new customer login issues a verified CUSTOMER JWT and is forbidden on ADMIN-only route', async () => {
+test('customer login issues verified CUSTOMER JWT, forbids ADMIN route, and rejects wrong password or unknown email', async () => {
     await request('/api/auth/register', input());
+    assert.equal((await request('/api/auth/login', { email: input().email, password: 'wrong' })).status, 401);
+    assert.equal((await request('/api/auth/login', { email: 'unknown@example.test', password: input().password })).status, 401);
+    assert.equal(loginUpdates.length, 0);
     const login = await request('/api/auth/login', { email: input().email, password: input().password });
     assert.equal(login.status, 200);
     const claims = jwt.verify(login.body.accessToken, testSecret);
@@ -220,12 +223,6 @@ test('new customer login issues a verified CUSTOMER JWT and is forbidden on ADMI
     assert.equal('password' in login.body.user, false);
     assert.equal(loginUpdates.length, 1);
     assert.equal((await request('/admin-only', undefined, login.body.accessToken)).status, 403);
-});
-test('wrong password and unknown email remain 401 without updating last login', async () => {
-    await request('/api/auth/register', input());
-    assert.equal((await request('/api/auth/login', { email: input().email, password: 'wrong' })).status, 401);
-    assert.equal((await request('/api/auth/login', { email: 'unknown@example.test', password: input().password })).status, 401);
-    assert.equal(loginUpdates.length, 0);
 });
 test('existing ADMIN can still log in and access ADMIN-only route; unauthenticated access is 401', async () => {
     users.push({ id: 'existing-admin', email: 'admin@example.test', name: 'Admin', role: 'ADMIN',

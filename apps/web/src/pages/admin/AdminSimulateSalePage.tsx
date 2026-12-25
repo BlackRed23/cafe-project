@@ -535,7 +535,7 @@ export const AdminSimulateSalePage = () => {
   if (loading) return <Loading message="Đang tải công cụ mô phỏng..." />;
 
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-8 pb-12 text-[var(--admin-ink)]">
+    <div className="w-full space-y-8 pb-12 text-[var(--admin-ink)]">
       <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--admin-line)]/50 pb-5">
         <div>
           <p className="mb-1 text-xs font-normal uppercase tracking-widest text-[var(--admin-muted)]">

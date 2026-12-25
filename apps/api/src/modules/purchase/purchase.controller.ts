@@ -31,6 +31,8 @@ const staffPurchaseRequest = (request: PurchaseRequestDto) => ({
         id: item.id,
         inventoryId: item.inventoryId,
         ingredientId: item.ingredientId,
+        expiryClassification: item.expiryClassification,
+        expiryClassificationRequired: item.expiryClassificationRequired,
         productId: item.productId,
         productName: item.productName,
         productSku: item.productSku,

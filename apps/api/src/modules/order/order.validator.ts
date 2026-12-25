@@ -39,7 +39,7 @@ export const createOrderSchema = z.object({
         )
         .optional(),
     note: z.string().trim().max(500, 'Ghi chú tối đa 500 ký tự.').optional().nullable(),
-    paymentMethod: z.enum([PaymentMethod.CASH, PaymentMethod.VNPAY, PaymentMethod.VIET_QR]).default(PaymentMethod.CASH)
+    paymentMethod: z.enum([PaymentMethod.CASH, PaymentMethod.VIET_QR]).default(PaymentMethod.CASH)
 });
 
 export const orderStatusSchema = z.object({

@@ -432,7 +432,7 @@ export const getInventoryTransactions = async (): Promise<InventoryTransactionDt
 };
 
 export const importInventory = async (input: ImportInventoryInput, userId: string): Promise<InventoryMutationDto> => {
-    const eventId = randomUUID();
+    const eventId = input.requestId;
     const inventory = await ensureInventoryExists(input.inventoryId);
     assertPackagedProductInventory(inventory);
     const stockBefore = inventory.quantity;
@@ -469,21 +469,29 @@ export const importInventory = async (input: ImportInventoryInput, userId: strin
         purchaseUnit = supplierProduct.purchaseUnit;
         conversionQuantity = supplierProduct.conversionQuantity;
         conversionTargetUnit = supplierProduct.conversionTargetUnit;
-        importQuantity = Math.ceil(input.purchaseQuantity * supplierProduct.conversionQuantity);
+        const converted = new Prisma.Decimal(input.purchaseQuantity).mul(supplierProduct.conversionQuantity);
+        if (!converted.isInteger() || !converted.gt(0) || converted.gt(2147483647))
+            throw new HttpError(400, 'Số lượng quy đổi phải là số nguyên dương trong giới hạn tồn kho.');
+        importQuantity = converted.toNumber();
         conversionNote = `Nhập ${input.purchaseQuantity} ${purchaseUnit}; quy cách 1 ${purchaseUnit} = ${conversionQuantity} ${conversionTargetUnit}; kho tăng ${importQuantity} ${inventory.unit}`;
     }
 
-    if (importQuantity <= 0) {
+    if (!Number.isSafeInteger(importQuantity) || importQuantity <= 0) {
         throw new HttpError(400, 'Số lượng phải lớn hơn 0.');
     }
 
-    const updatedInventory = await inventoryRepository.importStock(inventory, importQuantity, appendConversionNote(normalizeNote(input.note), conversionNote), userId, input.batchCode, input.expirationDate, eventId);
+    if ((input.unitCost === undefined) === (input.totalCost === undefined) || !eventId) {
+        throw new HttpError(400, 'Thiếu mã yêu cầu hoặc chi phí nhập không hợp lệ.');
+    }
+    const actualCost = input.totalCost !== undefined ? new Prisma.Decimal(input.totalCost)
+        : new Prisma.Decimal(input.unitCost!).mul(input.purchaseQuantity ?? importQuantity);
+    const { inventory: updatedInventory, replayed } = await inventoryRepository.importStock(inventory, importQuantity, actualCost, eventId, appendConversionNote(normalizeNote(input.note), conversionNote), userId, input.batchCode, input.expirationDate);
     const dto = toInventoryDto(updatedInventory);
     const availableStockAfter = dto.availableStock;
     const isLow = dto.minThreshold > 0 && availableStockAfter <= dto.minThreshold;
     const isWarning = dto.minThreshold > 0 && availableStockAfter > dto.minThreshold && availableStockAfter <= dto.minThreshold * 1.5;
 
-    createAgentLogViaAgentService({
+    if (!replayed) createAgentLogViaAgentService({
         action: 'INVENTORY_IMPORTED',
         result: 'SUCCESS',
         reasoning: `Đã nhập kho sản phẩm ${dto.productName}. Tồn kho đã được cập nhật.`,
@@ -502,7 +510,7 @@ export const importInventory = async (input: ImportInventoryInput, userId: strin
         creator: userId ? { connect: { id: userId } } : undefined
     }).catch(console.error);
 
-    scanCommittedBusinessEvent('INVENTORY_IMPORTED', eventId, userId).catch((error) => {
+    if (!replayed) scanCommittedBusinessEvent('INVENTORY_IMPORTED', eventId, userId).catch((error) => {
         console.error('[AI_AGENT] Failed to scan inventory after inventory import', error);
     });
 

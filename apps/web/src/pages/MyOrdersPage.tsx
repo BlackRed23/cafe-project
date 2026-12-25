@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ordersApi, getOrderErrorMessage } from "../api/orders.api";
-import { paymentsApi } from "../api/payments.api";
+import { ordersApi } from "../api/orders.api";
 import { reviewsApi } from "../api/reviews.api";
 import type { Order } from "../types/order.types";
 import type { ProductReview } from "../types/review.types";
@@ -14,7 +13,6 @@ import { Loading } from "../components/common/Loading";
 import { EmptyState } from "../components/common/EmptyState";
 import { Button } from "../components/common/Button";
 import { Modal } from "../components/common/Modal";
-import { useToast } from "../contexts/ToastContext";
 import { CustomerOrderTracking } from "../features/shipment/CustomerOrderTracking";
 import { ReviewModal, type ReviewModalTarget } from "../features/review/ReviewModal";
 import { VietQrPaymentPanel } from "../features/payment/VietQrPaymentPanel";
@@ -39,9 +37,7 @@ export const MyOrdersPage: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
   const [searchParams] = useSearchParams();
-  const toast = useToast();
   const showSuccessBanner = searchParams.get("success") === "true";
 
   // State to toggle expanded order items view
@@ -104,27 +100,6 @@ export const MyOrdersPage: React.FC = () => {
       setExpandedOrderId(null);
     } else {
       setExpandedOrderId(id);
-    }
-  };
-
-  const handleRetryOnlinePayment = async (
-    e: React.MouseEvent,
-    order: Order
-  ) => {
-    e.stopPropagation();
-    if (retryingOrderId) return;
-    const method = "VNPAY" as const;
-    setRetryingOrderId(order.id);
-    try {
-      toast.info(`Đang chuyển hướng sang cổng thanh toán ${method}...`);
-      const res = await paymentsApi.createPaymentUrl(order.id, method);
-      window.location.assign(res.payUrl);
-    } catch (err) {
-      toast.error(
-        getOrderErrorMessage(err, "Không thể tạo liên kết thanh toán lại. Vui lòng thử lại.")
-      );
-    } finally {
-      setRetryingOrderId(null);
     }
   };
 
@@ -197,10 +172,6 @@ export const MyOrdersPage: React.FC = () => {
               const orderIdStr = order.id.slice(-8).toUpperCase();
     const dateVal = order.createdAt || order.created_at || "";
     const method = order.paymentMethod || order.payment_method;
-              const canRetryOnline =
-                method === "VNPAY" &&
-                order.paymentStatus === "PENDING" &&
-                order.status !== "CANCELLED";
               const isVietQrExpired =
                 method === "VIET_QR" &&
                 Boolean(order.payment?.expiresAt) &&
@@ -276,17 +247,6 @@ export const MyOrdersPage: React.FC = () => {
                         >
                           <QrCode size={14} />
                           Thanh toán / Xem mã QR
-                        </Button>
-                      )}
-                      {canRetryOnline && (
-                        <Button
-                          size="sm"
-                          disabled={retryingOrderId === order.id}
-                          isLoading={retryingOrderId === order.id}
-                          onClick={(e) => handleRetryOnlinePayment(e, order)}
-                          className="bg-amber-800 hover:bg-amber-900 text-white text-xs px-3 py-1.5"
-                        >
-                          Thanh toán lại
                         </Button>
                       )}
                       {!(order.status === "PENDING" && order.paymentStatus === "PENDING") && (

@@ -39,13 +39,13 @@ const MAX_CACHE_ENTRIES = 60;
 // In-memory cache only (never persisted to localStorage/sessionStorage).
 const analyticsCache = new Map<string, CacheEntry>();
 
-function getVnBusinessDate(): string {
+export function getVnBusinessDate(date = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Ho_Chi_Minh",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(new Date());
+  }).format(date);
 }
 
 function getCached<T>(key: string): T | null {
@@ -90,6 +90,13 @@ function isAbortError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const e = error as { name?: string; code?: string };
   return e.name === "CanceledError" || e.name === "AbortError" || e.code === "ERR_CANCELED";
+}
+
+function invalidCustomRange({ period, from, to }: DashboardFilterState) {
+  if (period !== "custom") return false;
+  if (!from || !to) return true;
+  const duration = Date.parse(to) - Date.parse(from);
+  return !Number.isFinite(duration) || duration < 0 || duration >= 365 * 86_400_000;
 }
 
 function makeSectionCacheKey(
@@ -185,17 +192,10 @@ export function useDashboardAnalytics(
     insights: 0,
   });
 
-  // Track whether optional lazy sections have been requested by the user in this session.
-  const requestedLazyRef = useRef<{ trends: boolean; insights: boolean }>({
-    trends: false,
-    insights: false,
-  });
-
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
 
-  const customIncomplete =
-    filters.period === "custom" && (!filters.from || !filters.to || filters.from > filters.to);
+  const customIncomplete = invalidCustomRange(filters);
 
   // Isolate cache per user/role and clear state on logout/user change.
   useEffect(() => {
@@ -206,7 +206,7 @@ export function useDashboardAnalytics(
     clearOtherScopesFromCache(userScope);
   }, [enabled, userScope]);
 
-  // Cleanup all in-flight requests on unmount.
+  // Cancel stale requests even when the next period is served from cache.
   useEffect(() => {
     const controllers = controllersRef.current;
     const inFlight = inFlightKeyRef.current;
@@ -217,7 +217,7 @@ export function useDashboardAnalytics(
         delete inFlight[section];
       });
     };
-  }, []);
+  }, [enabled, userScope, filters.period, filters.from, filters.to]);
 
   const fetchSection = useCallback(
     async <T,>(
@@ -229,12 +229,7 @@ export function useDashboardAnalytics(
     ) => {
       if (!enabled) return;
       const activeFilters = options?.currentFilters ?? filtersRef.current;
-      if (
-        activeFilters.period === "custom" &&
-        (!activeFilters.from || !activeFilters.to || activeFilters.from > activeFilters.to)
-      ) {
-        return;
-      }
+      if (invalidCustomRange(activeFilters)) return;
 
       const cacheKey = makeSectionCacheKey(userScope, section, activeFilters);
       const force = Boolean(options?.force);
@@ -242,6 +237,11 @@ export function useDashboardAnalytics(
       if (!force) {
         const cached = getCached<T>(cacheKey);
         if (cached !== null) {
+          if (inFlightKeyRef.current[section] !== cacheKey) {
+            controllersRef.current[section]?.abort();
+            delete controllersRef.current[section];
+            delete inFlightKeyRef.current[section];
+          }
           setter((prev) =>
             prev.filterKey === cacheKey && prev.data === cached && !prev.loading && !prev.error
               ? prev
@@ -358,7 +358,6 @@ export function useDashboardAnalytics(
 
   const loadTrends = useCallback(
     (force = false) => {
-      requestedLazyRef.current.trends = true;
       return fetchSection(
         "trends",
         setTrends,
@@ -372,7 +371,6 @@ export function useDashboardAnalytics(
 
   const loadInsights = useCallback(
     (force = false) => {
-      requestedLazyRef.current.insights = true;
       return fetchSection(
         "insights",
         setInsights,
@@ -395,23 +393,6 @@ export function useDashboardAnalytics(
       productType: filtersRef.current.productType,
     };
 
-    const syncCacheOrClear = <T,>(
-      section: AnalyticsSectionKey,
-      setter: React.Dispatch<React.SetStateAction<AsyncSectionState<T>>>
-    ) => {
-      const key = makeSectionCacheKey(userScope, section, currentPeriodFilters);
-      const cached = getCached<T>(key);
-      if (cached !== null) {
-        setter((prev) =>
-          prev.filterKey === key && prev.data === cached && !prev.loading && !prev.error
-            ? prev
-            : { data: cached, loading: false, error: null, filterKey: key }
-        );
-      } else {
-        setter((prev) => (prev.filterKey && prev.filterKey !== key ? initialSection<T>() : prev));
-      }
-    };
-
     if (activeTab === "overview") {
       void fetchSection(
         "overview",
@@ -428,28 +409,7 @@ export function useDashboardAnalytics(
         "Không thể tải thống kê tài chính.",
         { currentFilters: currentPeriodFilters }
       );
-      if (requestedLazyRef.current.trends) {
-        void fetchSection(
-          "trends",
-          setTrends,
-          dashboardApi.getAnalyticsTrends,
-          "Không thể tải dữ liệu xu hướng và dự báo.",
-          { currentFilters: currentPeriodFilters }
-        );
-      } else {
-        syncCacheOrClear("trends", setTrends);
-      }
-      if (requestedLazyRef.current.insights) {
-        void fetchSection(
-          "insights",
-          setInsights,
-          dashboardApi.getAnalyticsInsights,
-          "Không thể tải nhận định kinh doanh.",
-          { currentFilters: currentPeriodFilters }
-        );
-      } else {
-        syncCacheOrClear("insights", setInsights);
-      }
+      void loadInsights();
     } else if (activeTab === "inventory") {
       void fetchSection(
         "inventory",
@@ -465,17 +425,7 @@ export function useDashboardAnalytics(
         "Không thể tải dữ liệu xu hướng và dự báo.",
         { currentFilters: currentPeriodFilters }
       );
-      if (requestedLazyRef.current.insights) {
-        void fetchSection(
-          "insights",
-          setInsights,
-          dashboardApi.getAnalyticsInsights,
-          "Không thể tải nhận định kinh doanh.",
-          { currentFilters: currentPeriodFilters }
-        );
-      } else {
-        syncCacheOrClear("insights", setInsights);
-      }
+      void loadInsights();
     }
   }, [
     enabled,
@@ -486,6 +436,7 @@ export function useDashboardAnalytics(
     customIncomplete,
     userScope,
     fetchSection,
+    loadInsights,
   ]);
 
   // Products section is the ONLY endpoint that depends on filters.productType.
@@ -533,19 +484,21 @@ export function useDashboardAnalytics(
   );
 
   const refreshCurrentTab = useCallback(() => {
+    if (customIncomplete) return;
+    analyticsCache.clear();
     if (activeTab === "overview") {
       void loadOverview(true);
     } else if (activeTab === "business") {
       void loadFinance(true);
       void loadProducts(true);
-      if (requestedLazyRef.current.trends) void loadTrends(true);
-      if (requestedLazyRef.current.insights) void loadInsights(true);
+      void loadInsights(true);
     } else if (activeTab === "inventory") {
       void loadInventory(true);
       void loadTrends(true);
-      if (requestedLazyRef.current.insights) void loadInsights(true);
+      void loadInsights(true);
     }
   }, [
+    customIncomplete,
     activeTab,
     loadOverview,
     loadFinance,
@@ -554,14 +507,6 @@ export function useDashboardAnalytics(
     loadTrends,
     loadInsights,
   ]);
-
-  const ensureTrends = useCallback(() => {
-    void loadTrends(false);
-  }, [loadTrends]);
-
-  const ensureInsights = useCallback(() => {
-    void loadInsights(false);
-  }, [loadInsights]);
 
   return {
     overview,
@@ -573,7 +518,5 @@ export function useDashboardAnalytics(
     customIncomplete,
     refreshCurrentTab,
     retrySection,
-    ensureTrends,
-    ensureInsights,
   };
 }

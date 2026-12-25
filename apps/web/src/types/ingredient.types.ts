@@ -41,6 +41,8 @@ export interface Ingredient {
   expiryClassificationRequired?: boolean;
   minThreshold: number;
   stockValue: number;
+  lotQuantity?: number;
+  stockValid?: boolean;
   status: IngredientStatus;
   origin: string | null;
   storageInstructions: string | null;
@@ -118,7 +120,7 @@ export interface CreateIngredientPayload {
 }
 
 export interface ImportIngredientPayload {
-  requestId?: string;
+  requestId: string;
   quantity: number;
   unit?: string;
   unitCost?: number;

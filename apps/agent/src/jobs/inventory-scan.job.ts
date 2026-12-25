@@ -9,8 +9,7 @@ import { runtimeEvent } from '../integrations/llm/demo-trace';
 const register = async () => {
     const enabled = await agentRepository.getSettingValue('ai.enabled');
     if (enabled === 'false') {
-        logger.info('AI Agent is disabled via setting. Skipping inventory scan cron schedule.');
-        return;
+        logger.info('AI Agent is disabled; scheduled scans remain registered and will skip until enabled.');
     }
 
     let cronExpression = await agentRepository.getSettingValue('ai.scanCron');

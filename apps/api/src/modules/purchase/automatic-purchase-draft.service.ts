@@ -684,7 +684,14 @@ export async function verifyAutomaticDraft(tx: Prisma.TransactionClient, input: 
                 isDeepStrictEqual(event.nativeSelection?.validatedArguments, actionArgs)) ||
             !actionRun.data.trace.some(event => event.node === 'pending_draft_registry' && event.status === 'ACTION_DISPATCH_STARTED'))
             return blocked('DRAFT_ACTION_UNVERIFIED', 'Chưa có bằng chứng LLM lựa chọn công cụ tạo yêu cầu nhập.');
-        return audit.graphId;
+        return {
+            itemType: input.itemType,
+            itemId: input.itemId,
+            auditId: log.id,
+            graphId: audit.graphId,
+            actionGraphId: input.actionGraphId,
+            scanSessionId: audit.scanSessionId ?? authority.scanSessionId ?? null
+        };
 }
 
 // Compatibility for older Agent clients. All new PRs use the same locked assessment and writer.
@@ -693,7 +700,8 @@ export async function createAutomaticPurchaseDraft(input: Input, authority: Auth
     const outcome = await createUnifiedPurchaseRequests({
         actorId: authority.system ? null : input.actorId, items: [{ itemType, itemId }],
         scanSessionId: authority.scanSessionId, demandSourceKey: 'audit:' + sha(input.auditId),
-        verify: async tx => { await verifyAutomaticDraft(tx, input, authority); },
+        requireVerifiedOrigin: true,
+        verify: async tx => [await verifyAutomaticDraft(tx, input, authority)],
         expectedPlans: [input]
     });
     const pr = outcome.created[0];
@@ -819,7 +827,14 @@ export async function createPreliminaryPurchaseRequest(
             const current = await tx.ingredient.findUnique({ where: { id: itemId }, select: { rowVersion: true } });
             if (!snapshot || current?.rowVersion !== snapshot.rowVersion)
                 return blocked('DRAFT_SOURCE_CHANGED', 'Nguyên liệu đã thay đổi.');
-            return;
+            return [{
+                itemType,
+                itemId,
+                auditId: log.id,
+                graphId: audit.graphId,
+                actionGraphId: null,
+                scanSessionId: audit.scanSessionId ?? authority.scanSessionId ?? input.scanSessionId ?? null
+            }];
         }
         const evidence = audit.productEvidence?.find(row => row.productId === input.itemId);
         if (!evidence) return blocked('GRAPH_SCOPE_INVALID', 'Không có bằng chứng sản phẩm.');
@@ -836,10 +851,18 @@ export async function createPreliminaryPurchaseRequest(
             return blocked('DRAFT_SOURCE_CHANGED', 'Tồn kho hoặc các lô sản phẩm đã thay đổi/chưa khớp.');
         if (inv.minThreshold <= 0 || usable > inv.minThreshold)
             return blocked('NO_SHORTAGE', 'Sản phẩm chưa tới ngưỡng nhập hàng hoặc chưa thiết lập ngưỡng.');
-
+        return [{
+            itemType,
+            itemId,
+            auditId: log.id,
+            graphId: audit.graphId,
+            actionGraphId: null,
+            scanSessionId: audit.scanSessionId ?? authority.scanSessionId ?? input.scanSessionId ?? null
+        }];
     };
     const result = await createUnifiedPurchaseRequests({
         actorId: authority.system ? null : input.actorId, items: [{ itemType, itemId }], verify,
+        requireVerifiedOrigin: true,
         scanSessionId: input.scanSessionId, demandSourceKey: 'audit:' + sha(input.auditId),
         requireMissingSupplier: true
     });

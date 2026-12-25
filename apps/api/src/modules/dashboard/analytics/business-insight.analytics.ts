@@ -1,3 +1,4 @@
+import { formatVnBusinessDay } from '../dashboard.validator';
 import type {
     AnomalyItem,
     BusinessInsightItem,
@@ -45,29 +46,7 @@ export function buildBusinessInsights(
         });
     }
 
-    // Insight 2: Shipping revenue separation transparency
-    if (summary.shippingRevenue > 0) {
-        insights.push({
-            id: 'insight-shipping-separation',
-            type: 'FINANCE',
-            title: 'Phí vận chuyển được tách riêng khỏi doanh thu sản phẩm để chuẩn hóa biên lợi nhuận',
-            description: `Tổng giá trị đơn hàng hoàn tất là ${fmtVnd(summary.grossOrderValue)}, gồm ${fmtVnd(summary.recognizedRevenue)} doanh thu sản phẩm & topping và ${fmtVnd(summary.shippingRevenue)} phí vận chuyển.`,
-            severity: 'INFO',
-            period: periodLabel,
-            subject: 'Cơ cấu doanh thu đơn hàng COMPLETED',
-            currentValue: `Doanh thu SP: ${fmtVnd(summary.recognizedRevenue)} | Phí ship: ${fmtVnd(summary.shippingRevenue)}`,
-            benchmarkValue: `Lợi nhuận gộp = Doanh thu SP − COGS = ${fmtVnd(summary.grossProfit)}`,
-            dataSource: 'Order (totalAmount, shippingFee), OrderItem (price, quantity, totalCost)',
-            formulaOrCondition: 'GrossOrderValue = RecognizedProductRevenue + ShippingRevenue (trước điều chỉnh)',
-            threshold: 'Sai lệch đối soát <= 1 đ',
-            dataQuality: finance.metadata.dataQuality.status,
-            limitation: 'Không gộp phí vận chuyển vào mẫu số tính biên lợi nhuận gộp sản phẩm.',
-            recommendedCheck: 'Đối chiếu chi phí giao hàng thực tế riêng với doanh thu phí vận chuyển nếu cần đánh giá lãi ròng vận chuyển.',
-            modulePath: '/admin/orders'
-        });
-    }
-
-    // Insight 3: ABC Revenue Concentration
+    // Insight 2: ABC Revenue Concentration
     if (products.abcAnalysis.status === 'AVAILABLE') {
         const groupA = products.abcAnalysis.groups.find((g) => g.abcClass === 'A');
         if (groupA && groupA.productCount > 0) {
@@ -135,7 +114,7 @@ export function buildBusinessInsights(
             title: 'Cảnh báo tồn kho nguyên liệu và khả năng pha chế tại thời điểm hiện tại',
             description: `Tại snapshot hiện tại có ${outCount} nguyên liệu hết tồn khả dụng, ${lowCount} nguyên liệu dưới ngưỡng tối thiểu và ${unavailablePrepared.length} món pha chế đang bán không đủ nguyên liệu pha chế.`,
             severity: outCount > 0 || unavailablePrepared.length > 0 ? 'CRITICAL' : 'WARNING',
-            period: `Snapshot lúc ${new Date(inventory.snapshotAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
+            period: `Cập nhật lúc ${new Date(inventory.snapshotAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
             subject: criticalIngs.slice(0, 4).map((i) => i.ingredientName).join(', ') || 'Kho nguyên liệu',
             currentValue: `${outCount} hết hàng · ${lowCount} dưới ngưỡng · ${unavailablePrepared.length} món không thể pha`,
             benchmarkValue: 'availableQty > minThreshold cho tất cả nguyên liệu đang dùng',
@@ -149,22 +128,28 @@ export function buildBusinessInsights(
         });
     }
 
-    // Insight 6: Period-over-period growth or contraction
-    if (comparison.recognizedRevenue.growthPercent !== null) {
+    // Insight 5: Compare closed business days only.
+    if (
+        finance.metadata.period.to < formatVnBusinessDay(new Date()) &&
+        (comparison.recognizedRevenue.previous ?? 0) > 0 &&
+        (comparison.completedOrders.previous ?? 0) >= 3 &&
+        comparison.recognizedRevenue.growthPercent !== null &&
+        comparison.recognizedRevenue.growthPercent <= -25
+    ) {
         const g = comparison.recognizedRevenue.growthPercent;
         insights.push({
             id: 'insight-period-revenue-comparison',
             type: 'TREND',
-            title: g >= 0 ? `Doanh thu sản phẩm tăng ${g.toFixed(1)}% so với kỳ trước` : `Doanh thu sản phẩm giảm ${Math.abs(g).toFixed(1)}% so với kỳ trước`,
+            title: `Doanh thu sản phẩm giảm ${Math.abs(g).toFixed(1)}% so với kỳ trước`,
             description: `Doanh thu ghi nhận đạt ${fmtVnd(summary.recognizedRevenue)} so với ${fmtVnd(comparison.recognizedRevenue.previous ?? 0)} của kỳ liền trước (${finance.metadata.comparisonPeriod.from} → ${finance.metadata.comparisonPeriod.to}).`,
-            severity: g <= -25 ? 'WARNING' : 'INFO',
+            severity: 'WARNING',
             period: periodLabel,
             subject: 'Tăng trưởng doanh thu kỳ hiện tại vs kỳ trước',
             currentValue: fmtVnd(summary.recognizedRevenue),
             benchmarkValue: fmtVnd(comparison.recognizedRevenue.previous ?? 0),
             dataSource: 'Order, OrderItem (COMPLETED)',
             formulaOrCondition: '(CurrentRevenue - PreviousRevenue) / PreviousRevenue × 100',
-            threshold: 'Cảnh báo khi giảm >= 25%',
+            threshold: 'Kỳ đã kết thúc, kỳ trước có ít nhất 3 đơn hoàn tất và doanh thu dương, mức giảm ≥ 25%',
             dataQuality: finance.metadata.dataQuality.status,
             limitation: trends.historySufficiency.canAssertStrongTrend
                 ? 'Biến động kỳ-trước thể hiện tương quan theo thời gian, không khẳng định nguyên nhân đơn lẻ.'

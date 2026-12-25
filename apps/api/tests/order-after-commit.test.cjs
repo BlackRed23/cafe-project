@@ -73,11 +73,13 @@ test('preparation dispatches one Agent scan after transaction commit with origin
     assert.deepEqual(Array.from(f.scans[0]), ['ORDER_STOCK_CONSUMED', 'order-1', 'admin']);
 });
 
-for (const failure of ['failLedger', 'failCommit']) test(`${failure} leaves no remote scan`, async () => {
-    const f = fixture({ [failure]: true });
-    await assert.rejects(f.repo.updateStatus(f.order, 'PREPARING', 'admin'), /Injected/);
-    assert.equal(f.scans.length, 0);
-    assert.equal(f.committed(), false);
+test('failLedger and failCommit leave no remote scan', async () => {
+    for (const failure of ['failLedger', 'failCommit']) {
+        const f = fixture({ [failure]: true });
+        await assert.rejects(f.repo.updateStatus(f.order, 'PREPARING', 'admin'), /Injected/);
+        assert.equal(f.scans.length, 0);
+        assert.equal(f.committed(), false);
+    }
 });
 
 test('postcommit Agent failure does not undo order success or log private provider detail', async () => {
@@ -97,4 +99,23 @@ test('cancellation or already-finalized completion does not dispatch a completio
     finalized.order.stockDeductedAt = new Date();
     await finalized.repo.updateStatus(finalized.order, 'PREPARING', 'admin');
     assert.equal(finalized.scans.length, 0);
+});
+
+test('Remake rejects another staff member and excess quantity before stock mutation', async t => {
+    const { prisma } = require('@cafe-project/database');
+    const { requestOrderOperation } = require('../dist/modules/order/order-operations');
+    const order = { version: 1, stockDeductedAt: new Date(), status: 'PREPARING',
+        items: [{ id: 'line', consumptionStatus: 'COMMITTED', attemptType: 'SALE', quantity: 1 }],
+        operations: [{ kind: 'STATUS', status: 'APPLIED', actorId: 'assigned', payload: { to: 'PREPARING' } }] };
+    const transaction = prisma.$transaction;
+    t.after(() => { prisma.$transaction = transaction; });
+    prisma.$transaction = fn => fn({
+        $queryRaw: async () => [], order: { findUnique: async () => order },
+        orderOperation: { findUnique: async () => null }
+    });
+    const input = { kind: 'REMAKE', requestId: 'retry', expectedVersion: 1,
+        originalItemId: 'line', quantity: 2, reason: 'incorrect drink' };
+    for (const [id, statusCode] of [['other', 403], ['assigned', 400]]) {
+        await assert.rejects(requestOrderOperation('order', input, { role: 'STAFF', id }), { statusCode });
+    }
 });

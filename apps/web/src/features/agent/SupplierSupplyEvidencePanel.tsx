@@ -71,10 +71,10 @@ export function SupplierSupplyEvidencePanel({ mappingId }: { mappingId: string }
         <p><b>Quy cách:</b> {data.mapping.purchaseUnit && data.mapping.conversionQuantity > 0
           ? "1 " + data.mapping.purchaseUnit + " = " + data.mapping.conversionQuantity + " " + data.mapping.baseUnit : "Chưa cấu hình"}</p>
         <p><b>Hạn dùng tối thiểu theo điều kiện cung ứng:</b> {data.policy ? data.policy.minimumShelfLifeDays + " ngày" : "Chưa ghi nhận"}</p>
-        <p><b>Xác nhận hiện hành:</b> {data.confirmation ? data.confirmation.availablePacks + " " + data.mapping.purchaseUnit : "Chưa có xác nhận còn hiệu lực"}</p>
+        <p><b>Xác nhận hiện hành:</b> {data.confirmation ? "Còn hiệu lực · " + data.confirmation.availablePacks + " " + (data.mapping.purchaseUnit ?? "đơn vị đặt hàng")
+          : data.expiredOrPastDelivery ? "Hết hiệu lực hoặc quá ngày giao" : "Chưa xác nhận cung ứng"}</p>
         {data.confirmation && <><p>Ngày giao: {dateText(data.confirmation.deliveryAt)}</p><p>Hiệu lực đến: {dateText(data.confirmation.validUntil)}</p>
           <p>Hạn dùng tối thiểu khi nhận: {data.confirmation.minimumShelfLifeDays == null ? "Chưa xác nhận" : data.confirmation.minimumShelfLifeDays + " ngày"}</p></>}
-        {data.expiredOrPastDelivery && <p>Xác nhận gần nhất đã hết hiệu lực hoặc quá ngày giao.</p>}
         {!data.mapping.active && <p>Liên kết không hoạt động hoặc không đúng loại kho.</p>}
       </div>
       <div className="space-y-3 rounded-lg border border-[var(--admin-line)] p-3">
@@ -104,7 +104,8 @@ export function SupplierSupplyEvidencePanel({ mappingId }: { mappingId: string }
       <details><summary className="cursor-pointer font-semibold">Lịch sử ghi nhận ({data.history.length})</summary>
         {data.history.map(item => <div key={item.id} className="border-b py-2 text-xs">
           <p>{item.kind === "POLICY" ? "Điều kiện hạn dùng" : "Xác nhận cung ứng"} · {dateText(item.recordedAt)}</p>
-          <p>Hạn dùng: {item.minimumShelfLifeDays ?? "Chưa rõ"}{item.minimumShelfLifeDays != null && " ngày"}{item.availablePacks != null && " · Số lượng đặt: " + item.availablePacks}</p>
+          <p>Hạn dùng: {item.minimumShelfLifeDays ?? "Chưa rõ"}{item.minimumShelfLifeDays != null && " ngày"}{item.availablePacks != null && " · Có thể cung ứng: " + item.availablePacks}</p>
+          {item.kind === "CONFIRMATION" && <p>{item.deliveryAt && "Ngày giao: " + dateText(item.deliveryAt) + " · "}Hiệu lực đến: {dateText(item.validUntil)}</p>}
           <p>Tham chiếu: {item.evidenceReference}</p>
           {item.mappingUpdatedAt !== data.mapping.mappingUpdatedAt && <p>Không còn phù hợp với phiên bản quy cách hiện tại.</p>}
         </div>)}

@@ -21,6 +21,7 @@ const purchaseRequest = {
     id: 'purchase',
     requestNumber: 'PR-1',
     status: 'SENT',
+    emailSentAt: new Date('2026-11-01T00:00:00.000Z'),
     supplierId: 'supplier',
     supplier: { id: 'supplier', name: 'Supplier', status: 'ACTIVE', email: 'private-email',
         products: [], ingredients: [] },
@@ -36,7 +37,7 @@ const session = { id: 'private-session-id', createdById: 'owner-id', assignedCou
 const selfApproval = { ...session, id: 'private-self-approval-id', assignedCounterId: 'admin-counter-id' };
 const sessions = new Map([session, selfApproval].map(row => [row.id, row]));
 const receiveInput = {
-    items: [{ purchaseRequestItemId: 'purchase-item', receivedQuantity: 1 }] };
+    items: [{ purchaseRequestItemId: 'purchase-item', receivedQuantity: 1, batches: [{ quantity: 1 }] }] };
 const logs = [];
 let storedReceipt;
 let receiveCount = 0;
@@ -48,7 +49,13 @@ let originalDataProvider;
 const prisma = {
     goodsReceipt: { findUnique: async ({ where }) =>
         storedReceipt?.idempotencyKey === where.idempotencyKey ? storedReceipt : null },
-    inventory: { findUnique: async () => null },
+    inventory: { findUnique: async ({ where }) => where?.productId === 'product' ? {
+        id: 'inv-product', productId: 'product', quantity: 10, reservedStock: 0, minThreshold: 5,
+        product: { id: 'product', requiresRecipe: false, isActive: true, deletedAt: null, pendingDeleteUntil: null },
+        batches: [{ id: 'batch-1', quantity: 10, expirationDate: new Date('2099-01-01T00:00:00.000Z') }]
+    } : null },
+    purchaseRequestItem: { findMany: async () => [] },
+    purchaseOrderItem: { findMany: async () => [] },
     agentLog: { create: async ({ data }) => {
         assert.equal(inTransaction, false);
         logs.push(data);
@@ -72,17 +79,19 @@ const prisma = {
     }
 };
 
+const { Prisma: RealPrisma } = require('@prisma/client');
 const originalLoad = Module._load;
 const load = mock.method(Module, '_load', function (name, parent, isMain) {
     switch (name) {
         case '@cafe-project/database':
             return {
                 loadVerifiedReconciliationProposals: async () => new Map(),
+                packagedStockBalance: inv => ({ valid: true, eligible: inv.quantity, available: inv.quantity - inv.reservedStock }),
                 prisma, UserRole: roles, PurchaseRequestStatus: { SENT: 'SENT', RECEIVED: 'RECEIVED' },
                 ToppingType: { ADD: 'ADD', REMOVE: 'REMOVE', SUBSTITUTE: 'SUBSTITUTE' },
                 StockCountStatus: { DRAFT: 'DRAFT', PENDING_APPROVAL: 'PENDING_APPROVAL',
                     NEEDS_INVESTIGATION: 'NEEDS_INVESTIGATION' },
-                Prisma: { Decimal: class {}, TransactionIsolationLevel: { RepeatableRead: 'RepeatableRead' } }
+                Prisma: { Decimal: RealPrisma.Decimal, TransactionIsolationLevel: { RepeatableRead: 'RepeatableRead' } }
             };
         case './auth.service':
             return {
@@ -91,7 +100,9 @@ const load = mock.method(Module, '_load', function (name, parent, isMain) {
                     id === 'customer-id' ? 'CUSTOMER' : 'STAFF' })
             };
         case './purchase.repository':
-            return { purchaseRepository: {
+            return {
+                ACTIVE_PURCHASE_REQUEST_STATUSES: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'SENT'],
+                purchaseRepository: {
                 findMany: async () => [purchaseRequest],
                 findById: async () => storedReceipt
                     ? { ...purchaseRequest, receipts: [receipt, storedReceipt] } : purchaseRequest,

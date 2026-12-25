@@ -98,14 +98,18 @@ export async function createVerifiedGraphD4Proposal(actorId: string, graphId: st
         supply.movementCursor !== ingredient.movementCursor.toString() ||
         supply.inboundOutstanding > 0 ||
         new Prisma.Decimal(supply.available).toString() !==
-            new Prisma.Decimal(c.perception.availableQuantity).toString()) {
+        new Prisma.Decimal(c.perception.availableQuantity).toString()) {
         throw new Error('STALE_CONTEXT');
     }
     const link = await prisma.supplierIngredient.findFirst({
-        where: { supplierId: r.supplier.supplierId, ingredientId: ingredient.id,
-            supplier: { status: 'ACTIVE', deletedAt: null } },
-        select: { supplierId: true, purchaseUnit: true, conversionQuantity: true,
-            conversionTargetUnit: true, pricePerBaseUnit: true, minOrderQuantity: true }
+        where: {
+            supplierId: r.supplier.supplierId, ingredientId: ingredient.id,
+            supplier: { status: 'ACTIVE', deletedAt: null }
+        },
+        select: {
+            supplierId: true, purchaseUnit: true, conversionQuantity: true,
+            conversionTargetUnit: true, pricePerBaseUnit: true, minOrderQuantity: true
+        }
     });
     if (!link || link.conversionTargetUnit !== ingredient.baseUnit ||
         link.purchaseUnit !== r.supplier.purchaseUnit ||
@@ -118,6 +122,7 @@ export async function createVerifiedGraphD4Proposal(actorId: string, graphId: st
     }
     // Deterministic ID makes a lost HTTP response safe to retry after restart.
     const proposalId = 'graph-' + graphId;
+    // liên kết  đề xuất mua hàng với graph
     const planningStartedAt = c.now;
     const planningEndsAt = new Date(Date.parse(planningStartedAt) +
         (c.reorderPolicy.planningDays + c.leadTimeDays + c.reorderPolicy.safetyDays) * 86400000).toISOString();
@@ -143,8 +148,10 @@ export async function createVerifiedGraphD4Proposal(actorId: string, graphId: st
     // but before any Backend proposal POST. The post-commit hooks below are
     // independent; none of these flags is enabled in shared environments.
     const result = await submitPurchaseProposal(snapshot, proposalId);
-    return { proposalId: result.proposalId,
-        version: result.version, contentHash: result.contentHash };
+    return {
+        proposalId: result.proposalId,
+        version: result.version, contentHash: result.contentHash
+    };
 }
 
 /** Rechecks exact persisted ADMIN approval and deduplication inside Backend. */

@@ -34,10 +34,10 @@ const normalizeSupplierProductPayload = (payload: Partial<SupplierProductPayload
   termsBasis: payload.termsBasis,
   minOrderQuantity: payload.minOrderQuantity ?? payload.min_order_quantity,
   leadTimeDays: payload.leadTimeDays ?? payload.leadTime ?? payload.lead_time,
-  isPreferred: payload.isPreferred ?? false,
+  isPreferred: payload.isPreferred,
   supplierSku: payload.supplierSku ?? payload.supplier_sku ?? null,
   purchaseUnit: payload.purchaseUnit ?? payload.purchase_unit ?? null,
-  conversionQuantity: payload.conversionQuantity ? Number(payload.conversionQuantity) : payload.conversion_quantity ? Number(payload.conversion_quantity) : null,
+  conversionQuantity: payload.conversionQuantity ?? payload.conversion_quantity,
   conversionTargetUnit: payload.conversionTargetUnit ?? payload.conversion_target_unit ?? null,
 });
 
@@ -89,11 +89,9 @@ export const suppliersApi = {
     return unwrapApiList<SupplierProductPayload>(response.data, "supplierProducts").map(normalizeSupplierProduct);
   },
 
-  createSupplierProduct: async (payload: Partial<SupplierProduct>, evidence?: SupplyEvidenceInput): Promise<SupplierProduct> => {
+  createSupplierProduct: async (payload: Partial<SupplierProduct>): Promise<SupplierProduct> => {
     const mapping = normalizeSupplierProductPayload(payload);
-    const response = evidence
-      ? await apiClient.post("/supplier-products/with-evidence", { mapping, evidence })
-      : await apiClient.post("/supplier-products", mapping);
+    const response = await apiClient.post("/supplier-products", mapping);
     return normalizeSupplierProduct(unwrapApiField<SupplierProductPayload>(response.data, "supplierProduct"));
   },
 

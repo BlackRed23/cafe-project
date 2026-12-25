@@ -1,4 +1,4 @@
-import { apiClient, unwrapApiData } from "./client";
+import { apiClient, unwrapApiData, unwrapApiField } from "./client";
 
 export interface SystemSetting {
   key: string;
@@ -28,11 +28,12 @@ export const systemSettingsApi = {
 
   getSetting: async (key: string): Promise<SystemSetting> => {
     const response = await apiClient.get(`/system-settings/${encodeURIComponent(key)}`);
-    return normalizeSetting(unwrapApiData(response.data));
+    return normalizeSetting(unwrapApiField<SettingPayload>(response.data, "setting"));
   },
 
+  // update cho email và tất cả các thông tin
   updateSetting: async (key: string, value: string): Promise<SystemSetting> => {
     const response = await apiClient.patch(`/system-settings/${encodeURIComponent(key)}`, { value });
-    return normalizeSetting(unwrapApiData(response.data));
+    return normalizeSetting(unwrapApiField<SettingPayload>(response.data, "setting"));
   },
 };

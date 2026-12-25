@@ -1,3 +1,4 @@
+import { dashboardStyles } from "../dashboard.styles";
 import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -5,8 +6,6 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronUp,
-  Filter,
-  Info,
   ShieldAlert,
 } from "lucide-react";
 import { formatCurrency } from "../../../utils/formatCurrency";
@@ -15,53 +14,44 @@ import type {
   InsightsAnalyticsResponse,
   ProductAnalyticsResponse,
   ProductPerformanceRow,
-  ProductTypeFilter,
-  TrendAnalyticsResponse,
 } from "../dashboard.types";
 import type { AnalyticsSectionKey, AsyncSectionState } from "../hooks/useDashboardAnalytics";
-import { BusinessInsights } from "../components/BusinessInsights";
 import {
   DashboardErrorBanner,
   DashboardKpiCards,
   DashboardSectionSkeleton,
   type KpiCardItem,
 } from "../components/DashboardKpiCards";
-import { ProductAbcChart } from "../components/ProductAbcChart";
 import {
   DailyFinanceGroupedBarChart,
   RevenueCompositionDonut,
-  RevenueTrendChart,
 } from "../components/RevenueTrendChart";
 
 interface BusinessAnalyticsTabProps {
   finance: AsyncSectionState<FinanceAnalyticsResponse>;
   products: AsyncSectionState<ProductAnalyticsResponse>;
-  trends: AsyncSectionState<TrendAnalyticsResponse>;
   insights: AsyncSectionState<InsightsAnalyticsResponse>;
-  productType: ProductTypeFilter;
-  onProductTypeChange: (next: ProductTypeFilter) => void;
-  onLoadTrends: () => void;
-  onLoadInsights: () => void;
   onRetrySection: (section: AnalyticsSectionKey) => void;
 }
 
-const PRODUCT_TYPES: Array<{ key: ProductTypeFilter; label: string }> = [
-  { key: "ALL", label: "Tất cả" },
-  { key: "PREPARED", label: "Pha chế" },
-  { key: "PACKAGED", label: "Đóng gói" },
-];
-
 type ProductQuickFilter = "ALL" | "TOP" | "SLOW" | "UNSOLD" | "MISSING_COST";
 
+const PRODUCT_FILTERS: Array<{ key: ProductQuickFilter; label: string }> = [
+  { key: "ALL", label: "Tất cả" },
+  { key: "TOP", label: "Bán chạy" },
+  { key: "SLOW", label: "Bán chậm" },
+  { key: "UNSOLD", label: "Chưa bán" },
+  { key: "MISSING_COST", label: "Thiếu giá vốn" },
+];
+
 const TAG_MAP: Record<
-  ProductPerformanceRow["performanceTag"],
+  Exclude<ProductPerformanceRow["performanceTag"], "UNSOLD">,
   { label: string; tone: "ok" | "warn" | "danger" | "neutral" | "info" }
 > = {
   TOP_SELLER: { label: "Bán chạy (A)", tone: "ok" },
   HIGH_PROFIT: { label: "Lãi cao", tone: "ok" },
   LOW_MARGIN: { label: "Biên thấp", tone: "danger" },
   SLOW_MOVER: { label: "Bán chậm", tone: "warn" },
-  UNSOLD: { label: "Chưa bán", tone: "neutral" },
   MISSING_COST: { label: "Thiếu giá vốn", tone: "danger" },
   NORMAL: { label: "Ổn định", tone: "info" },
 };
@@ -71,69 +61,39 @@ const INITIAL_PRODUCT_ROWS = 10;
 export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
   finance,
   products,
-  trends,
   insights,
-  productType,
-  onProductTypeChange,
-  onLoadTrends,
-  onLoadInsights,
   onRetrySection,
 }) => {
   const [showFinanceDetail, setShowFinanceDetail] = useState(false);
-  const [showTrendPanel, setShowTrendPanel] = useState(false);
-  const [showInsightsPanel, setShowInsightsPanel] = useState(false);
   const [quickFilter, setQuickFilter] = useState<ProductQuickFilter>("ALL");
   const [expandedProductId, setExpandedProductId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(INITIAL_PRODUCT_ROWS);
 
-  const filteredProducts = useMemo(() => {
+  const productGroups = useMemo<Record<ProductQuickFilter, ProductPerformanceRow[]>>(() => {
     const all = products.data?.allProducts ?? [];
-    if (quickFilter === "TOP") {
-      return all.filter((p) => p.performanceTag === "TOP_SELLER" || p.abcClass === "A");
-    }
-    if (quickFilter === "SLOW") {
-      return all.filter((p) => p.performanceTag === "SLOW_MOVER");
-    }
-    if (quickFilter === "UNSOLD") {
-      return all.filter((p) => p.performanceTag === "UNSOLD");
-    }
-    if (quickFilter === "MISSING_COST") {
-      return all.filter((p) => p.hasMissingCostSnapshot || p.hasUnconfirmedZeroCost);
-    }
-    return all;
-  }, [products.data, quickFilter]);
+    const revenueRows = all.filter((p) => p.recognizedRevenue > 0);
+    const avgSoldQty = revenueRows.length
+      ? revenueRows.reduce((sum, p) => sum + p.soldQty, 0) / revenueRows.length
+      : 0;
+    const slowThreshold = Math.max(2, avgSoldQty * 0.4);
+    return {
+      ALL: all,
+      TOP: products.data?.topSellers.slice(0, 10) ?? [],
+      SLOW: all.filter((p) => p.soldQty > 0 && p.soldQty < slowThreshold),
+      UNSOLD: all.filter((p) => p.isActive && p.soldQty === 0),
+      MISSING_COST: all.filter((p) => p.hasMissingCostSnapshot || p.hasUnconfirmedZeroCost),
+    };
+  }, [products.data]);
+  const filteredProducts = productGroups[quickFilter];
 
-  const businessInsights = useMemo(
-    () =>
-      (insights.data?.insights ?? []).filter(
-        (i) => i.type !== "INVENTORY"
-      ),
-    [insights.data]
+  const financeShowsMissingCost = !finance.error && finance.data?.costQualityAlerts.some(
+    (alert) => alert.code === "MISSING_COST_SNAPSHOT" && alert.severity === "CRITICAL"
   );
-
-  const businessAnomalies = useMemo(
-    () =>
-      (insights.data?.anomalies ?? []).filter(
-        (a) => !a.code.toUpperCase().includes("STOCK") && !a.code.toUpperCase().includes("INVENTORY")
-      ),
-    [insights.data]
+  const businessAnomalies = (insights.data?.anomalies ?? []).filter(
+    (a) => a.severity === "CRITICAL" &&
+      !a.code.includes("STOCK") && !a.code.includes("INVENTORY") &&
+      !(a.code === "MISSING_COST_SNAPSHOT" && financeShowsMissingCost)
   );
-
-  const handleToggleTrends = () => {
-    const next = !showTrendPanel;
-    setShowTrendPanel(next);
-    if (next && !trends.data && !trends.loading) {
-      onLoadTrends();
-    }
-  };
-
-  const handleToggleInsights = () => {
-    const next = !showInsightsPanel;
-    setShowInsightsPanel(next);
-    if (next && !insights.data && !insights.loading) {
-      onLoadInsights();
-    }
-  };
 
   const financeSummary = finance.data?.summary;
   const financeComparison = finance.data?.comparison;
@@ -145,13 +105,6 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
           label: "Doanh thu sản phẩm",
           value: formatCurrency(financeSummary.recognizedRevenue),
           comparison: financeComparison.recognizedRevenue,
-        },
-        {
-          id: "biz-cogs",
-          label: "Giá vốn (COGS)",
-          value: formatCurrency(financeSummary.cogs),
-          comparison: financeComparison.cogs,
-          invertTrendColor: true,
         },
         {
           id: "biz-gp",
@@ -176,13 +129,17 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
           comparison: financeComparison.completedOrders,
         },
         {
-          id: "biz-aov",
-          label: "Giá trị đơn TB (AOV)",
-          value:
-            financeSummary.aov !== null
-              ? formatCurrency(financeSummary.aov)
-              : "Chưa khả dụng",
-          comparison: financeComparison.aov,
+          id: "biz-quantity",
+          label: "Số lượng bán",
+          value: String(financeSummary.soldQuantity),
+          comparison: financeComparison.soldQuantity,
+        },
+        {
+          id: "biz-completion",
+          label: "Tỷ lệ hoàn tất đơn",
+          value: financeSummary.orderCompletionRate === null
+            ? "Chưa khả dụng"
+            : `${financeSummary.orderCompletionRate.toFixed(1)}%`,
         },
       ]
     : [];
@@ -204,7 +161,7 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
               {finance.data.costQualityAlerts.map((alert) => (
                 <div
                   key={alert.code}
-                  className="dash-banner"
+                  className={dashboardStyles.banner}
                   data-tone={alert.severity === "CRITICAL" ? "danger" : "warn"}
                 >
                   <AlertTriangle size={16} className="mt-0.5 shrink-0" />
@@ -214,7 +171,7 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
             </div>
           )}
 
-          <DashboardKpiCards items={financialKpis} />
+          <DashboardKpiCards items={financialKpis} variant="business" />
 
           <div className="grid gap-4 lg:grid-cols-3">
             <div className="lg:col-span-2">
@@ -229,19 +186,12 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
             />
           </div>
 
-          {/* Collapsible Supplementary Financial Details & Daily Ledger */}
-          <section className="dash-card flex flex-col gap-3">
+          <section className={`${dashboardStyles.card} flex flex-col gap-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-3 text-xs">
-                <h3 className="dash-heading text-base">Chi tiết tài chính & sổ cái theo ngày</h3>
-                <span className="dash-badge" data-tone="neutral">
-                  Phí ship: {formatCurrency(financeSummary.shippingRevenue)}
-                </span>
-                <span className="dash-badge" data-tone="neutral">
-                  Tổng GT đơn: {formatCurrency(financeSummary.grossOrderValue)}
-                </span>
+                <h3 className={`${dashboardStyles.heading} text-base`}>Chi tiết tài chính</h3>
                 {financeSummary.unpaidCompletedOrders > 0 && (
-                  <span className="dash-badge" data-tone="warn">
+                  <span className={dashboardStyles.badge} data-tone="warn">
                     Chưa thanh toán: {financeSummary.unpaidCompletedOrders} đơn (
                     {formatCurrency(financeSummary.unpaidCompletedRevenue)})
                   </span>
@@ -267,25 +217,25 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
             {showFinanceDetail && (
               <div className="flex flex-col gap-3 pt-2 border-t border-[var(--admin-line)]">
                 <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4 text-xs">
-                  <div className="dash-card-soft">
+                  <div className={dashboardStyles.softCard}>
                     <span className="text-[var(--admin-muted)]">Phí vận chuyển (tách riêng)</span>
                     <p className="font-bold mt-0.5 tabular-nums">
                       {formatCurrency(financeSummary.shippingRevenue)}
                     </p>
                   </div>
-                  <div className="dash-card-soft">
+                  <div className={dashboardStyles.softCard}>
                     <span className="text-[var(--admin-muted)]">Tổng giá trị đơn hàng</span>
                     <p className="font-bold mt-0.5 tabular-nums">
                       {formatCurrency(financeSummary.grossOrderValue)}
                     </p>
                   </div>
-                  <div className="dash-card-soft">
+                  <div className={dashboardStyles.softCard}>
                     <span className="text-[var(--admin-muted)]">Chi phí hao hụt (WASTE)</span>
                     <p className="font-bold mt-0.5 tabular-nums">
                       {formatCurrency(financeSummary.wasteCost)}
                     </p>
                   </div>
-                  <div className="dash-card-soft">
+                  <div className={dashboardStyles.softCard}>
                     <span className="text-[var(--admin-muted)]">Đơn đã / chưa thanh toán</span>
                     <p className="font-bold mt-0.5 tabular-nums">
                       {financeSummary.paidCompletedOrders} PAID · {financeSummary.unpaidCompletedOrders} chưa PAID
@@ -293,8 +243,8 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
                   </div>
                 </div>
 
-                <div className="dash-table-wrap">
-                  <table className="dash-table">
+                <div className={dashboardStyles.businessTableWrap}>
+                  <table className={dashboardStyles.table}>
                     <thead>
                       <tr>
                         <th className="text-left">Ngày (VN)</th>
@@ -348,112 +298,9 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
         </>
       ) : null}
 
-      {/* SECTION 2: MOVING AVERAGE & TREND ANALYSIS (Lazy-loaded on expand) */}
-      <section className="dash-card flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h3 className="dash-heading text-base">
-              Xu hướng doanh thu & Moving Average (MA7 / MA14 / MA30)
-            </h3>
-            {trends.data && (
-              <span
-                className="dash-badge"
-                data-tone={trends.data.historySufficiency.canAssertStrongTrend ? "ok" : "warn"}
-              >
-                {trends.data.historySufficiency.activeTransactionDays}/
-                {trends.data.historySufficiency.totalDaysInWindow} ngày có đơn
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={handleToggleTrends}
-            className="text-xs font-semibold text-[var(--admin-primary)] inline-flex items-center gap-1 cursor-pointer"
-          >
-            {showTrendPanel ? (
-              <>
-                Thu gọn <ChevronUp size={14} />
-              </>
-            ) : (
-              <>
-                Mở phân tích MA <ChevronDown size={14} />
-              </>
-            )}
-          </button>
-        </div>
-
-        {showTrendPanel && (
-          <div className="flex flex-col gap-3 pt-2 border-t border-[var(--admin-line)]">
-            {trends.loading && !trends.data && (
-              <div className="dash-skeleton h-52" />
-            )}
-            {trends.error && (
-              <DashboardErrorBanner
-                message={trends.error}
-                onRetry={() => onRetrySection("trends")}
-              />
-            )}
-            {trends.data && (
-              <>
-                <div
-                  className="dash-banner"
-                  data-tone={
-                    trends.data.historySufficiency.canAssertStrongTrend ? "info" : "warn"
-                  }
-                >
-                  <Info size={15} className="mt-0.5 shrink-0" />
-                  <p className="text-xs">{trends.data.historySufficiency.note}</p>
-                </div>
-                <RevenueTrendChart
-                  data={trends.data.dailyTrends}
-                  title="Đường xu hướng doanh thu & trung bình động (MA7 / MA14 / MA30)"
-                  showMovingAverages
-                />
-              </>
-            )}
-          </div>
-        )}
-      </section>
-
-      {/* SECTION 3: PRODUCT ANALYSIS & ABC (Local productType filter only affects this area) */}
       <section className="flex flex-col gap-4">
-        <div className="dash-card flex flex-wrap items-center justify-between gap-3 py-3">
-          <div>
-            <h2 className="dash-heading text-lg">Phân tích sản phẩm & ABC</h2>
-            {products.data && (
-              <p className="text-xs text-[var(--admin-muted)]">
-                Đang bán: {products.data.catalogSummary.activeProducts}/
-                {products.data.catalogSummary.totalProducts} · Có bán:{" "}
-                {products.data.catalogSummary.productsWithSales} · Chưa bán:{" "}
-                {products.data.catalogSummary.unsoldActiveProducts}
-              </p>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--admin-muted)]">
-              <Filter size={13} /> Loại sản phẩm:
-            </span>
-            <div className="dash-pill-group" role="group" aria-label="Lọc loại sản phẩm cục bộ">
-              {PRODUCT_TYPES.map((pt) => (
-                <button
-                  key={pt.key}
-                  type="button"
-                  className="dash-pill"
-                  data-active={productType === pt.key}
-                  onClick={() => {
-                    onProductTypeChange(pt.key);
-                    setVisibleCount(INITIAL_PRODUCT_ROWS);
-                  }}
-                >
-                  {pt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
         {products.loading && !products.data ? (
-          <DashboardSectionSkeleton label="Đang tải phân tích sản phẩm & ABC..." cards={4} />
+          <DashboardSectionSkeleton label="Đang tải phân tích sản phẩm..." cards={4} />
         ) : products.error ? (
           <DashboardErrorBanner
             message={products.error}
@@ -461,53 +308,37 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
           />
         ) : products.data ? (
           <>
-            {products.data.missingCostProducts.length > 0 && (
-              <div className="dash-banner" data-tone="warn">
+            {productGroups.MISSING_COST.length > 0 && (
+              <div className={dashboardStyles.banner} data-tone="warn">
                 <AlertTriangle size={16} className="mt-0.5 shrink-0" />
                 <p className="text-xs">
                   <strong>
-                    {products.data.missingCostProducts.length} sản phẩm chưa xác nhận giá vốn lịch sử:
+                    {productGroups.MISSING_COST.length} sản phẩm chưa xác nhận giá vốn lịch sử:
                   </strong>{" "}
-                  {products.data.missingCostProducts.map((p) => p.productName).join(", ")}.
+                  {productGroups.MISSING_COST.map((p) => p.productName).join(", ")}.
                 </p>
               </div>
             )}
 
-            <ProductAbcChart
-              abcAnalysis={products.data.abcAnalysis}
-              products={products.data.allProducts}
-            />
-
             {/* Unified Product Performance Table */}
-            <section className="dash-card flex flex-col gap-3">
+            <section className={`${dashboardStyles.card} flex flex-col gap-3`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="dash-heading text-base">
+                <h3 className={`${dashboardStyles.heading} text-base`}>
                   Hiệu quả sản phẩm ({filteredProducts.length})
                 </h3>
-                <div className="dash-pill-group" role="group" aria-label="Lọc nhanh sản phẩm">
-                  {(
-                    [
-                      { key: "ALL", label: `Tất cả (${products.data.allProducts.length})` },
-                      { key: "TOP", label: `Bán chạy (${products.data.topSellers.length})` },
-                      { key: "SLOW", label: `Bán chậm (${products.data.slowMovers.length})` },
-                      { key: "UNSOLD", label: `Chưa bán (${products.data.unsoldProducts.length})` },
-                      {
-                        key: "MISSING_COST",
-                        label: `Thiếu giá vốn (${products.data.missingCostProducts.length})`,
-                      },
-                    ] as Array<{ key: ProductQuickFilter; label: string }>
-                  ).map((chip) => (
+                <div className={dashboardStyles.pillGroup} role="group" aria-label="Lọc nhanh sản phẩm">
+                  {PRODUCT_FILTERS.map((chip) => (
                     <button
                       key={chip.key}
                       type="button"
-                      className="dash-pill"
+                      className={dashboardStyles.pill}
                       data-active={quickFilter === chip.key}
                       onClick={() => {
                         setQuickFilter(chip.key);
                         setVisibleCount(INITIAL_PRODUCT_ROWS);
                       }}
                     >
-                      {chip.label}
+                      {chip.label} ({productGroups[chip.key].length})
                     </button>
                   ))}
                 </div>
@@ -519,8 +350,8 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
                 </div>
               ) : (
                 <>
-                  <div className="dash-table-wrap">
-                    <table className="dash-table">
+                  <div className={dashboardStyles.businessTableWrap}>
+                    <table className={dashboardStyles.table}>
                       <thead>
                         <tr>
                           <th className="text-left">Sản phẩm</th>
@@ -535,7 +366,7 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
                       </thead>
                       <tbody>
                         {filteredProducts.slice(0, visibleCount).map((p) => {
-                          const tag = TAG_MAP[p.performanceTag];
+                          const tag = p.performanceTag === "UNSOLD" ? null : TAG_MAP[p.performanceTag];
                           const isOpen = expandedProductId === p.productId;
                           return (
                             <React.Fragment key={p.productId}>
@@ -548,14 +379,15 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
                                     >
                                       {p.productName}
                                     </Link>
-                                    <span className="dash-badge" data-tone={tag.tone}>
-                                      {tag.label}
-                                    </span>
+                                    {tag && (
+                                      <span className={dashboardStyles.badge} data-tone={tag.tone}>
+                                        {tag.label}
+                                      </span>
+                                    )}
                                   </div>
-                                  <div className="text-[11px] text-[var(--admin-muted)]">
-                                    {p.productSku}
-                                    {!p.isActive ? " · Ngừng bán" : ""}
-                                  </div>
+                                  {!p.isActive && (
+                                    <span className="text-[11px] text-[var(--admin-muted)]">Ngừng bán</span>
+                                  )}
                                 </td>
                                 <td className="text-xs">
                                   {p.productType === "PACKAGED"
@@ -677,97 +509,27 @@ export const BusinessAnalyticsTab: React.FC<BusinessAnalyticsTabProps> = ({
         ) : null}
       </section>
 
-      {/* SECTION 4: BUSINESS INSIGHTS & ANOMALIES (Lazy-loaded on expand) */}
-      <section className="dash-card flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h3 className="dash-heading text-base">
-              Nhận định kinh doanh & chất lượng dữ liệu
-            </h3>
-            {insights.data && (
-              <span className="dash-badge" data-tone="neutral">
-                {businessInsights.length} nhận định
-              </span>
+      {insights.loading && !insights.data && (
+        <p role="status" className="text-xs text-[var(--admin-muted)]">Đang kiểm tra cảnh báo kinh doanh…</p>
+      )}
+      {insights.error && (
+        <DashboardErrorBanner message={insights.error} onRetry={() => onRetrySection("insights")} />
+      )}
+      {businessAnomalies.map((an) => (
+        <div key={an.id} className={dashboardStyles.banner} data-tone="danger" role="alert">
+          <ShieldAlert size={16} className="mt-0.5 shrink-0" />
+          <div className="flex flex-col gap-1 text-xs">
+            <strong>{an.title}</strong>
+            <p>{an.description}</p>
+            <p>Hiện tại: {an.currentValue} · Ngưỡng: {an.expectedOrThreshold}</p>
+            {an.modulePath && (
+              <Link to={an.modulePath} className="inline-flex items-center gap-1 font-bold hover:underline">
+                Kiểm tra <ArrowRight size={11} />
+              </Link>
             )}
           </div>
-          <button
-            type="button"
-            onClick={handleToggleInsights}
-            className="text-xs font-semibold text-[var(--admin-primary)] inline-flex items-center gap-1 cursor-pointer"
-          >
-            {showInsightsPanel ? (
-              <>
-                Thu gọn <ChevronUp size={14} />
-              </>
-            ) : (
-              <>
-                Xem nhận định & bằng chứng <ChevronDown size={14} />
-              </>
-            )}
-          </button>
         </div>
-
-        {showInsightsPanel && (
-          <div className="flex flex-col gap-3 pt-2 border-t border-[var(--admin-line)]">
-            {insights.loading && !insights.data && <div className="dash-skeleton h-32" />}
-            {insights.error && (
-              <DashboardErrorBanner
-                message={insights.error}
-                onRetry={() => onRetrySection("insights")}
-              />
-            )}
-            {insights.data && (
-              <>
-                {businessAnomalies.length > 0 && (
-                  <div className="grid gap-2.5 md:grid-cols-2">
-                    {businessAnomalies.map((an) => (
-                      <div key={an.id} className="dash-card-soft flex flex-col gap-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {an.severity === "CRITICAL" ? (
-                            <ShieldAlert size={14} className="text-[var(--dash-danger-ink)]" />
-                          ) : (
-                            <AlertTriangle size={14} className="text-[var(--dash-warn-ink)]" />
-                          )}
-                          <span
-                            className="dash-badge"
-                            data-tone={an.category === "DATA_QUALITY" ? "danger" : "warn"}
-                          >
-                            {an.category === "DATA_QUALITY"
-                              ? "Chất lượng dữ liệu"
-                              : "Bất thường kinh doanh"}
-                          </span>
-                        </div>
-                        <h4 className="text-xs font-bold">{an.title}</h4>
-                        <p className="text-xs text-[var(--admin-muted)]">{an.description}</p>
-                        <div className="text-[11px] pt-1 border-t border-[var(--admin-line)] flex flex-wrap items-center justify-between gap-2">
-                          <span>
-                            Hiện tại: <strong>{an.currentValue}</strong> · Ngưỡng:{" "}
-                            {an.expectedOrThreshold}
-                          </span>
-                          {an.modulePath && (
-                            <Link
-                              to={an.modulePath}
-                              className="inline-flex items-center gap-1 font-bold text-[var(--admin-primary)] hover:underline"
-                            >
-                              Kiểm tra <ArrowRight size={11} />
-                            </Link>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <BusinessInsights
-                  insights={businessInsights}
-                  title="Nhận định tài chính, sản phẩm & xu hướng"
-                  compact
-                />
-              </>
-            )}
-          </div>
-        )}
-      </section>
+      ))}
     </div>
   );
 };

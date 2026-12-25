@@ -8,6 +8,8 @@ import { sendSuccess } from '../../common/response';
 import { authenticate, requireRole, type AuthenticatedRequest } from '../auth/auth.middleware';
 import { recordBackendDenial } from '../auth/security-denial-audit';
 import { startWorkflowVerificationViaAgentService } from './agent.client';
+import { purchaseRepository } from '../purchase/purchase.repository';
+import { resolvePurchaseRequestLineage } from '../purchase/purchase.service';
 
 /**
  * Frontend-safe projection of legacy AgentExecution records.
@@ -122,10 +124,13 @@ export const loadAgentFrontendExecution: AgentSummaryLoader = async id => {
     });
 };
 
-// Historical Graph evidence, separate from AgentExecution. The server checks
-// ownership and lineage before projecting only allowlisted business facts.
 const graphRef = z.string().regex(/^[a-f0-9]{64}$/);
-const sessionRef = z.string().regex(/^scan_[0-9]+_[a-z0-9]+(?:_[0-9]+(?:_retry1)?)?$/).max(100);
+// Match the current Agent batch child identity (index, attempt, optional owner prefix)
+// as well as the historical scan and retry identities. Hash checks below remain mandatory.
+const manualSessionRef = z.string().regex(/^scan_[0-9]+_[a-z0-9]+(?:_[0-9]+(?:_retry1|_a[1-9][0-9]*(?:_[a-f0-9]{8})?)?)?$/).max(100);
+const eventSessionRef = z.string().regex(/^event_[a-f0-9]{48}$/);
+const sessionRef = z.union([manualSessionRef, eventSessionRef]);
+const isParentManualScan = (value: string) => /^scan_[0-9]+_[a-z0-9]+$/.test(value);
 const ingredientRef = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,119}$/);
 const quantity = z.string().regex(/^\d{1,16}(\.\d{1,6})?$/);
 const graphStatuses = z.enum(['RUNNING', 'AWAITING_APPROVAL', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'UNKNOWN', 'DEGRADED_LLM', 'HELD_POLICY']);
@@ -144,6 +149,8 @@ const graphTools: Record<string, string> = {
     getPurchaseDraftPlan: 'Đối chiếu nhu cầu nhập và nhà cung cấp',
 };
 const graphReasons: Record<string, string> = {
+    INVALID_BASE_UNIT: 'Đơn vị chuẩn nguyên liệu chưa được hỗ trợ. Cần xác minh quy đổi về g, ml hoặc cái trước khi phân tích.',
+    ANOMALOUS_INVENTORY: 'Dữ liệu tồn kho hoặc lô hàng chưa nhất quán. Cần đối chiếu trước khi tạo yêu cầu mua hàng.',
     PROVIDER_UNAVAILABLE: 'Dịch vụ mô hình AI tạm thời không khả dụng.',
     PROVIDER_REQUEST_FAILED: 'Chưa nhận được phản hồi hợp lệ từ mô hình AI.',
     PROVIDER_TIMEOUT: 'Mô hình AI phản hồi quá thời gian cho phép.',
@@ -253,12 +260,17 @@ const d4BusinessFactsSchema = z.object({
 const eventSchema = z.object({
     node: z.string(), status: z.string(), at: z.iso.datetime(), code: z.string().optional(), tool: z.string().optional(),
     d4Plan: z.object({ steps: z.array(z.object({ tool: z.string() })).max(10) }).optional().catch(undefined),
-    d4Step: z.object({ tool: z.string(), attempt: z.number().int().min(1).max(2),
+    d4Step: z.object({
+        tool: z.string(), attempt: z.number().int().min(1).max(2),
         result: z.string().optional(),
         businessFacts: d4BusinessFactsSchema,
-        evidence: z.object({ validated: z.boolean(), mode: z.string(), status: z.string(),
-            durationMs: z.number().finite().nonnegative() }) }).optional().catch(undefined),
-    nativeSelection: z.object({ httpStatus: z.literal(200), finishReason: z.literal('tool_calls'),
+        evidence: z.object({
+            validated: z.boolean(), mode: z.string(), status: z.string(),
+            durationMs: z.number().finite().nonnegative()
+        })
+    }).optional().catch(undefined),
+    nativeSelection: z.object({
+        httpStatus: z.literal(200), finishReason: z.literal('tool_calls'),
         toolCallsCount: z.literal(1), toolsExposed: z.array(z.string()).max(7),
         nativeToolCallId: z.string().min(1).max(120), argumentsValidation: z.literal('PASS')
     }).optional().catch(undefined),
@@ -305,10 +317,12 @@ const graphAuditSchema = z.object({
     productIds: z.array(ingredientRef).max(4).optional().default([]),
     productEvidence: z.array(productEvidenceSchema).max(4).optional().catch(undefined),
     trace: z.array(eventSchema).max(1000), classifications: z.array(z.string()).max(150).optional().catch(undefined),
-    perception: z.array(z.object({ ingredientId: ingredientRef, dataQualityStatus: z.literal('VERIFIED'),
+    perception: z.array(z.object({
+        ingredientId: ingredientRef, dataQualityStatus: z.literal('VERIFIED'),
         baseUnit: z.enum(['ml', 'g', 'piece']), physicalQuantity: quantity, reservedQuantity: quantity,
         availableQuantity: quantity, thresholdQuantity: quantity,
-        lotBreakdown: z.array(z.object({ quantityRemaining: quantity,
+        lotBreakdown: z.array(z.object({
+            quantityRemaining: quantity,
             expirationDate: z.iso.datetime().nullable(), eligible: z.boolean()
         })).max(1000).optional().catch(undefined),
         excludedQuantityByReason: z.object({ expired: quantity, qualityHold: quantity }).optional().catch(undefined),
@@ -316,17 +330,23 @@ const graphAuditSchema = z.object({
         forecastConfidence: z.enum(['LOW', 'MEDIUM', 'HIGH']).optional().catch(undefined),
         demandWindowDays: z.number().int().positive().max(365).optional().catch(undefined),
         observedConsumptionMovements: z.number().int().nonnegative().optional().catch(undefined),
-        outstandingPurchaseRequests: z.array(z.object({ id: ingredientRef,
-            status: z.enum(['PENDING', 'APPROVED', 'SENT']) })).max(100).optional().catch(undefined)
+        outstandingPurchaseRequests: z.array(z.object({
+            id: ingredientRef,
+            status: z.enum(['PENDING', 'APPROVED', 'SENT'])
+        })).max(100).optional().catch(undefined)
     })).max(4).optional().catch(undefined),
-    d4Recommendation: z.object({ status: z.enum(['HOLD', 'NO_PURCHASE_NEEDED', 'REVIEW_CANDIDATE']),
-        reasons: z.array(z.string()).max(100), confirmed: z.object({ stockBase: quantity, targetBase: quantity,
+    d4Recommendation: z.object({
+        status: z.enum(['HOLD', 'NO_PURCHASE_NEEDED', 'REVIEW_CANDIDATE']),
+        reasons: z.array(z.string()).max(100), confirmed: z.object({
+            stockBase: quantity, targetBase: quantity,
             shortageBase: quantity, purchaseBase: quantity.nullable(),
             purchasePacks: z.number().int().nonnegative().max(1000000000).nullable().optional().catch(undefined)
         }).nullable(),
-        supplier: z.object({ supplierId: ingredientRef, purchaseUnit: z.string().trim().min(1).max(64),
+        supplier: z.object({
+            supplierId: ingredientRef, purchaseUnit: z.string().trim().min(1).max(64),
             packSizeBase: quantity, minimumPacks: z.number().int().positive().max(1000000000),
-            estimatedCostReference: quantity }).nullable().optional().catch(undefined),
+            estimatedCostReference: quantity
+        }).nullable().optional().catch(undefined),
         reviewWarnings: z.array(z.string()).max(100).optional().catch(undefined)
     }).optional().catch(undefined),
     purchaseReconciliation: z.object({
@@ -397,21 +417,69 @@ const eventDescriptions: Record<string, [string, string, 'recorded' | 'held' | '
     'd4_recommendation:VERIFIED_DRAFT_CANDIDATE': ['Quyết định', 'Đã ghi nhận phương án đủ điều kiện xem xét lập đề xuất.', 'recorded'],
     'audit:CHECKPOINTED': ['Lưu nhật ký', 'Đã ghi nhận bước lưu tiến trình.', 'recorded'],
 };
-export type AgentGraphAuditRow = { id: string; action: string; output: string | null; reference_id: string | null;
-    createdBy: string | null; triggered_at: Date };
-export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: string) {
-    if (row.createdBy !== actorId || !graphActions.includes(row.action)) return null;
+export type AgentGraphAuditRow = {
+    id: string; action: string; output: string | null; reference_id: string | null;
+    createdBy: string | null; triggered_at: Date;
+    input?: string | null;
+    reference_type?: string | null;
+};
+export type AgentGraphReadScope =
+    | boolean
+    | { verifiedPurchaseSource?: boolean; allowVerifiedSystemScope?: boolean };
+const systemGraphInputSchema = z.object({
+    executionPrincipal: z.literal('SYSTEM_READ_ONLY'),
+    scanSessionId: sessionRef,
+    ingredientIds: z.array(ingredientRef).max(4).optional().default([]),
+    productIds: z.array(ingredientRef).max(4).optional().default([]),
+}).refine(input => input.ingredientIds.length > 0
+    ? input.productIds.length === 0 : input.productIds.length > 0);
+const sameIdList = (left: readonly string[], right: readonly string[]) => {
+    if (left.length !== right.length) return false;
+    const sortedLeft = [...left].sort();
+    const sortedRight = [...right].sort();
+    return sortedLeft.every((id, index) => id === sortedRight[index]);
+};
+function hasVerifiedSystemGraphSource(row: AgentGraphAuditRow, graph: z.infer<typeof graphAuditSchema>): boolean {
+    if (row.createdBy !== null || row.reference_type !== 'AgentGraphReadOnly' || !graphActions.includes(row.action)) {
+        return false;
+    }
+    if (typeof row.input !== 'string' || !row.input) return false;
+    let rawInput: unknown;
+    try { rawInput = JSON.parse(row.input); } catch { return false; }
+    const parsedInput = systemGraphInputSchema.safeParse(rawInput);
+    if (!parsedInput.success) return false;
+    return parsedInput.data.scanSessionId === graph.scanSessionId &&
+        sameIdList(parsedInput.data.ingredientIds, graph.ingredientIds) &&
+        sameIdList(parsedInput.data.productIds, graph.productIds);
+}
+export function toAgentGraphAuditSummary(
+    row: AgentGraphAuditRow,
+    viewerActorId: string,
+    scope: AgentGraphReadScope = false
+) {
+    if (!graphActions.includes(row.action)) return null;
+    const verifiedPurchaseSource = typeof scope === 'boolean' ? scope : scope.verifiedPurchaseSource === true;
+    const allowVerifiedSystemScope = typeof scope === 'object' && scope !== null && scope.allowVerifiedSystemScope === true;
     let raw: unknown;
     try { raw = JSON.parse(row.output ?? 'null'); } catch { return null; }
     const parsed = graphAuditSchema.safeParse(raw);
     if (!parsed.success) return null;
     const graph = parsed.data;
+    let executionPrincipal: string | null = null;
+    if (row.createdBy !== null && row.createdBy === viewerActorId) {
+        executionPrincipal = viewerActorId;
+    } else if (verifiedPurchaseSource && row.createdBy === null && viewerActorId === 'SYSTEM_READ_ONLY') {
+        executionPrincipal = 'SYSTEM_READ_ONLY';
+    } else if (allowVerifiedSystemScope && viewerActorId !== 'SYSTEM_READ_ONLY' && hasVerifiedSystemGraphSource(row, graph)) {
+        executionPrincipal = 'SYSTEM_READ_ONLY';
+    }
+    if (!executionPrincipal) return null;
     const hash = (parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-    if (row.reference_id !== graph.graphId || hash([actorId, graph.requestId]) !== graph.graphId) return null;
+    if (row.reference_id !== graph.graphId || hash([executionPrincipal, graph.requestId]) !== graph.graphId) return null;
     if (graph.checkpointDurable) {
-        const h = hash([actorId, graph.scanSessionId]);
+        const h = hash([executionPrincipal, graph.scanSessionId]);
         const requestId = [h.slice(0, 8), h.slice(8, 12), '5' + h.slice(13, 16),
-            ((parseInt(h[16]!, 16) & 3) | 8).toString(16) + h.slice(17, 20), h.slice(20, 32)].join('-');
+        ((parseInt(h[16]!, 16) & 3) | 8).toString(16) + h.slice(17, 20), h.slice(20, 32)].join('-');
         if (graph.requestId !== requestId) return null;
     }
     const events = graph.trace.map((event, i) => {
@@ -426,16 +494,18 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
             graph.inventoryObservationOnly === true && event.tool === 'getPurchaseDraftPlan';
         const verifiedRead = !!tool && ((graph.checkpointDurable && (inventoryRead || planRead)) ||
             (key === 'd4_registry_execution:REGISTERED_READ_VERIFIED' &&
-            !!proof && proof.tool === event.tool && proof.evidence.validated === true &&
-            proof.evidence.mode === 'BACKEND' && proof.evidence.status === 'SUCCEEDED'));
-        return { order: i + 1, at: event.at, title: known?.[0] ?? 'Bước xử lý khác',
+                !!proof && proof.tool === event.tool && proof.evidence.validated === true &&
+                proof.evidence.mode === 'BACKEND' && proof.evidence.status === 'SUCCEEDED'));
+        return {
+            order: i + 1, at: event.at, title: known?.[0] ?? 'Bước xử lý khác',
             description: verifiedRead ? 'Công cụ đã trả dữ liệu nghiệp vụ hợp lệ và được kiểm tra.' : known?.[1] ?? 'Đã ghi nhận sự kiện; chưa có diễn giải được xác minh.',
             state: verifiedRead ? 'verified' as const : known?.[2] ?? 'recorded' as const,
             tool, toolName: tool ? event.tool ?? null : null, reason: textFor(graphReasons, event.code),
             originalReasonCode: event.code ?? null,
             attempt: proof?.attempt ?? null,
             plannedTools: (event.d4Plan?.steps ?? []).map(step => textFor(graphTools, step.tool)).filter((name): name is string => name !== null),
-            durationMs: proof?.evidence.durationMs ?? null, verifiedRead };
+            durationMs: proof?.evidence.durationMs ?? null, verifiedRead
+        };
     });
     const occurred = (node: string, status: string) => graph.trace.some(e => e.node === node && e.status === status);
     const selected = graph.trace.find(e => e.status === 'LLM_READ_SELECTION_VERIFIED' &&
@@ -449,19 +519,21 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
             'INVENTORY_OBSERVATION_VERIFIED') &&
         (graph.productIds.length
             ? graph.productIds.every(id => graph.productEvidence?.some(row => row.productId === id)) &&
-                graph.trace.some((event, i) => event.tool === 'getProductInventoryEvidence' && events[i]?.verifiedRead)
+            graph.trace.some((event, i) => event.tool === 'getProductInventoryEvidence' && events[i]?.verifiedRead)
             : graph.ingredientIds.every(id => graph.perception?.some(row => row.ingredientId === id)) &&
-                ['getIngredientAvailability', 'getIngredientBatches'].every(tool =>
-                    graph.trace.some((event, i) => event.tool === tool && events[i]?.verifiedRead)));
+            ['getIngredientAvailability', 'getIngredientBatches'].every(tool =>
+                graph.trace.some((event, i) => event.tool === tool && events[i]?.verifiedRead)));
     const reasons = (values: string[]) => [...new Set(values.map(v => textFor(graphReasons, v) ?? 'Có điều kiện nghiệp vụ cần đối chiếu thêm.'))];
     const reconciliation = graph.purchaseReconciliation;
     const verifiedReconciliation = reconciliation && graph.ingredientIds.includes(reconciliation.ingredientId) &&
         graph.trace.some((event, i) => event.tool === 'reconcilePurchaseDemand' && events[i]?.verifiedRead)
-        ? { ingredientId: reconciliation.ingredientId, decision: reconciliation.decision,
+        ? {
+            ingredientId: reconciliation.ingredientId, decision: reconciliation.decision,
             grossDemandBase: reconciliation.grossDemandBase, outstandingBase: reconciliation.outstandingBase,
             deltaBase: reconciliation.deltaBase, evidenceComplete: reconciliation.evidenceComplete,
             purchaseRequestIds: reconciliation.purchaseRequestIds,
-            reasons: reasons(reconciliation.reasons.map(value => value.split(':').pop() ?? '')) }
+            reasons: reasons(reconciliation.reasons.map(value => value.split(':').pop() ?? ''))
+        }
         : null;
     const supplier = graph.d4Recommendation?.supplier;
     const confirmed = graph.d4Recommendation?.confirmed;
@@ -746,7 +818,8 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
     };
     const businessStatus = computeBusinessStatus();
 
-    return { graphId: graph.graphId, scanSessionId: graph.scanSessionId, auditId: row.id,
+    return {
+        graphId: graph.graphId, scanSessionId: graph.scanSessionId, auditId: row.id,
         status: graph.status, recordedAt: row.triggered_at.toISOString(), readOnly: graph.readOnly,
         checkpointDurable: graph.checkpointDurable, replayCached: graph.replayCached === true,
         inventoryObservationOnly: graph.inventoryObservationOnly === true, inventoryVerified,
@@ -755,8 +828,10 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
         productEvidence: (graph.productEvidence ?? []).filter(row => graph.productIds.includes(row.productId)),
         perception: (graph.perception ?? []).filter(p => graph.ingredientIds.includes(p.ingredientId)).map(p => {
             const { lotBreakdown, ...facts } = p;
-            return { ...facts, batchCount: lotBreakdown?.length ?? null,
-                eligibleBatchCount: lotBreakdown?.filter(lot => lot.eligible && Number(lot.quantityRemaining) > 0).length ?? null };
+            return {
+                ...facts, batchCount: lotBreakdown?.length ?? null,
+                eligibleBatchCount: lotBreakdown?.filter(lot => lot.eligible && Number(lot.quantityRemaining) > 0).length ?? null
+            };
         }),
         reason: textFor(graphReasons, resolvedStopCode) ?? textFor(graphReasons, graph.reason) ?? (graph.reason ? 'Cần đối chiếu nguyên nhân trong nhật ký hệ thống.' : null),
         findings: reasons(graph.classifications ?? []), events,
@@ -768,32 +843,138 @@ export function toAgentGraphAuditSummary(row: AgentGraphAuditRow, actorId: strin
         decisionRecorded: graph.trace.some(e => e.node === 'd4_recommendation' && ['HUMAN_REVIEW_REQUIRED_NO_WRITE', 'PROPOSAL_SOURCE_HELD', 'VERIFIED_DRAFT_CANDIDATE'].includes(e.status)),
         auditRecorded: occurred('audit', 'CHECKPOINTED'),
         reconciliation: verifiedReconciliation,
-        recommendation: graph.d4Recommendation && occurred('d4_evaluation', 'EVALUATED_READ_ONLY') ? { status: graph.d4Recommendation.status,
+        recommendation: graph.d4Recommendation && occurred('d4_evaluation', 'EVALUATED_READ_ONLY') ? {
+            status: graph.d4Recommendation.status,
             reasons: reasons(graph.d4Recommendation.reasons), confirmed: graph.d4Recommendation.confirmed,
-            reviewWarnings: reasons(graph.d4Recommendation.reviewWarnings ?? []), supplier: verifiedSupplier } : null };
+            reviewWarnings: reasons(graph.d4Recommendation.reviewWarnings ?? []), supplier: verifiedSupplier
+        } : null
+    };
 }
 type GraphAuditFilter = { auditIds?: string[]; scanSessionId?: string };
 type GraphAuditLoader = (actorId: string, ingredientId?: string, filter?: GraphAuditFilter) => Promise<AgentGraphAuditRow[]>;
-const loadGraphAudits: GraphAuditLoader = (actorId, ingredientId, filter) => prisma.agentLog.findMany({
-    where: { createdBy: actorId, reference_type: 'AgentGraphReadOnly', action: { in: graphActions },
-        ...(filter?.auditIds ? { id: { in: filter.auditIds } } : {}),
-        AND: [
-            ...(ingredientId ? [{ input: { contains: JSON.stringify(ingredientId) } }] : []),
-            ...(filter?.scanSessionId ? [{ OR: [
-                { input: { contains: JSON.stringify(filter.scanSessionId) } },
-                { input: { contains: '"scanSessionId":"' + filter.scanSessionId + '_' } }
-            ] }] : [])
-        ] },
-    select: { id: true, action: true, output: true, reference_id: true, createdBy: true, triggered_at: true },
-    orderBy: [{ triggered_at: 'desc' }, { id: 'desc' }],
-    take: filter?.auditIds?.length ?? (filter?.scanSessionId ? 201 : 30)
+const loadGraphAudits: GraphAuditLoader = (actorId, ingredientId, filter) => {
+    const targetedLookup = Boolean(filter?.auditIds?.length || filter?.scanSessionId);
+    return prisma.agentLog.findMany({
+        where: {
+            reference_type: 'AgentGraphReadOnly',
+            action: { in: graphActions },
+            ...(targetedLookup
+                ? {
+                    OR: [
+                        { createdBy: actorId },
+                        { createdBy: null, input: { contains: '"executionPrincipal":"SYSTEM_READ_ONLY"' } }
+                    ]
+                }
+                : { createdBy: actorId }),
+            ...(filter?.auditIds ? { id: { in: filter.auditIds } } : {}),
+            AND: [
+                ...(ingredientId ? [{ input: { contains: JSON.stringify(ingredientId) } }] : []),
+                ...(filter?.scanSessionId ? [{
+                    OR: [
+                        { input: { contains: JSON.stringify(filter.scanSessionId) } },
+                        ...(isParentManualScan(filter.scanSessionId)
+                            ? [{ input: { contains: '"scanSessionId":"' + filter.scanSessionId + '_' } }]
+                            : [])
+                    ]
+                }] : [])
+            ]
+        },
+        select: { id: true, action: true, input: true, output: true, reference_type: true, reference_id: true, createdBy: true, triggered_at: true },
+        orderBy: [{ triggered_at: 'desc' }, { id: 'desc' }],
+        take: filter?.auditIds?.length ?? (filter?.scanSessionId ? 201 : 30)
+    });
+};
+
+export type RecoveryGraphLink = { graphId: string; scanSessionId: string };
+export type RecoveryGraphAuditResult = {
+    recoveryFound?: boolean;
+    expectedCount?: number;
+    links: RecoveryGraphLink[];
+    rows: AgentGraphAuditRow[];
+};
+export type WorkflowEvidenceSummary = {
+    expected: number | null;
+    found: number;
+    verified: number;
+    missing: number | null;
+    invalid: number;
+    complete: boolean;
+};
+type RecoveryGraphLoader = (recoveryAuditId: string) => Promise<RecoveryGraphAuditResult>;
+const recoveryAuditOutputSchema = z.object({
+    runId: z.uuid(),
+    items: z.array(z.object({
+        scanSessionId: eventSessionRef,
+        graphId: graphRef.optional()
+    })).max(100)
 });
+const loadRecoveryGraphAudits: RecoveryGraphLoader = async (recoveryAuditId) => {
+    const recovery = await prisma.agentLog.findUnique({
+        where: { id: recoveryAuditId },
+        select: { id: true, action: true, reference_type: true, reference_id: true, createdBy: true, output: true }
+    });
+    if (!recovery || recovery.action !== 'AGENT_ALERT_RECOVERY' || recovery.reference_type !== 'RECOVERY' ||
+        recovery.createdBy !== null || !recovery.reference_id || typeof recovery.output !== 'string') {
+        return { recoveryFound: false, expectedCount: 0, links: [], rows: [] };
+    }
+    let rawOutput: unknown;
+    try { rawOutput = JSON.parse(recovery.output); } catch { return { recoveryFound: false, expectedCount: 0, links: [], rows: [] }; }
+    const parsed = recoveryAuditOutputSchema.safeParse(rawOutput);
+    if (!parsed.success || parsed.data.runId !== recovery.reference_id) {
+        return { recoveryFound: false, expectedCount: 0, links: [], rows: [] };
+    }
+    const expectedCount = parsed.data.items.length;
+    const seen = new Set<string>();
+    const links: RecoveryGraphLink[] = [];
+    for (const item of parsed.data.items) {
+        if (!item.graphId) continue;
+        const key = `${item.graphId}:${item.scanSessionId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        links.push({ graphId: item.graphId, scanSessionId: item.scanSessionId });
+    }
+    if (!links.length) return { recoveryFound: true, expectedCount, links: [], rows: [] };
+    const rows = await prisma.agentLog.findMany({
+        where: {
+            createdBy: null,
+            reference_type: 'AgentGraphReadOnly',
+            action: { in: graphActions },
+            reference_id: { in: links.map(link => link.graphId) },
+            input: { contains: '"executionPrincipal":"SYSTEM_READ_ONLY"' }
+        },
+        select: { id: true, action: true, input: true, output: true, reference_type: true, reference_id: true, createdBy: true, triggered_at: true },
+        orderBy: [{ triggered_at: 'desc' }, { id: 'desc' }],
+        take: Math.min(Math.max(links.length * 2, links.length), 200)
+    });
+    return { recoveryFound: true, expectedCount, links, rows };
+};
+
+type PurchaseGraphLoader = (purchaseRequestId: string, auditIds: string[]) => Promise<AgentGraphAuditRow[]>;
+// Only expose explicitly requested, verified origins of an existing PR. The
+// general actor-owned journal and execution summary remain unchanged.
+const loadPurchaseGraphAudits: PurchaseGraphLoader = async (purchaseRequestId, auditIds) => {
+    const request = await purchaseRepository.findById(purchaseRequestId);
+    if (!request) return [];
+    const requested = new Set(auditIds);
+    const allowed = [...new Set(resolvePurchaseRequestLineage(request).agentOrigins
+        .map(origin => origin.auditId).filter(id => requested.has(id)))];
+    if (!allowed.length) return [];
+    return prisma.agentLog.findMany({
+        where: { id: { in: allowed }, reference_type: 'AgentGraphReadOnly',
+            action: { in: ['AGENT_LANGGRAPH_READONLY', 'AGENT_LANGGRAPH_PRODUCT_READONLY'] },
+            result: 'SUCCESS', fallback_used: false },
+        select: { id: true, action: true, output: true, reference_id: true, createdBy: true, triggered_at: true },
+        orderBy: [{ triggered_at: 'desc' }, { id: 'desc' }], take: allowed.length
+    });
+};
 
 /** Injection is for isolated signed-JWT HTTP contract verification only. */
 export function createAgentFrontendSummaryRouter(
     loader: AgentSummaryLoader = loadAgentFrontendExecution,
     authentication: RequestHandler = authenticate,
-    graphLoader: GraphAuditLoader = loadGraphAudits
+    graphLoader: GraphAuditLoader = loadGraphAudits,
+    purchaseGraphLoader: PurchaseGraphLoader = loadPurchaseGraphAudits,
+    recoveryGraphLoader: RecoveryGraphLoader = loadRecoveryGraphAudits
 ) {
     const router = Router();
     router.get('/workflow-runs', authentication, requireRole(['ADMIN']), asyncHandler(async (req, res) => {
@@ -804,15 +985,80 @@ export function createAgentFrontendSummaryRouter(
         const auditIds = z.string().max(12100).transform(value => value.split(','))
             .pipe(z.array(runIdSchema).min(1).max(100)).optional().safeParse(req.query.auditIds);
         const scanSession = sessionRef.optional().safeParse(req.query.scanSessionId);
-        if (!auditIds.success || !scanSession.success || (auditIds.data && scanSession.data))
+        const purchaseRequest = ingredientRef.optional().safeParse(req.query.purchaseRequestId);
+        const recoveryAudit = runIdSchema.optional().safeParse(req.query.recoveryAuditId);
+        if (!auditIds.success || !scanSession.success || !purchaseRequest.success || !recoveryAudit.success ||
+            (auditIds.data && scanSession.data) ||
+            (purchaseRequest.data && (!auditIds.data || filter.data || scanSession.data || recoveryAudit.data)) ||
+            (recoveryAudit.data && (auditIds.data || scanSession.data || purchaseRequest.data || filter.data)))
             throw new HttpError(400, 'Phạm vi nhật ký không hợp lệ.');
         const requestedIds = auditIds.data ? [...new Set(auditIds.data)] : undefined;
-        const rows = await graphLoader(actor.id, filter.data, { auditIds: requestedIds, scanSessionId: scanSession.data });
+        let rows: AgentGraphAuditRow[];
+        let allowedRecoveryLinkKeys: Set<string> | null = null;
+        let allowedRecoveryLinks: RecoveryGraphLink[] = [];
+        let recoveryFound = false;
+        let recoveryExpectedCount = 0;
+        if (purchaseRequest.data && requestedIds) {
+            rows = await purchaseGraphLoader(purchaseRequest.data, requestedIds);
+        } else if (recoveryAudit.data) {
+            const recoveryResult = await recoveryGraphLoader(recoveryAudit.data);
+            allowedRecoveryLinks = recoveryResult.links.filter(
+                link => graphRef.safeParse(link.graphId).success && eventSessionRef.safeParse(link.scanSessionId).success
+            );
+            allowedRecoveryLinkKeys = new Set(allowedRecoveryLinks.map(link => `${link.graphId}:${link.scanSessionId}`));
+            recoveryFound = recoveryResult.recoveryFound ?? (allowedRecoveryLinks.length > 0 || recoveryResult.rows.length > 0);
+            recoveryExpectedCount = Math.max(recoveryResult.expectedCount ?? allowedRecoveryLinks.length, allowedRecoveryLinkKeys.size);
+            rows = recoveryResult.rows;
+        } else {
+            rows = await graphLoader(actor.id, filter.data, { auditIds: requestedIds, scanSessionId: scanSession.data });
+        }
+        const allowSystemScope = Boolean(!purchaseRequest.data && (requestedIds?.length || scanSession.data || recoveryAudit.data));
         const inSession = (value: string) => !scanSession.data || value === scanSession.data ||
-            (/^scan_[0-9]+_[a-z0-9]+$/.test(scanSession.data) && value.startsWith(scanSession.data + '_'));
-        const runs = rows.map(row => toAgentGraphAuditSummary(row, actor.id)).filter(r => r !== null)
-            .filter(run => (!filter.data || run.ingredientIds.includes(filter.data)) &&
-                (!requestedIds || requestedIds.includes(run.auditId)) && inSession(run.scanSessionId));
+            (isParentManualScan(scanSession.data) && value.startsWith(scanSession.data + '_'));
+        const seenRecoveryGraphs = new Set<string>();
+        const runs = rows.map(row => purchaseRequest.data
+            ? toAgentGraphAuditSummary(row, row.createdBy ?? 'SYSTEM_READ_ONLY', true)
+            : toAgentGraphAuditSummary(row, actor.id, { allowVerifiedSystemScope: allowSystemScope }))
+            .filter(r => r !== null)
+            .filter(run => {
+                if (allowedRecoveryLinkKeys) {
+                    const key = `${run.graphId}:${run.scanSessionId}`;
+                    if (!allowedRecoveryLinkKeys.has(key) || seenRecoveryGraphs.has(key)) return false;
+                    seenRecoveryGraphs.add(key);
+                    return true;
+                }
+                return (!filter.data || run.ingredientIds.includes(filter.data)) &&
+                    (!requestedIds || requestedIds.includes(run.auditId)) && inSession(run.scanSessionId);
+            });
+        const found = rows.length;
+        const verified = runs.length;
+        const invalid = rows.length - runs.length;
+        let expected: number | null = null;
+        let missing: number | null = null;
+        let complete = false;
+        if (recoveryAudit.data) {
+            if (recoveryFound) {
+                expected = recoveryExpectedCount;
+                const foundGraphIds = new Set(
+                    rows.map(r => r.reference_id).filter((id): id is string => typeof id === 'string')
+                );
+                const foundLinked = allowedRecoveryLinks.filter(link => foundGraphIds.has(link.graphId)).length;
+                missing = Math.max(0, expected - foundLinked);
+                complete = expected > 0 && verified === expected && missing === 0 && invalid === 0;
+            }
+        } else if (requestedIds) {
+            expected = requestedIds.length;
+            const foundRequestedIds = new Set(rows.map(r => r.id).filter(id => requestedIds.includes(id)));
+            missing = Math.max(0, expected - foundRequestedIds.size);
+            complete = expected > 0 && verified === expected && missing === 0 && invalid === 0;
+        } else if (scanSession.data && !isParentManualScan(scanSession.data)) {
+            expected = 1;
+            missing = found === 0 ? 1 : 0;
+            complete = verified >= 1 && missing === 0 && invalid === 0;
+        } else {
+            complete = verified > 0 && invalid === 0;
+        }
+        const evidenceSummary: WorkflowEvidenceSummary = { expected, found, verified, missing, invalid, complete };
         const ids = [...new Set(runs.flatMap(run => run.ingredientIds))];
         const ingredients = ids.length ? await prisma.ingredient.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }) : [];
         const names = new Map(ingredients.map(ingredient => [ingredient.id, ingredient.name]));
@@ -824,12 +1070,22 @@ export function createAgentFrontendSummaryRouter(
         const supplierIds = [...new Set(runs.flatMap(run => run.recommendation?.supplier ? [run.recommendation.supplier.supplierId] : []))];
         const suppliers = supplierIds.length ? await prisma.supplier.findMany({ where: { id: { in: supplierIds } }, select: { id: true, name: true } }) : [];
         const supplierNames = new Map(suppliers.map(supplier => [supplier.id, supplier.name]));
-        sendSuccess(res, 200, 'Nhật ký phân tích đã lưu của tài khoản hiện tại.', {
-            runs: runs.map(run => ({ ...run, ingredients: run.ingredientIds.map(id => ({ id, name: names.get(id) ?? null })),
+        const responseMessage = purchaseRequest.data
+            ? (complete ? 'Nhật ký phân tích đã xác minh của yêu cầu mua hàng.' : 'Kết quả đối chiếu bằng chứng của yêu cầu mua hàng chưa đầy đủ.')
+            : recoveryAudit.data
+                ? (complete ? 'Nhật ký phân tích đã xác minh đầy đủ của phiên khôi phục.' : 'Kết quả đối chiếu bằng chứng của phiên khôi phục chưa đầy đủ.')
+                : 'Nhật ký phân tích đã lưu của tài khoản hiện tại.';
+        sendSuccess(res, 200, responseMessage, {
+            runs: runs.map(run => ({
+                ...run, ingredients: run.ingredientIds.map(id => ({ id, name: names.get(id) ?? null })),
                 products: run.productIds.map(id => ({ id, name: productNames.get(id) ?? null })),
-                recommendation: run.recommendation ? { ...run.recommendation, supplier: run.recommendation.supplier ?
-                    { ...run.recommendation.supplier, name: supplierNames.get(run.recommendation.supplier.supplierId) ?? null } : null } : null })),
-            omitted: rows.length - runs.length
+                recommendation: run.recommendation ? {
+                    ...run.recommendation, supplier: run.recommendation.supplier ?
+                        { ...run.recommendation.supplier, name: supplierNames.get(run.recommendation.supplier.supplierId) ?? null } : null
+                } : null
+            })),
+            omitted: rows.length - runs.length,
+            evidenceSummary
         });
     }));
     router.post('/workflow-verification', authentication, requireRole(['ADMIN']), asyncHandler(async (req, res) => {
@@ -837,8 +1093,10 @@ export function createAgentFrontendSummaryRouter(
         const parsed = z.strictObject({ ingredientId: ingredientRef }).safeParse(req.body);
         if (!parsed.success) throw new HttpError(400, 'INVALID_INGREDIENT_ID');
         if (!actor?.id) throw new HttpError(403, 'AGENT_READ_FORBIDDEN');
-        const result = z.object({ state: z.enum(['MODE_UNAVAILABLE', 'DISABLED', 'BUSY', 'COOLDOWN', 'RECORDED', 'NO_EVIDENCE', 'UNCONFIRMED']),
-            scanSessionId: sessionRef.optional(), graphId: graphRef.optional(), cooldownRemainingSeconds: z.number().int().positive().optional() })
+        const result = z.object({
+            state: z.enum(['MODE_UNAVAILABLE', 'DISABLED', 'BUSY', 'COOLDOWN', 'RECORDED', 'NO_EVIDENCE', 'UNCONFIRMED']),
+            scanSessionId: manualSessionRef.optional(), graphId: graphRef.optional(), cooldownRemainingSeconds: z.number().int().positive().optional()
+        })
             .safeParse(await startWorkflowVerificationViaAgentService(parsed.data.ingredientId, actor.id));
         sendSuccess(res, 200, 'Đã tiếp nhận kết quả kiểm tra.', result.success ? result.data : { state: 'UNCONFIRMED' });
     }));

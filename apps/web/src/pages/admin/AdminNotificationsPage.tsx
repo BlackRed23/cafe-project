@@ -119,7 +119,7 @@ export const AdminNotificationsPage: React.FC = () => {
                 link: `/admin/orders/${o.id}`, time: op.createdAt,
               });
             }
-            if (o.status !== "PENDING" && o.status !== "CONFIRMED") return;
+            if (o.status !== "PENDING" && o.status !== "PROCESSING") return;
             items.push({
               id: `order-${o.id}`,
               type: "new_order",
