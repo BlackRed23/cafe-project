@@ -28,6 +28,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     controller.current?.abort();
     localStorage.removeItem("user");
     localStorage.removeItem("access_token");
+    for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+      const key = localStorage.key(i);
+      if (key?.startsWith("checkout_draft_")) {
+        localStorage.removeItem(key);
+      }
+    }
     if (reason === "disabled") {
       setState({ status: "disabled" });
     } else {

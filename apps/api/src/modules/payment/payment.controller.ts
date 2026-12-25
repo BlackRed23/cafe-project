@@ -3,6 +3,7 @@ import { sendError, sendSuccess } from '../../common/response';
 import type { AuthenticatedRequest } from '../auth/auth.middleware';
 import { attestCashPaymentRefund, getPaymentRefund, requestPaymentRefund } from './payment-refund.service';
 import {
+    confirmOrderVietQRDemo,
     getOrderVietQR,
     getPaymentByOrderId,
     getVietQRConfig,
@@ -54,6 +55,11 @@ export const getOrderVietQRHandler = async (req: AuthenticatedRequest, res: Resp
     sendSuccess(res, 200, 'Get VietQR payment info successfully.', result);
 };
 
+export const confirmOrderVietQRDemoHandler = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    if (!req.user) return sendError(res, 401, 'Authentication is required.');
+    const result = await confirmOrderVietQRDemo(req.params.orderId, req.user);
+    sendSuccess(res, 200, 'Xác nhận thanh toán VietQR (Demo/Test) thành công.', result);
+};
 export const requestRefundHandler = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     if (!req.user) return sendError(res, 401, 'Authentication is required.');
     const refund = await requestPaymentRefund(req.params.id, req.body as RequestRefundInput, req.user);

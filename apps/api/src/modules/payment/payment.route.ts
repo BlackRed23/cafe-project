@@ -4,6 +4,7 @@ import { validateBody } from '../../common/validate';
 import { authenticate, requireRole } from '../auth/auth.middleware';
 import {
     attestCashRefundHandler,
+    confirmOrderVietQRDemoHandler,
     findPaymentByOrder,
     getOrderVietQRHandler,
     getRefundHandler,
@@ -29,6 +30,7 @@ router.get('/vietqr-config', asyncHandler(getVietQRConfigHandler));
 
 // Authenticated routes
 router.get('/order/:orderId/vietqr', authenticate, asyncHandler(getOrderVietQRHandler));
+router.post('/order/:orderId/vietqr/demo-confirm', authenticate, asyncHandler(confirmOrderVietQRDemoHandler));
 router.get('/order/:orderId', authenticate, asyncHandler(findPaymentByOrder));
 router.post('/:id/refunds', authenticate, requireRole(['ADMIN']), validateBody(requestRefundSchema), asyncHandler(requestRefundHandler));
 router.get('/:id/refunds/:refundId', authenticate, requireRole(['ADMIN']), asyncHandler(getRefundHandler));

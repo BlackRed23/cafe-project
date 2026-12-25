@@ -23,6 +23,16 @@ export interface ManualPaymentAuditEntry {
     note?: string | null;
 }
 
+export const MAX_VIETQR_EXPIRE_MINUTES = 5;
+
+export const resolveVietQRPaymentExpireMinutes = (rawEnvValue?: string): number => {
+    const parsed = Number(rawEnvValue ?? process.env.VIETQR_PAYMENT_EXPIRE_MINUTES ?? MAX_VIETQR_EXPIRE_MINUTES);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+        return MAX_VIETQR_EXPIRE_MINUTES;
+    }
+    return Math.min(MAX_VIETQR_EXPIRE_MINUTES, Math.floor(parsed));
+};
+
 export const appendManualPaymentAudit = (
     existingPayload: Prisma.JsonValue | null | undefined,
     entry: ManualPaymentAuditEntry
@@ -125,7 +135,7 @@ export const paymentRepository = {
         providerEventId: string;
         rawPayload: Prisma.InputJsonValue;
         headers?: Prisma.InputJsonValue;
-    }): Promise<{ outcome: 'APPLIED' | 'DUPLICATED' | 'ORDER_CANCELLED' }> {
+    }): Promise<{ outcome: 'APPLIED' | 'DUPLICATED' | 'ORDER_CANCELLED' | 'PAYMENT_EXPIRED' }> {
         return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${input.orderId} FOR UPDATE`;
 
@@ -152,6 +162,28 @@ export const paymentRepository = {
                     }
                 });
                 return { outcome: 'ORDER_CANCELLED' as const };
+            }
+
+            const now = new Date();
+            if (
+                freshPayment.status === TransactionStatus.EXPIRED ||
+                (freshPayment.expiresAt && freshPayment.expiresAt <= now)
+            ) {
+                await tx.paymentCallback.create({
+                    data: {
+                        method: PaymentMethod.VIET_QR,
+                        providerEventId: null,
+                        eventType: 'SEPAY_WEBHOOK',
+                        paymentId: freshPayment.id,
+                        signatureValid: true,
+                        rawPayload: input.rawPayload,
+                        headers: input.headers,
+                        status: CallbackStatus.FAILED,
+                        errorMessage: 'PAYMENT_EXPIRED',
+                        processedAt: now
+                    }
+                });
+                return { outcome: 'PAYMENT_EXPIRED' as const };
             }
 
             const existingByTxn = await tx.payment.findUnique({
@@ -236,6 +268,114 @@ export const paymentRepository = {
         });
     },
 
+    async applyVietQRDemoConfirmTx(input: {
+        paymentId: string;
+        orderId: string;
+        actorId: string;
+        actorRole: string;
+    }): Promise<{
+        outcome: 'APPLIED' | 'ALREADY_PAID';
+        paymentStatus: PaymentStatus;
+        orderStatus: OrderStatus;
+    }> {
+        return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${input.orderId} FOR UPDATE`;
+
+            const freshOrder = await tx.order.findUnique({ where: { id: input.orderId } });
+            const freshPayment = await tx.payment.findUnique({ where: { id: input.paymentId } });
+
+            if (!freshOrder || !freshPayment) {
+                throw new HttpError(404, 'Không tìm thấy đơn hàng hoặc giao dịch thanh toán.');
+            }
+
+            if (freshOrder.status === OrderStatus.CANCELLED) {
+                throw new HttpError(409, 'Không thể xác nhận thanh toán cho đơn hàng đã hủy.');
+            }
+
+            if (
+                freshPayment.status === TransactionStatus.PAID ||
+                freshOrder.paymentStatus === PaymentStatus.PAID
+            ) {
+                return {
+                    outcome: 'ALREADY_PAID' as const,
+                    paymentStatus: PaymentStatus.PAID,
+                    orderStatus: freshOrder.status
+                };
+            }
+
+            const paidAt = new Date();
+            const providerTxnId = `DEMO_VIETQR_${freshPayment.id}_${paidAt.getTime()}`;
+            const updatedPayment = await tx.payment.updateMany({
+                where: {
+                    id: freshPayment.id,
+                    status: { in: [TransactionStatus.INITIATED, TransactionStatus.PENDING] }
+                },
+                data: {
+                    status: TransactionStatus.PAID,
+                    paidAt,
+                    providerTxnId,
+                    failureCode: null,
+                    failureMessage: null
+                }
+            });
+
+            if (updatedPayment.count !== 1) {
+                const reloadedOrder = await tx.order.findUnique({ where: { id: freshOrder.id } });
+                return {
+                    outcome: 'ALREADY_PAID' as const,
+                    paymentStatus: reloadedOrder?.paymentStatus ?? freshOrder.paymentStatus,
+                    orderStatus: reloadedOrder?.status ?? freshOrder.status
+                };
+            }
+
+            const nextOrderStatus =
+                freshOrder.status === OrderStatus.PENDING
+                    ? OrderStatus.PROCESSING
+                    : freshOrder.status;
+
+            await tx.order.update({
+                where: { id: freshOrder.id },
+                data: {
+                    paymentStatus: PaymentStatus.PAID,
+                    paidAt,
+                    paymentMethod: PaymentMethod.VIET_QR,
+                    ...(freshOrder.status === OrderStatus.PENDING
+                        ? { status: OrderStatus.PROCESSING }
+                        : {})
+                }
+            });
+
+            await tx.paymentCallback.create({
+                data: {
+                    method: PaymentMethod.VIET_QR,
+                    providerEventId: `DEMO_VIETQR:${freshPayment.id}`,
+                    eventType: 'VIETQR_DEMO_CONFIRM',
+                    paymentId: freshPayment.id,
+                    signatureValid: true,
+                    rawPayload: {
+                        demo: true,
+                        source: 'VIETQR_DEMO_CONFIRM',
+                        orderId: freshOrder.id,
+                        paymentId: freshPayment.id,
+                        merchantRef: freshPayment.merchantRef,
+                        amount: Number(freshPayment.amount),
+                        confirmedBy: input.actorId,
+                        confirmedByRole: input.actorRole,
+                        confirmedAt: paidAt.toISOString()
+                    } as Prisma.InputJsonValue,
+                    status: CallbackStatus.APPLIED,
+                    errorMessage: null,
+                    processedAt: paidAt
+                }
+            });
+
+            return {
+                outcome: 'APPLIED' as const,
+                paymentStatus: PaymentStatus.PAID,
+                orderStatus: nextOrderStatus
+            };
+        });
+    },
     async updateStatus(
         id: string,
         status: TransactionStatus,
@@ -355,5 +495,37 @@ export const paymentRepository = {
 
             return updated;
         });
+    },
+
+    async markVietQRPaymentExpired(paymentId: string): Promise<number> {
+        const res = await prisma.payment.updateMany({
+            where: {
+                id: paymentId,
+                method: PaymentMethod.VIET_QR,
+                status: { in: [TransactionStatus.INITIATED, TransactionStatus.PENDING] }
+            },
+            data: {
+                status: TransactionStatus.EXPIRED,
+                failureCode: 'EXPIRED',
+                failureMessage: 'Đã hết thời gian chuyển khoản VietQR (5 phút).'
+            }
+        });
+        return res.count;
+    },
+
+    async expireStaleOnlinePayments(now = new Date()): Promise<number> {
+        const vietqrRes = await prisma.payment.updateMany({
+            where: {
+                status: { in: [TransactionStatus.INITIATED, TransactionStatus.PENDING] },
+                method: PaymentMethod.VIET_QR,
+                expiresAt: { lte: now }
+            },
+            data: {
+                status: TransactionStatus.EXPIRED,
+                failureCode: 'EXPIRED',
+                failureMessage: 'Đã hết thời gian chuyển khoản VietQR (5 phút).'
+            }
+        });
+        return vietqrRes.count;
     }
 };

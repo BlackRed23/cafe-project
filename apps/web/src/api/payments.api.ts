@@ -19,6 +19,10 @@ export interface OrderVietQrResponse {
   orderStatus: OrderStatus;
   orderId: string;
   paymentId: string;
+  demoConfirmEnabled?: boolean;
+  expiresAt?: string | null;
+  serverNow?: string;
+  expired?: boolean;
 }
 
 export const paymentsApi = {
@@ -34,6 +38,12 @@ export const paymentsApi = {
     return unwrapApiData<OrderVietQrResponse>(response.data);
   },
 
+  confirmOrderVietQrDemo: async (orderId: string): Promise<OrderVietQrResponse> => {
+    const response = await apiClient.post(
+      `/payments/order/${encodeURIComponent(orderId)}/vietqr/demo-confirm`
+    );
+    return unwrapApiData<OrderVietQrResponse>(response.data);
+  },
   getPaymentByOrder: async (orderId: string): Promise<PaymentAttempt> => {
     const response = await apiClient.get(`/payments/order/${encodeURIComponent(orderId)}`);
     return unwrapApiField<PaymentAttempt>(response.data, "payment");

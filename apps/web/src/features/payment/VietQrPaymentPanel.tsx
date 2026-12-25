@@ -4,10 +4,12 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   QrCode,
   RefreshCw,
   ShoppingBag,
+  XCircle,
 } from "lucide-react";
 import { paymentsApi, type OrderVietQrResponse } from "../../api/payments.api";
 import { getOrderErrorMessage } from "../../api/orders.api";
@@ -19,15 +21,24 @@ import { useToast } from "../../contexts/ToastContext";
 export interface VietQrPaymentPanelProps {
   orderId: string;
   onPaid?: (data: OrderVietQrResponse) => void;
+  onExpired?: (data: OrderVietQrResponse) => void;
   onViewOrders?: () => void;
   compact?: boolean;
 }
 
-const POLL_INTERVAL_MS = 4000;
+const POLL_INTERVAL_MS = 3000;
+
+const formatCountdown = (totalSeconds: number): string => {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+};
 
 export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
   orderId,
   onPaid,
+  onExpired,
   onViewOrders,
   compact = false,
 }) => {
@@ -40,15 +51,50 @@ export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [qrImageError, setQrImageError] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
 
   const paidNotifiedRef = useRef(false);
+  const expiredNotifiedRef = useRef(false);
+  const expireSyncTriggeredRef = useRef(false);
+  const clockOffsetMsRef = useRef(0);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const onPaidRef = useRef(onPaid);
+  const onExpiredRef = useRef(onExpired);
 
   useEffect(() => {
     onPaidRef.current = onPaid;
   }, [onPaid]);
 
+  useEffect(() => {
+    onExpiredRef.current = onExpired;
+  }, [onExpired]);
+
+  const syncCountdownFromResponse = useCallback((data: OrderVietQrResponse) => {
+    if (data.serverNow) {
+      const serverMs = new Date(data.serverNow).getTime();
+      if (Number.isFinite(serverMs)) {
+        clockOffsetMsRef.current = serverMs - Date.now();
+      }
+    }
+    if (data.expiresAt) {
+      const expiresMs = new Date(data.expiresAt).getTime();
+      if (Number.isFinite(expiresMs)) {
+        const nowSynced = Date.now() + clockOffsetMsRef.current;
+        setRemainingSeconds(Math.max(0, Math.ceil((expiresMs - nowSynced) / 1000)));
+        return;
+      }
+    }
+    setRemainingSeconds(null);
+  }, []);
+
   const shortOrderCode = `#${orderId.slice(-8).toUpperCase()}`;
+
+  const scrollResultIntoView = useCallback(() => {
+    if (!compact) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    panelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [compact]);
 
   const fetchVietQr = useCallback(
     async (mode: "initial" | "poll" | "manual") => {
@@ -63,15 +109,26 @@ export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
         const data = await paymentsApi.getOrderVietQr(orderId);
         setQrData(data);
         setError(null);
+        syncCountdownFromResponse(data);
 
         if (data.paymentStatus === "PAID") {
           if (!paidNotifiedRef.current) {
             paidNotifiedRef.current = true;
-            toast.success("Thanh toán thành công!");
+            toast.success(`Thanh toán thành công cho đơn ${shortOrderCode}!`);
             onPaidRef.current?.(data);
+            scrollResultIntoView();
+          }
+        } else if (data.expired || data.orderStatus === "CANCELLED") {
+          if (!expiredNotifiedRef.current) {
+            expiredNotifiedRef.current = true;
+            toast.warning(`Đã hết thời gian thanh toán cho đơn ${shortOrderCode}. Đơn hàng đã tự động hủy.`);
+            onExpiredRef.current?.(data);
+            scrollResultIntoView();
           }
         } else if (mode === "manual") {
-          toast.info("Hệ thống chưa ghi nhận giao dịch mới. Vui lòng thử lại sau ít giây.");
+          toast.info(
+            "Chưa ghi nhận giao dịch mới. Vui lòng chờ vài giây sau khi chuyển khoản để hệ thống tự động xác nhận."
+          );
         }
       } catch (err) {
         const message = getOrderErrorMessage(
@@ -87,11 +144,13 @@ export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
         if (mode === "manual") setIsChecking(false);
       }
     },
-    [orderId, toast]
+    [orderId, shortOrderCode, scrollResultIntoView, syncCountdownFromResponse, toast]
   );
 
   useEffect(() => {
     paidNotifiedRef.current = false;
+    expiredNotifiedRef.current = false;
+    expireSyncTriggeredRef.current = false;
     let active = true;
     const loadInitial = async () => {
       try {
@@ -100,11 +159,15 @@ export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
         setQrImageError(false);
         setQrData(data);
         setError(null);
+        syncCountdownFromResponse(data);
 
         if (data.paymentStatus === "PAID" && !paidNotifiedRef.current) {
           paidNotifiedRef.current = true;
-          toast.success("Thanh toán thành công!");
+          toast.success(`Thanh toán thành công cho đơn ${shortOrderCode}!`);
           onPaidRef.current?.(data);
+        } else if ((data.expired || data.orderStatus === "CANCELLED") && !expiredNotifiedRef.current) {
+          expiredNotifiedRef.current = true;
+          onExpiredRef.current?.(data);
         }
       } catch (err) {
         if (!active) return;
@@ -121,11 +184,20 @@ export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
     return () => {
       active = false;
     };
-  }, [orderId, toast]);
+  }, [orderId, shortOrderCode, syncCountdownFromResponse, toast]);
+
+  const qrPaymentStatus = qrData?.paymentStatus;
+  const qrOrderStatus = qrData?.orderStatus;
+  const qrExpired = qrData?.expired;
+  const qrExpiresAt = qrData?.expiresAt;
 
   useEffect(() => {
-    if (!qrData) return;
-    if (qrData.paymentStatus !== "PENDING" || qrData.orderStatus === "CANCELLED") {
+    if (!qrPaymentStatus) return;
+    if (
+      qrPaymentStatus !== "PENDING" ||
+      qrOrderStatus === "CANCELLED" ||
+      qrExpired
+    ) {
       return;
     }
 
@@ -134,7 +206,35 @@ export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
     }, POLL_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
-  }, [qrData, fetchVietQr]);
+  }, [qrPaymentStatus, qrOrderStatus, qrExpired, fetchVietQr]);
+
+  useEffect(() => {
+    if (!qrExpiresAt) return;
+    if (
+      qrPaymentStatus !== "PENDING" ||
+      qrOrderStatus === "CANCELLED" ||
+      qrExpired
+    ) {
+      return;
+    }
+
+    const expiresMs = new Date(qrExpiresAt).getTime();
+    if (!Number.isFinite(expiresMs)) return;
+
+    const tick = () => {
+      const nowSynced = Date.now() + clockOffsetMsRef.current;
+      const secsLeft = Math.max(0, Math.ceil((expiresMs - nowSynced) / 1000));
+      setRemainingSeconds(secsLeft);
+      if (secsLeft <= 0 && !expireSyncTriggeredRef.current) {
+        expireSyncTriggeredRef.current = true;
+        void fetchVietQr("poll");
+      }
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 1000);
+    return () => window.clearInterval(interval);
+  }, [qrExpiresAt, qrPaymentStatus, qrOrderStatus, qrExpired, fetchVietQr]);
 
   const handleCopy = async (fieldKey: string, label: string, value: string) => {
     try {
@@ -215,12 +315,27 @@ export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
   }
 
   if (qrData.paymentStatus === "PAID") {
+    const orderStatusLabel =
+      qrData.orderStatus === "PROCESSING" || qrData.orderStatus === "CONFIRMED"
+        ? "Đã xác nhận / Đang xử lý"
+        : qrData.orderStatus === "PREPARING"
+          ? "Đang pha chế"
+          : qrData.orderStatus === "COMPLETED"
+            ? "Hoàn thành"
+            : qrData.orderStatus;
+
     return (
-      <div className="rounded-3xl border border-emerald-200 bg-white p-6 sm:p-10 shadow-xl text-center space-y-5 font-sans">
+      <div
+        ref={panelRef}
+        className="rounded-3xl border-2 border-[var(--color-cafe-success)]/40 bg-white p-6 sm:p-10 shadow-xl text-center space-y-5 font-sans"
+      >
         <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-emerald-100 text-[var(--color-cafe-success)]">
           <CheckCircle2 size={36} />
         </div>
         <div className="space-y-1.5">
+          <span className="inline-block rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-bold text-[var(--color-cafe-success)]">
+            Đã thanh toán
+          </span>
           <h2 className="text-2xl font-extrabold text-[var(--color-cafe-ink)]">
             Thanh toán thành công!
           </h2>
@@ -230,7 +345,23 @@ export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
             cho đơn hàng <strong className="font-mono text-[var(--color-cafe-ink)]">{shortOrderCode}</strong>.
           </p>
         </div>
-        <div className="pt-2 flex justify-center">
+
+        <div className="mx-auto max-w-sm rounded-2xl border border-[var(--color-cafe-line)] bg-[var(--color-cafe-paper)] px-4 py-3 text-xs space-y-1.5 text-left">
+          <div className="flex items-center justify-between">
+            <span className="text-[var(--color-cafe-muted)]">Mã đơn hàng</span>
+            <strong className="font-mono text-[var(--color-cafe-ink)]">{shortOrderCode}</strong>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[var(--color-cafe-muted)]">Số tiền đã thanh toán</span>
+            <strong className="text-[var(--color-cafe-success)]">{formatCurrency(qrData.amount)}</strong>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[var(--color-cafe-muted)]">Trạng thái đơn</span>
+            <strong className="text-[var(--color-cafe-ink)]">{orderStatusLabel}</strong>
+          </div>
+        </div>
+
+        <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
           <Button
             type="button"
             onClick={handleViewOrders}
@@ -239,10 +370,65 @@ export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
             <ShoppingBag size={16} />
             Xem đơn hàng của tôi
           </Button>
+          {!compact && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => navigate("/products")}
+              className="gap-2 border-[var(--color-cafe-line)] text-[var(--color-cafe-ink)] hover:bg-[var(--color-cafe-paper)] px-5 py-3 transition-colors"
+            >
+              Tiếp tục mua sắm
+            </Button>
+          )}
         </div>
       </div>
     );
   }
+
+  if (qrData.expired || qrData.orderStatus === "CANCELLED") {
+    return (
+      <div
+        ref={panelRef}
+        className="rounded-3xl border-2 border-rose-200 bg-white p-6 sm:p-10 shadow-xl text-center space-y-5 font-sans"
+      >
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-rose-100 text-rose-600">
+          <XCircle size={36} />
+        </div>
+        <div className="space-y-1.5">
+          <span className="inline-block rounded-full bg-rose-50 border border-rose-200 px-3 py-1 text-xs font-bold text-rose-700">
+            Hết thời gian thanh toán
+          </span>
+          <h2 className="text-2xl font-extrabold text-[var(--color-cafe-ink)]">
+            Đã hết thời gian thanh toán (5 phút)
+          </h2>
+          <p className="text-sm text-[var(--color-cafe-muted)] max-w-md mx-auto leading-relaxed">
+            Đơn hàng <strong className="font-mono text-[var(--color-cafe-ink)]">{shortOrderCode}</strong> đã tự động hủy và hoàn trả lại tồn kho. Vui lòng không chuyển khoản cho mã đơn này.
+          </p>
+        </div>
+
+        <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+          <Button
+            type="button"
+            onClick={() => navigate("/products")}
+            className="gap-2 bg-[var(--color-cafe-brand)] hover:bg-[var(--color-cafe-brand-hover)] text-white border-none px-6 py-3 transition-colors"
+          >
+            <ShoppingBag size={16} />
+            Đặt đơn mới
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleViewOrders}
+            className="gap-2 border-[var(--color-cafe-line)] text-[var(--color-cafe-ink)] hover:bg-[var(--color-cafe-paper)] px-5 py-3 transition-colors"
+          >
+            Xem đơn hàng của tôi
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const isUrgentCountdown = remainingSeconds !== null && remainingSeconds <= 60;
 
   const transferRows: Array<{
     key: string;
@@ -290,12 +476,13 @@ export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
 
   return (
     <div
+      ref={panelRef}
       className={`rounded-3xl border border-[var(--color-cafe-line)] bg-white font-sans ${
-        compact ? "p-4 sm:p-5 space-y-5" : "p-6 sm:p-8 shadow-xl space-y-6"
+        compact ? "p-4 sm:p-5 space-y-4" : "p-5 sm:p-6 shadow-xl space-y-5"
       }`}
     >
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--color-cafe-line)] pb-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--color-cafe-line)] pb-3.5">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--color-cafe-brand)] text-white">
             <QrCode size={20} />
@@ -309,22 +496,37 @@ export const VietQrPaymentPanel: React.FC<VietQrPaymentPanelProps> = ({
             </p>
           </div>
         </div>
-        <div className="inline-flex items-center gap-2 self-start sm:self-center rounded-full bg-[var(--color-cafe-paper)] border border-[var(--color-cafe-line)] px-3 py-1 text-xs font-semibold text-[var(--color-cafe-brand)]">
-          <span className="h-2 w-2 rounded-full bg-[var(--color-cafe-brand)] animate-pulse" />
-          Đang chờ thanh toán
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+          {remainingSeconds !== null && (
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold font-mono transition-colors ${
+                isUrgentCountdown
+                  ? "bg-rose-50 border-rose-300 text-rose-700"
+                  : "bg-amber-50 border-amber-300 text-amber-900"
+              }`}
+              title="Thời gian còn lại để hoàn tất chuyển khoản"
+            >
+              <Clock size={13} />
+              <span>Còn lại {formatCountdown(remainingSeconds)}</span>
+            </div>
+          )}
+          <div className="inline-flex items-center gap-2 rounded-full bg-[var(--color-cafe-paper)] border border-[var(--color-cafe-line)] px-3 py-1 text-xs font-semibold text-[var(--color-cafe-brand)]">
+            <span className="h-2 w-2 rounded-full bg-[var(--color-cafe-brand)] animate-pulse" />
+            Đang chờ thanh toán
+          </div>
         </div>
       </div>
 
       {/* Body Grid */}
-      <div className="grid md:grid-cols-[260px_1fr] gap-6 items-start">
+      <div className="grid md:grid-cols-[240px_1fr] gap-5 items-start">
         {/* QR Column */}
-        <div className="flex flex-col items-center gap-3 rounded-2xl border border-[var(--color-cafe-line)] bg-[var(--color-cafe-paper)] p-4">
-          {!qrImageError ? (
+        <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-[var(--color-cafe-line)] bg-[var(--color-cafe-paper)] p-4">
+          {!qrImageError && qrData.src ? (
             <img
               src={qrData.src}
               alt={`Mã VietQR thanh toán đơn ${shortOrderCode}`}
               onError={() => setQrImageError(true)}
-              className="w-full max-w-[220px] rounded-xl bg-white p-2 shadow-sm object-contain"
+              className="w-full max-w-[210px] rounded-xl bg-white p-2 shadow-sm object-contain"
             />
           ) : (
             <div className="w-full rounded-xl border border-dashed border-[var(--color-cafe-line)] bg-white p-5 text-center text-xs text-[var(--color-cafe-muted)] space-y-1.5">
