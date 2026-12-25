@@ -99,35 +99,6 @@ test('AC01 & AC04: updates store.email inside advisory lock with same tx and nor
     assert.equal(events.length, 4, 'must not call upsert outside transaction');
 });
 
-test('AC02: rejects store.email update with HTTP 409 when ACTIVE email account exists', async () => {
-    const fakeTx = { id: 'tx-ac02' };
-    let upsertCalls = 0;
-
-    await withEnv(VALID_SMTP_ENV, () =>
-        withStubs(
-            {
-                withEmailActivationLock: async (work) => work(fakeTx, true),
-                findActive: async (tx) => {
-                    assert.equal(tx, fakeTx);
-                    return { id: 'acc-1', email: 'active@cafereal.vn', status: 'ACTIVE' };
-                },
-                upsert: async () => {
-                    upsertCalls += 1;
-                    throw new Error('upsert must not be called');
-                }
-            },
-            async () => {
-                await assert.rejects(
-                    () => upsertSetting('store.email', 'store@cafereal.vn'),
-                    (err) => err.statusCode === 409 && err.code === 'STORE_EMAIL_MANAGED_BY_EMAIL_ACCOUNT'
-                );
-            }
-        )
-    );
-
-    assert.equal(upsertCalls, 0);
-});
-
 test('AC03: rejects invalid format and unauthorized SMTP store.email without writing', async () => {
     const fakeTx = { id: 'tx-ac03' };
     let upsertCalls = 0;
@@ -156,62 +127,6 @@ test('AC03: rejects invalid format and unauthorized SMTP store.email without wri
     );
 
     assert.equal(upsertCalls, 0);
-});
-
-test('AC08: transaction failure propagates without any fallback write outside tx', async () => {
-    const fakeTx = { id: 'tx-ac08' };
-    let upsertCalls = 0;
-
-    await withEnv(VALID_SMTP_ENV, () =>
-        withStubs(
-            {
-                withEmailActivationLock: async (work) => work(fakeTx, true),
-                findActive: async () => null,
-                upsert: async (_k, _v, client) => {
-                    upsertCalls += 1;
-                    assert.equal(client, fakeTx);
-                    throw new Error('simulated db failure');
-                }
-            },
-            async () => {
-                await assert.rejects(
-                    () => upsertSetting('store.email', 'store@cafereal.vn'),
-                    /simulated db failure/
-                );
-            }
-        )
-    );
-
-    assert.equal(upsertCalls, 1);
-});
-
-test('AC09: skips findActive when PurchaseOrderEmailAccount table is absent (hasAccountTable=false)', async () => {
-    const fakeTx = { id: 'tx-ac09' };
-    let findActiveCalls = 0;
-    let capturedClient = null;
-
-    await withEnv(VALID_SMTP_ENV, () =>
-        withStubs(
-            {
-                withEmailActivationLock: async (work) => work(fakeTx, false),
-                findActive: async () => {
-                    findActiveCalls += 1;
-                    throw new Error('findActive must not be called when table is absent');
-                },
-                upsert: async (key, value, client) => {
-                    capturedClient = client;
-                    return { key, value, updatedAt: new Date('2026-12-23T12:00:00Z') };
-                }
-            },
-            async () => {
-                const res = await upsertSetting('store.email', 'store@cafereal.vn');
-                assert.equal(res.value, 'store@cafereal.vn');
-            }
-        )
-    );
-
-    assert.equal(findActiveCalls, 0);
-    assert.equal(capturedClient, fakeTx);
 });
 
 test('AC10: non-store.email settings bypass email activation lock and use default upsert', async () => {

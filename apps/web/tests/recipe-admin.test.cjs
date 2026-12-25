@@ -18,7 +18,7 @@ const draft = { yieldQuantity: 1, laborCost: 0, overheadCost: 0, note: '', ingre
 const recipe = { id: 'r1', productId: 'coffee', productName: 'Cà phê', version: 1, isActive: true, yieldQuantity: 1, laborCost: 0, overheadCost: 0, note: null, ingredients: draft.ingredients, costSummary: { unitCost: 5000 } };
 const preview = { breakdown: [{ ingredientId: 'beans', quantityBase: 500, baseUnit: 'g', lineCost: 5000 }], ingredientsCost: 5000, optionalIngredientsCost: 0, laborCost: 0, overheadCost: 0, totalBatchCost: 5000, unitCost: 5000 };
 
-test('Recipe validation preserves normalized mass/volume and rejects empty, missing, duplicate, invalid quantities and dimensions', () => {
+test('Recipe validation normalizes mass/volume, rejects invalid input and hides internal errors in Vietnamese', () => {
   assert.equal(helper.normalizedQuantity(0.5, 'kg', 'g'), 500);
   assert.equal(helper.normalizedQuantity(1.5, 'l', 'ml'), 1500);
   assert.equal(helper.normalizedQuantity(1, 'kg', 'ml'), null);
@@ -28,9 +28,7 @@ test('Recipe validation preserves normalized mass/volume and rejects empty, miss
   for (const quantity of [0, -1, NaN, Infinity]) assert.ok(helper.validateRecipe({ ...draft, ingredients: [{ ...draft.ingredients[0], quantity }] }, ingredients)['row-0']);
   assert.ok(helper.validateRecipe(draft, [])['row-0']);
   assert.ok(helper.validateRecipe({ ...draft, ingredients: [...draft.ingredients, ...draft.ingredients] }, ingredients)['row-1']);
-});
 
-test('Recipe errors are Vietnamese and hide internal diagnostics', () => {
   for (const status of [400, 401, 403, 404, 409, 500, 418, 502]) {
     const out = helper.recipeError({ response: { status, data: { message: 'PRIVATE SQL ERROR: prisma/client stack at /app/src/db.ts' } } });
     assert.ok(!out.includes('PRIVATE'));
@@ -103,15 +101,15 @@ function harness(options = {}) {
   return { calls, effects, render, button, init: async () => { effects[0](); await new Promise(resolve => setImmediate(resolve)); } };
 }
 
-test('STAFF can copy a Recipe and preview; no create/activation controls or ADMIN active endpoint request', async () => {
-  const h = harness({ admin: false }); await h.init();
-  h.button('Dùng làm mẫu sửa').props.onClick();
-  await h.button('Xem trước chi phí').props.onClick();
+test('STAFF previews Recipe read-only; ADMIN create/activate requires confirmation and blocks duplicate submits', async () => {
+  const s = harness({ admin: false }); await s.init();
+  s.button('Dùng làm mẫu sửa').props.onClick();
+  await s.button('Xem trước chi phí').props.onClick();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(h.calls.preview.length, 1);
-  assert.equal(h.calls.create.length, 0);
-  assert.equal(h.calls.activeReads, 0);
-  assert.equal(h.button('Tạo phiên bản mới'), undefined);
+  assert.equal(s.calls.preview.length, 1);
+  assert.equal(s.calls.create.length, 0);
+  assert.equal(s.calls.activeReads, 0);
+  assert.equal(s.button('Tạo phiên bản mới'), undefined);
   for (const nonPrepared of [false, undefined, null]) {
     const blocked = harness({ admin: true, requiresRecipe: nonPrepared });
     assert.equal(blocked.effects.length, 0);
@@ -119,9 +117,7 @@ test('STAFF can copy a Recipe and preview; no create/activation controls or ADMI
     assert.ok(alert && alert.props.title === 'Không áp dụng công thức');
     assert.equal(blocked.button('Tạo phiên bản mới'), undefined);
   }
-});
 
-test('ADMIN creation and activation require confirmation; duplicate submits blocked', async () => {
   const h = harness(); await h.init();
   h.button('Dùng làm mẫu sửa').props.onClick();
   h.button('Tạo phiên bản mới').props.onClick();
@@ -147,4 +143,43 @@ test('Failed Recipe create retains draft and blocks write retries until list rel
   assert.equal(h.button('Tạo phiên bản mới').props.disabled, true);
   assert.equal(h.render().find(node => node.type === Input && node.props.label === 'Định lượng 1').props.value, 0.5);
   assert.equal(h.calls.notices.some(item => item.type === 'success'), false);
+});
+
+test('Stocktake contract maps list/get/count/submit/approve/reject/reopen without number cursor conversion', async () => {
+  const calls = [];
+  const fixture = { session: { id: 's', status: 'DRAFT' }, entries: [{ openingCursor: '9007199254740993123456789' }], current: [{ cursor: '9007199254740993123456789' }], counted: 0, uncounted: 1, untrackedBatches: [] };
+  const listFixture = { summary: { total: 1 }, items: [fixture.session], total: 1, page: 1, pageSize: 20 };
+  const client = Object.fromEntries(['get', 'post'].map(method => [method, async (...args) => { calls.push([method, ...args]); return { data: { success: true, data: method === 'get' && args[0] === '/stocktakes' ? listFixture : fixture } }; }]));
+  const mod = { exports: {} };
+  const code = ts.transpileModule(fs.readFileSync(path.join(root, 'src/api/stocktakes.api.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
+  new Function('require', 'module', 'exports', code)(name => { assert.equal(name, './client'); return { apiClient: client, unwrapApiData: d => d.data }; }, mod, mod.exports);
+  const api = mod.exports.stocktakesApi;
+  const query = { view: 'history', q: '', page: 1 };
+  assert.equal((await api.list(query)).items[0].id, 's');
+  assert.deepEqual(calls.at(-1), ['get', '/stocktakes', { params: query }]);
+  await api.get('s/a'); assert.equal(calls.at(-1)[1], '/stocktakes/s%2Fa');
+  const body = { requestId: 'stable', batchId: 'b', expectedCursor: '9007199254740993123456789', expectedRevision: 2, actualQty: 0, reason: 'Đã đếm', reasonCategory: 'COUNTED' };
+  await api.save('s', body); assert.deepEqual(calls.at(-1), ['post', '/stocktakes/s/entries', body]);
+  for (const verb of ['submit', 'approve']) { await api[verb]('s', 'id'); assert.deepEqual(calls.at(-1), ['post', `/stocktakes/s/${verb}`, { requestId: 'id' }]); }
+  for (const verb of ['reject', 'reopen']) { await api[verb]('s', { requestId: 'id', reason: 'check' }); assert.equal(calls.at(-1)[1], `/stocktakes/s/${verb}`); }
+});
+
+test('Stocktake UI distinguishes self-approval/count-zero/conflict/uncertainty and preserves stable retry intent', () => {
+  const feedback = load('src/features/stocktake/stocktakeFeedback.ts');
+  const data = { session: { status: 'PENDING_APPROVAL', assignedCounterId: 'admin' } };
+  assert.equal(feedback.mayApprove(data, 'admin', true), false);
+  assert.equal(feedback.mayApprove(data, 'other', true), true);
+  assert.equal(feedback.mayApprove(data, 'other', false), false);
+  assert.equal(feedback.countIsSaved(null), false); assert.equal(feedback.countIsSaved('0'), true);
+  assert.match(feedback.stocktakeError({ response: { status: 409 } }), /đã thay đổi/);
+  assert.equal(feedback.uncertainError(new Error('network')), true);
+  assert.equal(feedback.uncertainError({ response: { status: 409 } }), false);
+
+  const source = fs.readFileSync(path.resolve(__dirname, '../src/pages/admin/AdminStocktakesPage.tsx'), 'utf8');
+  assert.match(source, /stocktakesApi\.save\(action\.sessionId,action\.body\)/);
+  assert.match(source, /perform\(intent\)/);
+  assert.match(source, /expectedCursor:cursor/);
+  assert.doesNotMatch(source, /Number\([^)]*cursor/i);
+  assert.match(source, /e\.history\.map\(/);
+  assert.match(source, /data\.session\.assignedCounterId===user\?\.id/);
 });

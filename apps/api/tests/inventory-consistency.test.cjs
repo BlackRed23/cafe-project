@@ -152,7 +152,7 @@ function fixture({ quantity = 20, reservedStock = 5, batchQuantity = 20, expirat
     return { repo, stale, calls, state: () => cloneState(state) };
 }
 
-test('import increments current stock, updates moving-average cost and records batch/history inside transaction, ignoring stale input', async () => {
+test('import increments stock, updates moving-average cost, accumulates stale snapshots and rejects duplicate batch code', async () => {
     const f = fixture();
     const { inventory: result, replayed } = await f.repo.importStock(f.stale, 4, new Prisma.Decimal('60'), 'evt-1', 'note', 'admin', 'NEW', '2030-02-01');
     assert.equal(replayed, false);
@@ -168,25 +168,27 @@ test('import increments current stock, updates moving-average cost and records b
     assert.equal(s.history[0].legacyBatchId ?? s.history[0].batchId, s.batches[1].id);
     assert.equal(s.history[0].performedBy ?? s.history[0].userId, 'admin');
     assert.equal(f.calls[0], 'lock');
-    // Same eventId + matching payload replays cleanly without duplicate writes.
     const replay = await f.repo.importStock(f.stale, 4, new Prisma.Decimal('60'), 'evt-1', 'note', 'admin', 'NEW', '2030-02-01');
     assert.equal(replay.replayed, true);
     assert.equal(f.state().inventory.quantity, 24);
     assert.equal(f.state().batches.length, 2);
-    // Same eventId + conflicting payload is rejected with 409.
     await assert.rejects(f.repo.importStock(f.stale, 4, new Prisma.Decimal('80'), 'evt-1', 'note', 'admin', 'NEW', '2030-02-01'), e => e.statusCode === 409);
+
+    const acc = fixture();
+    await acc.repo.importStock(acc.stale, 3, new Prisma.Decimal('30'), 'evt-a', null, 'admin', 'A', '2030-01-01');
+    await acc.repo.importStock(acc.stale, 7, new Prisma.Decimal('70'), 'evt-b', null, 'admin', 'B', '2030-01-01');
+    assert.equal(acc.state().inventory.quantity, 30);
+    assert.equal(acc.state().history.length, 2);
+
+    const dup = fixture();
+    await assert.rejects(dup.repo.importStock(dup.stale, 1, new Prisma.Decimal('10'), 'evt-dup', null, 'admin', 'OLD', '2030-01-01'), e => e.statusCode === 409);
+    assert.equal(dup.state().inventory.quantity, 20);
+    assert.equal(dup.state().batches.length, 1);
+    assert.equal(dup.state().history.length, 0);
 });
 
-test('successive imports using the same stale snapshot accumulate (sequential mock only)', async () => {
-    const f = fixture();
-    await f.repo.importStock(f.stale, 3, new Prisma.Decimal('30'), 'evt-a', null, 'admin', 'A', '2030-01-01');
-    await f.repo.importStock(f.stale, 7, new Prisma.Decimal('70'), 'evt-b', null, 'admin', 'B', '2030-01-01');
-    assert.equal(f.state().inventory.quantity, 30);
-    assert.equal(f.state().history.length, 2);
-});
-
-for (const delta of [4, -4, -15]) {
-    test(`adjust ${delta} changes selected batch, total and history, preserving reservation`, async () => {
+test('adjust positive/negative deltas updates selected batch, total and history while preserving reservation', async () => {
+    for (const delta of [4, -4, -15]) {
         const f = fixture();
         const result = await f.repo.adjustStock(f.stale, delta, 'count', 'admin', 'batch');
         const s = f.state();
@@ -197,35 +199,31 @@ for (const delta of [4, -4, -15]) {
         assert.equal(s.history[0].quantity.toNumber(), delta);
         assert.equal(s.history[0].legacyBatchId ?? s.history[0].batchId, 'batch');
         assert.equal(s.history[0].productId, 'product');
-        // Stock count does not silently change expiry or reclassify a batch as usable.
         assert.equal(s.batches[0].expirationDate.toISOString(), '2099-01-01T00:00:00.000Z');
         assert.equal(f.calls[0], 'lock');
-    });
-}
-
-for (const [name, options, delta, batchId] of [
-    ['reserved stock would be consumed', {}, -16, 'batch'],
-    ['negative total', {}, -21, 'batch'],
-    ['insufficient selected batch', { batchQuantity: 2 }, -3, 'batch'],
-    ['unknown/foreign batch', {}, 2, 'foreign'],
-    ['missing batch, including legacy caller', {}, 2, undefined]
-]) {
-    test(`adjust rejects ${name} without committed mock writes`, async () => {
-        const f = fixture(options);
-        const before = f.state();
-        await assert.rejects(f.repo.adjustStock(f.stale, delta, null, 'admin', batchId), e => e instanceof HttpError);
-        assert.deepEqual(f.state(), before);
-    });
-}
-
-test('legacy aggregate/batch discrepancy is not backfilled or silently erased', async () => {
-    const f = fixture({ quantity: 30, batchQuantity: 20 });
-    await f.repo.adjustStock(f.stale, 2, null, 'admin', 'batch');
-    assert.equal(f.state().inventory.quantity - f.state().batches[0].quantity, 10);
-    assert.equal(f.state().batches.length, 1);
+    }
 });
 
-test('invalid import quantities, absent/invalid expiry fail before persistence', async () => {
+test('adjust rejects invalid stock, reservation and batch boundaries and preserves legacy discrepancy', async () => {
+    for (const [name, options, delta, batchId] of [
+        ['reserved stock would be consumed', {}, -16, 'batch'],
+        ['negative total', {}, -21, 'batch'],
+        ['insufficient selected batch', { batchQuantity: 2 }, -3, 'batch'],
+        ['unknown/foreign batch', {}, 2, 'foreign'],
+        ['missing batch, including legacy caller', {}, 2, undefined]
+    ]) {
+        const f = fixture(options);
+        const before = f.state();
+        await assert.rejects(f.repo.adjustStock(f.stale, delta, null, 'admin', batchId), e => e instanceof HttpError, name);
+        assert.deepEqual(f.state(), before);
+    }
+    const legacy = fixture({ quantity: 30, batchQuantity: 20 });
+    await legacy.repo.adjustStock(legacy.stale, 2, null, 'admin', 'batch');
+    assert.equal(legacy.state().inventory.quantity - legacy.state().batches[0].quantity, 10);
+    assert.equal(legacy.state().batches.length, 1);
+});
+
+test('invalid import quantities/expiry, invalid adjustment delta and empty batchId fail before persistence', async () => {
     const f = fixture();
     for (const delta of [0, -1, 1.5, NaN, Infinity, 2147483648]) {
         await assert.rejects(f.repo.importStock(f.stale, delta, new Prisma.Decimal('10'), 'evt-inv', null, 'admin', 'A', '2030-01-01'), e => e.statusCode === 400);
@@ -233,51 +231,35 @@ test('invalid import quantities, absent/invalid expiry fail before persistence',
     for (const expiry of [undefined, '', 'invalid']) {
         await assert.rejects(f.repo.importStock(f.stale, 1, new Prisma.Decimal('10'), 'evt-inv', null, 'admin', 'A', expiry), e => e.statusCode === 400);
     }
-    assert.equal(f.calls.length, 0);
-});
-
-test('invalid adjustment delta fails before persistence', async () => {
-    const f = fixture();
     for (const delta of [0, 1.5, NaN, Infinity, -2147483648]) {
         await assert.rejects(f.repo.adjustStock(f.stale, delta, null, 'admin', 'batch'), e => e.statusCode === 400);
     }
     assert.equal(f.calls.length, 0);
+    const { adjustInventorySchema } = evaluate('modules/inventory/inventory.validator.ts', { zod: require('zod') });
+    assert.equal(adjustInventorySchema.parse({ inventoryId: 'inv', batchId: 'batch', quantity: -2 }).batchId, 'batch');
+    assert.equal(adjustInventorySchema.safeParse({ inventoryId: 'inv', batchId: '', quantity: -2 }).success, false);
 });
 
-test('existing batch code import is rejected without a second batch', async () => {
-    const f = fixture();
-    await assert.rejects(f.repo.importStock(f.stale, 1, new Prisma.Decimal('10'), 'evt-dup', null, 'admin', 'OLD', '2030-01-01'), e => e.statusCode === 409);
-    assert.equal(f.state().inventory.quantity, 20);
-    assert.equal(f.state().batches.length, 1);
-    assert.equal(f.state().history.length, 0);
-});
-
-for (const operation of ['import', 'adjust']) {
-    for (const failAt of ['batch-write', 'history']) {
-        test(`${operation}: injected ${failAt} rejects transaction; mock discards draft`, async () => {
+test('import and adjust roll back draft state on injected batch-write or history failure', async () => {
+    for (const operation of ['import', 'adjust']) {
+        for (const failAt of ['batch-write', 'history']) {
             const f = fixture({ failAt });
             const before = f.state();
             await assert.rejects(operation === 'import'
                 ? f.repo.importStock(f.stale, 2, new Prisma.Decimal('20'), 'evt-fail', null, 'admin', 'NEW', '2030-01-01')
                 : f.repo.adjustStock(f.stale, 2, null, 'admin', 'batch'), /injected/);
             assert.deepEqual(f.state(), before);
-        });
+        }
     }
-}
+});
 
-for (const failAt of ['aggregate-conflict', 'batch-conflict']) {
-    test(`adjust ${failAt} is controlled 409 without committed mock movement`, async () => {
+test('adjust aggregate-conflict and batch-conflict return controlled 409 without committed movement', async () => {
+    for (const failAt of ['aggregate-conflict', 'batch-conflict']) {
         const f = fixture({ failAt });
         const before = f.state();
         await assert.rejects(f.repo.adjustStock(f.stale, -2, null, 'admin', 'batch'), e => e.statusCode === 409);
         assert.deepEqual(f.state(), before);
-    });
-}
-
-test('adjust validator preserves explicit batch selection and rejects empty ID', () => {
-    const { adjustInventorySchema } = evaluate('modules/inventory/inventory.validator.ts', { zod: require('zod') });
-    assert.equal(adjustInventorySchema.parse({ inventoryId: 'inv', batchId: 'batch', quantity: -2 }).batchId, 'batch');
-    assert.equal(adjustInventorySchema.safeParse({ inventoryId: 'inv', batchId: '', quantity: -2 }).success, false);
+    }
 });
 
 function loadService(repository, effects) {
@@ -293,7 +275,7 @@ function loadService(repository, effects) {
     });
 }
 
-test('service passes batch ID and leaves stale-snapshot rejection to repository; effects follow success', async () => {
+test('service passes batchId, emits Agent effects only on commit and listing never provisions writes', async () => {
     const effects = [];
     let args;
     const updated = {
@@ -309,44 +291,42 @@ test('service passes batch ID and leaves stale-snapshot rejection to repository;
     assert.equal(args[3], 'admin');
     assert.equal(result.stockAfter, 18);
     assert.deepEqual(effects, ['log', 'scan']);
-});
 
-test('service emits no Agent effects when repository transaction rejects', async () => {
-    const effects = [];
+    const failEffects = [];
     const f = fixture();
-    const service = loadService({ findById: async () => f.stale, adjustStock: f.repo.adjustStock }, effects);
-    await assert.rejects(service.adjustInventory({ inventoryId: 'inv', quantity: 2 }, 'admin'), e => e.statusCode === 409);
-    assert.deepEqual(effects, []);
-});
+    const failSvc = loadService({ findById: async () => f.stale, adjustStock: f.repo.adjustStock }, failEffects);
+    await assert.rejects(failSvc.adjustInventory({ inventoryId: 'inv', quantity: 2 }, 'admin'), e => e.statusCode === 409);
+    assert.deepEqual(failEffects, []);
 
-test('inventory listing never provisions missing inventory or emits Agent writes', async () => {
     let inventoryWrites = 0;
-    const effects = [];
-    const service = evaluate('modules/inventory/inventory.service.ts', {
+    const listEffects = [];
+    const listSvc = evaluate('modules/inventory/inventory.service.ts', {
         'node:crypto': require('node:crypto'),
         '@cafe-project/database': {
             loadVerifiedReconciliationProposals: async () => new Map(),
             loadActiveInventoryAlertStatuses: async () => new Map(),
             prisma: {
-            purchaseRequestItem: { findMany: async () => [] },
-            $transaction: async callback => callback({}),
-            supplierProduct: { findMany: async () => [] }
-        }, InventoryTransactionType: {},
-        demandWindow: (asOf, days) => ({ windowStart: new Date(asOf.getTime() - days * 86400000), windowEnd: asOf }),
-        readDemandLedger: async (_tx, kind, ids) => { assert.equal(kind, 'PRODUCT'); assert.equal(ids.length, 0); return { rows: [] }; } },
+                purchaseRequestItem: { findMany: async () => [] },
+                $transaction: async callback => callback({}),
+                supplierProduct: { findMany: async () => [] }
+            },
+            InventoryTransactionType: {},
+            demandWindow: (asOf, days) => ({ windowStart: new Date(asOf.getTime() - days * 86400000), windowEnd: asOf }),
+            readDemandLedger: async (_tx, kind, ids) => { assert.equal(kind, 'PRODUCT'); assert.equal(ids.length, 0); return { rows: [] }; }
+        },
         '../../common/http-error': { HttpError },
         './inventory.repository': { inventoryRepository: {
             createMissingForActiveProducts: async () => { inventoryWrites++; throw new Error('GET must not provision stock'); },
             findMany: async () => []
         } },
         '../agent/agent.client': {
-            createAgentLogViaAgentService: async () => { effects.push('log'); },
-            scanCommittedBusinessEvent: async () => { effects.push('scan'); }
+            createAgentLogViaAgentService: async () => { listEffects.push('log'); },
+            scanCommittedBusinessEvent: async () => { listEffects.push('scan'); }
         }
     });
-    assert.equal((await service.getInventories()).length, 0);
+    assert.equal((await listSvc.getInventories()).length, 0);
     assert.equal(inventoryWrites, 0);
-    assert.deepEqual(effects, []);
+    assert.deepEqual(listEffects, []);
 });
 
 test('inventory HTTP routes preserve ADMIN-only writes before persistence (in-process, JWT and persistence mocked)', async () => {
@@ -399,14 +379,12 @@ test('inventory HTTP routes preserve ADMIN-only writes before persistence (in-pr
     assert.equal(f.calls.length, 0);
 });
 
-test('adjust rejects an expired batch without committed writes', async () => {
-    const f = fixture({ expirationDate: '2020-01-01' });
-    const before = f.state();
-    await assert.rejects(f.repo.adjustStock(f.stale, 2, null, 'admin', 'batch'), /hết hạn/);
-    assert.deepEqual(f.state(), before);
-});
+test('adjust rejects expired batch and prepared product is rejected for packaged import/adjust without writes', async () => {
+    const exp = fixture({ expirationDate: '2020-01-01' });
+    const expBefore = exp.state();
+    await assert.rejects(exp.repo.adjustStock(exp.stale, 2, null, 'admin', 'batch'), /hết hạn/);
+    assert.deepEqual(exp.state(), expBefore);
 
-test('prepared product (requiresRecipe: true) is rejected for packaged stock import and adjust without committed writes', async () => {
     const f = fixture({ requiresRecipe: true });
     const before = f.state();
     await assert.rejects(f.repo.importStock(f.stale, 4, new Prisma.Decimal('40'), 'evt-prep', 'note', 'admin', 'NEW', '2030-02-01'), e => e instanceof HttpError && e.statusCode === 400);

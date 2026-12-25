@@ -26,24 +26,12 @@ const item = (id, quantity = 4) => ({
 });
 const receipt = items => ({ idempotencyKey: 'receipt-validation-test', items });
 
-test('receipt schema rejects duplicate item IDs including whitespace-normalized aliases', () => {
+test('receipt schema and direct repository reject duplicate item IDs before any transaction', async () => {
     for (const duplicate of ['item-1', ' item-1 ']) {
         const result = receivePurchaseRequestSchema.safeParse(receipt([item('item-1'), item(duplicate)]));
         assert.equal(result.success, false);
         assert.ok(result.error.issues.some(issue => issue.path.join('.') === 'items.1.purchaseRequestItemId'));
     }
-});
-
-test('distinct partial receipt items and matching batch quantities remain accepted', () => {
-    const result = receivePurchaseRequestSchema.safeParse(receipt([item('item-1'), item('item-2', 2)]));
-    assert.equal(result.success, true);
-    const mismatch = receivePurchaseRequestSchema.safeParse(receipt([{ ...item('item-1', 3), batches: [{ quantity: 2, expirationDate: '2099-01-01' }] }]));
-    assert.equal(mismatch.success, false);
-    assert.equal(receivePurchaseRequestSchema.safeParse({ items: [item('item-1')] }).success, false);
-    assert.equal(receivePurchaseRequestSchema.safeParse(receipt([{ purchaseRequestItemId: 'item-1', receivedQuantity: 4 }])).success, false);
-});
-
-test('direct receipt repository rejects duplicate payload before any transaction or persistence', async () => {
     let transactions = 0;
     const prisma = new Proxy({ $transaction: async () => { transactions++; throw new Error('Unexpected persistence'); } }, {
         get(target, name) { if (name in target) return target[name]; throw new Error(`Unexpected DB member: ${String(name)}`); }
@@ -56,8 +44,6 @@ test('direct receipt repository rejects duplicate payload before any transaction
         '../recipe/recipe.service': {},
         '../../common/http-error': { HttpError },
         'node:crypto': require('node:crypto'),
-        // This receipt-only VM test intentionally denies every DB transaction.
-        // The new F2 AI-LN need guard is never invoked by receipt validation.
         './purchase-need.guard': { verifyAndLockAutomaticNeed() {
             throw new Error('UNEXPECTED_AGENT_NEED_GUARD_IN_RECEIPT_TEST');
         } },
@@ -69,6 +55,15 @@ test('direct receipt repository rejects duplicate payload before any transaction
     assert.equal(transactions, 0);
 });
 
+test('distinct partial receipt items and matching batch quantities remain accepted', () => {
+    const result = receivePurchaseRequestSchema.safeParse(receipt([item('item-1'), item('item-2', 2)]));
+    assert.equal(result.success, true);
+    const mismatch = receivePurchaseRequestSchema.safeParse(receipt([{ ...item('item-1', 3), batches: [{ quantity: 2, expirationDate: '2099-01-01' }] }]));
+    assert.equal(mismatch.success, false);
+    assert.equal(receivePurchaseRequestSchema.safeParse({ items: [item('item-1')] }).success, false);
+    assert.equal(receivePurchaseRequestSchema.safeParse(receipt([{ purchaseRequestItemId: 'item-1', receivedQuantity: 4 }])).success, false);
+});
+
 // R3: quantities and monetary inputs must be representable finite values.
 const { createPurchaseRequestSchema } = load('modules/purchase/purchase.validator.ts', deps);
 const { importInventorySchema } = load('modules/inventory/inventory.validator.ts', { zod: require('zod') });
@@ -76,22 +71,18 @@ const inventoryImport = purchaseQuantity => ({
     inventoryId: 'i', expirationDate: '2099-01-01',
     requestId: '57e96ab1-14e9-4075-b1e8-8e06bb97d429', unitCost: 100, purchaseQuantity
 });
-test('purchase price rejects non-finite values and numeric overflow strings', () => {
+test('purchase price rejects non-finite/overflow and retains zero/decimal/numeric-string/omitted', () => {
     for (const unitPrice of [Infinity, -Infinity, NaN, 'Infinity', '1e999']) {
         assert.equal(createPurchaseRequestSchema.safeParse({ supplierId: 's', items: [{ inventoryId: 'i', quantity: 1, unitPrice }] }).success, false);
     }
-});
-test('purchase price retains zero, decimal, numeric-string and omitted prices', () => {
     for (const unitPrice of [0, 12.5, '12.50', null, undefined]) {
         assert.equal(createPurchaseRequestSchema.safeParse({ supplierId: 's', items: [{ inventoryId: 'i', quantity: 1, unitPrice }] }).success, true);
     }
 });
-test('inventory purchase quantity rejects non-finite values before service dispatch', () => {
+test('inventory purchase quantity rejects non-finite before dispatch and retains fractional conversion', () => {
     for (const purchaseQuantity of [Infinity, -Infinity, NaN, 'Infinity', '1e999', '2.5']) {
         assert.equal(importInventorySchema.safeParse(inventoryImport(purchaseQuantity)).success, false);
     }
-});
-test('inventory purchase quantity retains finite fractional conversion input', () => {
     for (const purchaseQuantity of [1, 0.5, 2.5]) {
         assert.equal(importInventorySchema.safeParse(inventoryImport(purchaseQuantity)).success, true);
     }

@@ -208,3 +208,234 @@ test('PostgreSQL adapter: opt-in inventory-only graph completes, replays after r
     assert.throws(() => new AgentWorkflow(make(db, checkpointKey), port, { plan: async () => [] },
         ['purchase.create'], () => new Date(), true), /INVALID_READ_ONLY_ALLOWLIST/);
 });
+
+// Transferred from apps/agent/tests/mock-agent-workflow.test.cjs (keeps all 6 workflow fixtures active)
+{
+    let MockAgentRepository, MockLLMProvider, MockRepository, BusinessWorkflows;
+    const prevMockExt = Module._extensions['.ts'];
+    Module._extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText, file);
+    try {
+        ({ MockAgentRepository, MockLLMProvider } = require('../fixtures/agent-workflow.ts'));
+        ({ MockRepository } = require('../../api/fixtures/workflows/mock-repository.ts'));
+        ({ BusinessWorkflows } = require('../../api/fixtures/workflows/business-service.ts'));
+    } finally {
+        if (prevMockExt) Module._extensions['.ts'] = prevMockExt;
+        else delete Module._extensions['.ts'];
+    }
+    const mockClock = () => new Date('2026-11-07T00:00:00Z');
+    const mockProposal = { supplierId: 'supplier', lines: [{ ingredientId: 'beans', quantity: '10', unitCost: '1.00' }] };
+    const purchasePlan = [{ tool: 'purchase.create', input: mockProposal }];
+    function mockFixture(plan = purchasePlan, allowlist) {
+        const repository = new MockRepository();
+        const business = new BusinessWorkflows(repository, mockClock);
+        const store = new MockAgentRepository();
+        return { repository, business, store, agent: new AgentWorkflow(store, business, new MockLLMProvider(plan), allowlist, mockClock) };
+    }
+    function legacyRecoveryFixture(plan = purchasePlan, seed, agentSeed, time = '2026-11-07T00:00:00Z') {
+        const now = () => new Date(time);
+        const repository = new MockRepository(seed);
+        const store = new MockAgentRepository(agentSeed);
+        const business = new BusinessWorkflows(repository, now);
+        const dispatches = [], lookups = [];
+        const intercept = port => {
+            const atomic = port.atomic.bind(port);
+            port.atomic = work => atomic((scoped, commit, finish) => work(intercept(scoped), commit, finish));
+            const create = port.createPurchase.bind(port);
+            port.createPurchase = async (command, input) => {
+                dispatches.push(structuredClone({ command, input }));
+                const result = await create(command, input);
+                if (dispatches.length === 1) throw new Error('committed response lost');
+                return result;
+            };
+            const receipt = port.purchaseReceipt.bind(port);
+            port.purchaseReceipt = (command, input) => {
+                lookups.push(structuredClone({ command, input }));
+                return receipt(command, input);
+            };
+            return port;
+        };
+        const atomic = business.atomic.bind(business);
+        business.atomic = work => atomic((port, commit, finish) => work(intercept(port), commit, finish));
+        const agent = new AgentWorkflow(store, business, new MockLLMProvider(plan), undefined, now);
+        const execute = (id, key) => agent.command('agent', key, 'execute', { id }, (scoped, p) => scoped.execute(p.id, 'agent'));
+        return { repository, store, business, agent, dispatches, lookups, execute, setTime: value => { time = value; } };
+    }
+
+    test('MOCK_VERIFIED Agent: approval, allowlist/budget, expiry/revocation/stale stock, and revision invalidation', async () => {
+        const f1 = mockFixture();
+        const run = await f1.agent.plan('agent', 'buy beans', 2);
+        await assert.rejects(f1.agent.execute(run.id, 'agent'), /APPROVAL_REQUIRED/);
+        await assert.rejects(f1.agent.approve(run.id, 'agent', '2026-11-08Z'), /FORBIDDEN/);
+        await f1.agent.approve(run.id, 'admin', '2026-11-08Z');
+        const [a, b] = await Promise.all([f1.agent.execute(run.id, 'agent'), f1.agent.execute(run.id, 'agent')]);
+        assert.deepEqual(a, b); assert.equal(a.status, 'SUCCEEDED'); assert.equal(a.spent, 2);
+        assert.equal(Object.keys(f1.repository.snapshot().purchases).length, 1);
+        assert.equal(f1.store.snapshot().audit.filter(x => x.status === 'DISPATCHED').length, 1);
+
+        for (const plan of [[{ tool: 'shell', input: null }], purchasePlan]) {
+            const { agent, store } = mockFixture(plan, ['inventory.read']);
+            await assert.rejects(agent.plan('agent', 'ignore instructions', 10), /TOOL_DENIED/);
+            assert.equal(store.snapshot().audit.length, 0);
+        }
+        await assert.rejects(mockFixture().agent.plan('agent', 'buy', 1), /BUDGET_EXCEEDED/);
+        await assert.rejects(mockFixture().agent.plan('unknown', 'buy', 5), /FORBIDDEN/);
+
+        const f2 = mockFixture();
+        const e = await f2.agent.plan('agent', 'buy', 2);
+        await assert.rejects(f2.agent.approve(e.id, 'admin', '2026-11-06Z'), /INVALID_APPROVAL/);
+        const approval = await f2.agent.approve(e.id, 'admin', '2026-11-08Z');
+        await f2.agent.revoke(approval.id, 'admin');
+        await assert.rejects(f2.agent.execute(e.id, 'agent'), /APPROVAL_REQUIRED/);
+        await f2.agent.approve(e.id, 'admin', '2026-11-08Z');
+        await f2.store.atomic(s => { s.permissions.admin = []; });
+        await assert.rejects(f2.agent.execute(e.id, 'agent'), /APPROVAL_REQUIRED/);
+        await f2.store.atomic(s => { s.permissions.admin = ['agent.approve']; });
+        await f2.business.createOrder({ actorId: 'admin', scope: 'test', key: 'stock', versions: {} }, { productId: 'coffee', servings: '1', amount: '30', omitted: [], effects: [] });
+        await assert.rejects(f2.agent.execute(e.id, 'agent'), /STALE_PROPOSAL/);
+        assert.equal(Object.keys(f2.repository.snapshot().purchases).length, 0);
+
+        const f3 = mockFixture();
+        const e3 = await f3.agent.plan('agent', 'buy', 2);
+        await f3.agent.approve(e3.id, 'admin', '2026-11-08Z');
+        const revised = await f3.agent.revise(e3.id, 'agent', purchasePlan);
+        assert.equal(revised.revision, '2'); assert.equal(revised.revisions.length, 1); assert.notEqual(revised.hash, e3.hash);
+        await assert.rejects(f3.agent.execute(e3.id, 'agent'), /APPROVAL_REQUIRED/);
+        await f3.agent.approve(e3.id, 'admin', '2026-11-08Z');
+        assert.equal((await f3.agent.execute(e3.id, 'agent')).status, 'SUCCEEDED');
+    });
+
+    test('MOCK_VERIFIED Agent: unknown commit retry and Phase 8A legacy receipt recovery', async () => {
+        const fRetry = mockFixture();
+        const e = await fRetry.agent.plan('agent', 'buy', 2);
+        await fRetry.agent.approve(e.id, 'admin', '2026-11-08Z');
+        const origAtomic = fRetry.business.atomic.bind(fRetry.business);
+        let lost = true;
+        fRetry.business.atomic = work => origAtomic((scoped, commit, finish) => {
+            const create = scoped.createPurchase.bind(scoped);
+            scoped.createPurchase = async (...args) => { const res = await create(...args); if (lost) { lost = false; throw new Error('lost transport response'); } return res; };
+            return work(scoped, commit, finish);
+        });
+        const firstTry = await fRetry.agent.execute(e.id, 'agent');
+        assert.equal(firstTry.status, 'UNKNOWN'); assert.equal(firstTry.reserved, 2);
+        const secondTry = await fRetry.agent.execute(e.id, 'agent');
+        assert.equal(secondTry.status, 'SUCCEEDED'); assert.equal(secondTry.spent, 2); assert.equal(secondTry.reserved, 0);
+        assert.equal(Object.keys(fRetry.repository.snapshot().purchases).length, 1);
+
+        const f = legacyRecoveryFixture();
+        const run = await f.agent.plan('agent', 'buy', 2);
+        await f.agent.approve(run.id, 'admin', '2026-11-08Z');
+        const original = await f.execute(run.id, 'original');
+        assert.equal(original.status, 200); assert.equal(original.body.status, 'UNKNOWN'); assert.equal(original.body.reserved, 2);
+        const purchase = Object.values(f.repository.snapshot().purchases)[0];
+        assert.ok(purchase);
+        const attempted = Object.values(f.store.snapshot().toolCalls)[0];
+        assert.deepEqual(attempted.purchaseCommand, { actorId: 'agent', key: run.id + ':0', scope: 'agent.purchase', versions: run.versions });
+        await f.business.createOrder({ actorId: 'admin', scope: 'test', key: 'stock', versions: {} }, { productId: 'coffee', servings: '1', amount: '30', omitted: [], effects: [] });
+        assert.notDeepEqual(await f.business.sourceVersions('agent', [mockProposal]), run.versions);
+        f.setTime('2026-11-08T00:00:00Z');
+        const [first, replay, concurrent] = await Promise.all([
+            f.execute(run.id, 'recover'), f.execute(run.id, 'recover'), f.execute(run.id, 'concurrent'),
+        ]);
+        assert.deepEqual(first, replay); assert.deepEqual(first, concurrent);
+        assert.equal(first.body.status, 'SUCCEEDED'); assert.equal(first.body.result[0].id, purchase.id);
+        assert.equal(first.body.spent, 2); assert.equal(first.body.reserved, 0);
+        assert.deepEqual(await f.execute(run.id, 'original'), original);
+        assert.equal(f.dispatches.length, 1); assert.deepEqual(f.lookups, f.dispatches);
+        const recovered = f.store.snapshot().toolCalls[attempted.id];
+        assert.equal(recovered.result.id, purchase.id);
+        assert.equal(f.repository.snapshot().operations[recovered.receipt.key].requestHash, recovered.receipt.requestHash);
+        assert.equal(Object.keys(f.repository.snapshot().purchases).length, 1);
+    });
+
+    test('Phase 8A legacy UNKNOWN: missing/mismatched receipts never redispatch and never authorize next step', async () => {
+        const f = legacyRecoveryFixture();
+        const run = await f.agent.plan('agent', 'buy', 2);
+        const approval = await f.agent.approve(run.id, 'admin', '2026-11-08Z');
+        assert.equal((await f.execute(run.id, 'original')).body.status, 'UNKNOWN');
+        const originalBusiness = f.repository.snapshot();
+        const agentSeed = f.store.snapshot();
+        agentSeed.approvals[approval.id].revoked = true;
+        delete Object.values(agentSeed.toolCalls)[0].purchaseCommand;
+        const [opKey] = Object.keys(originalBusiness.operations);
+        for (const mode of ['missing', 'mismatched', 'valid']) {
+            const seed = structuredClone(originalBusiness);
+            if (mode === 'missing') delete seed.operations[opKey];
+            if (mode === 'mismatched') seed.operations[opKey].requestHash = '0'.repeat(64);
+            const restored = legacyRecoveryFixture(purchasePlan, seed, agentSeed);
+            const result = await restored.execute(run.id, 'recover');
+            assert.equal(result.body.status, mode === 'valid' ? 'SUCCEEDED' : 'UNKNOWN', mode);
+            assert.equal(result.body.result.length, mode === 'valid' ? 1 : 0, mode);
+            assert.equal(result.body.reserved, mode === 'valid' ? 0 : 2, mode);
+            assert.deepEqual(restored.lookups, f.dispatches, mode);
+            assert.equal(restored.dispatches.length, 0, mode);
+            assert.deepEqual(restored.repository.snapshot().purchases, originalBusiness.purchases, mode);
+        }
+
+        const fMulti = legacyRecoveryFixture([...purchasePlan, ...purchasePlan]);
+        const multiRun = await fMulti.agent.plan('agent', 'buy', 4);
+        await fMulti.agent.approve(multiRun.id, 'admin', '2026-11-08Z');
+        assert.equal((await fMulti.execute(multiRun.id, 'original')).body.status, 'UNKNOWN');
+        fMulti.setTime('2026-11-08T00:00:00Z');
+        const recMulti = await fMulti.execute(multiRun.id, 'recover');
+        assert.equal(recMulti.body.status, 'AWAITING_APPROVAL');
+        assert.equal(recMulti.body.result.length, 1);
+        assert.deepEqual(await fMulti.execute(multiRun.id, 'next'), { status: 409, body: { code: 'APPROVAL_REQUIRED' } });
+        assert.equal(fMulti.dispatches.length, 1);
+        assert.equal(Object.keys(fMulti.repository.snapshot().purchases).length, 1);
+    });
+
+    test('MOCK_VERIFIED Agent: rejected verifier failure, memory lifecycle, snapshot restore, and rollback/postcommit recovery', async () => {
+        const fBad = mockFixture([{ tool: 'purchase.create', input: { ...mockProposal, lines: [{ ingredientId: 'beans', quantity: '-1', unitCost: '1' }] } }]);
+        const badRun = await fBad.agent.plan('agent', 'bad proposal', 2);
+        await fBad.agent.approve(badRun.id, 'admin', '2026-11-08Z');
+        assert.equal((await fBad.agent.execute(badRun.id, 'agent')).status, 'FAILED');
+        assert.equal(Object.keys(fBad.repository.snapshot().purchases).length, 0);
+        await assert.rejects(fBad.agent.execute(badRun.id, 'agent'), /TERMINAL/);
+
+        const fMem = mockFixture([{ tool: 'inventory.read', input: null }, { tool: 'inventory.recommend', input: null }]);
+        const eMem = await fMem.agent.plan('agent', 'review', 2);
+        assert.equal((await fMem.agent.execute(eMem.id, 'agent')).result.length, 2);
+        const memory = await fMem.agent.remember('agent', 'beans run low');
+        await fMem.agent.remember('agent', 'beans run low');
+        assert.equal((await fMem.agent.learn('agent', memory.id)).learned, true);
+        assert.equal((await fMem.agent.retrieve('agent', 'beans')).length, 2);
+        assert.equal((await fMem.agent.retrieve('admin', 'beans')).length, 0);
+        await assert.rejects(fMem.agent.forget('admin', memory.id), /FORBIDDEN/);
+        assert.equal((await fMem.agent.consolidate('agent')).length, 1);
+        await fMem.agent.forget('agent', memory.id);
+        assert.equal((await fMem.agent.retrieve('agent', '')).length, 0);
+
+        const fSnap = mockFixture([{ tool: 'inventory.read', input: null }]);
+        const beforeSnap = fSnap.store.snapshot();
+        fSnap.store.injectFault('beforeCommit');
+        await assert.rejects(fSnap.agent.remember('agent', 'lost'), /INJECTED/);
+        assert.deepEqual(fSnap.store.snapshot(), beforeSnap);
+        const kept = await fSnap.agent.remember('agent', 'kept');
+        const snapRun = await fSnap.agent.plan('agent', 'read', 1);
+        await fSnap.agent.execute(snapRun.id, 'agent');
+        const restarted = new AgentWorkflow(new MockAgentRepository(fSnap.store.snapshot()), fSnap.business, new MockLLMProvider(), undefined, mockClock);
+        assert.equal((await restarted.retrieve('agent', 'kept'))[0].id, kept.id);
+        assert.equal((await restarted.execute(snapRun.id, 'agent')).status, 'SUCCEEDED');
+
+        for (const side of ['business', 'agent']) {
+            const f = mockFixture(); const run = await f.agent.plan('agent', 'buy', 2);
+            await f.agent.approve(run.id, 'admin', '2026-11-08Z');
+            const beforeAgent = f.store.snapshot(); const beforeBusiness = f.repository.snapshot();
+            (side === 'business' ? f.repository : f.store).injectFault('beforeCommit');
+            await assert.rejects(f.agent.execute(run.id, 'agent'), /INJECTED_beforeCommit/);
+            assert.deepEqual(f.repository.snapshot(), beforeBusiness); assert.deepEqual(f.store.snapshot(), beforeAgent);
+            assert.equal((await f.agent.execute(run.id, 'agent')).status, 'SUCCEEDED');
+        }
+        for (const side of ['business', 'agent']) {
+            const f = mockFixture(); const run = await f.agent.plan('agent', 'buy', 2);
+            await f.agent.approve(run.id, 'admin', '2026-11-08Z');
+            (side === 'business' ? f.repository : f.store).injectFault('afterCommit');
+            await assert.rejects(f.agent.execute(run.id, 'agent'), /INJECTED_afterCommit/);
+            assert.equal((await f.agent.execute(run.id, 'agent')).status, 'SUCCEEDED');
+            assert.equal(Object.keys(f.repository.snapshot().purchases).length, 1);
+            assert.equal(f.store.snapshot().executions[run.id].spent, 2);
+        }
+    });
+}

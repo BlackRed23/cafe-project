@@ -1,4 +1,4 @@
-const test = require('node:test');
+const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -180,15 +180,12 @@ async function createIsolatedFixtures() {
     return { prodA, prodB, sharedIng, drink1, drink2 };
 }
 
-test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
-    const admin = await findAdminUser();
-    const { prodA, prodB, sharedIng, drink1, drink2 } = await createIsolatedFixtures();
+describe('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', () => {
+    let admin, prodA, prodB, sharedIng, drink1, drink2;
     const originalQty = 100;
     const minThreshold = 30;
-    const lotA1Id = prodA.inventory.batches[0].id;
-    const lotA2Id = prodA.inventory.batches[1].id;
+    let lotA1Id, lotA2Id, origAiSetting;
 
-    const origAiSetting = await prisma.systemSetting.findUnique({ where: { key: 'ai.enabled' } });
     const restoreAiSetting = async () => {
         if (origAiSetting) {
             await prisma.systemSetting.upsert({ where: { key: 'ai.enabled' }, create: { key: 'ai.enabled', value: origAiSetting.value }, update: { value: origAiSetting.value } });
@@ -197,19 +194,32 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
         }
     };
 
-    t.after(async () => {
-        // Deactivate temporary test fixtures without deleting any ledger or AgentLog history
-        await prisma.product.updateMany({
-            where: { id: { in: [prodA.id, prodB.id, drink1.id, drink2.id] } },
-            data: { isActive: false }
-        }).catch(() => {});
-        await prisma.ingredient.update({
-            where: { id: sharedIng.id },
-            data: { isActive: false }
-        }).catch(() => {});
-        await prisma.systemSetting.deleteMany({
-            where: { key: { in: [alertKey('PRODUCT', prodA.id), alertKey('PRODUCT', prodB.id), alertKey('INGREDIENT', sharedIng.id)] } }
-        }).catch(() => {});
+    before(async () => {
+        admin = await findAdminUser();
+        ({ prodA, prodB, sharedIng, drink1, drink2 } = await createIsolatedFixtures());
+        lotA1Id = prodA.inventory.batches[0].id;
+        lotA2Id = prodA.inventory.batches[1].id;
+        origAiSetting = await prisma.systemSetting.findUnique({ where: { key: 'ai.enabled' } });
+    });
+
+    after(async () => {
+        if (prodA && prodB && drink1 && drink2) {
+            await prisma.product.updateMany({
+                where: { id: { in: [prodA.id, prodB.id, drink1.id, drink2.id] } },
+                data: { isActive: false }
+            }).catch(() => {});
+        }
+        if (sharedIng) {
+            await prisma.ingredient.update({
+                where: { id: sharedIng.id },
+                data: { isActive: false }
+            }).catch(() => {});
+        }
+        if (prodA && prodB && sharedIng) {
+            await prisma.systemSetting.deleteMany({
+                where: { key: { in: [alertKey('PRODUCT', prodA.id), alertKey('PRODUCT', prodB.id), alertKey('INGREDIENT', sharedIng.id)] } }
+            }).catch(() => {});
+        }
         await restoreAiSetting();
         await prisma.$disconnect();
     });
@@ -226,15 +236,14 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
         assert.equal(b2.quantity, 40, `${label}: lot2 quantity mismatch`);
     };
 
-    // TC01 + TC16: Single restore + FEFO lot order verification
-    await t.test('TC01 & TC16: FEFO deduction and single restore restores exact stock & lot', async () => {
+    // TC01/TC16 + TC02/TC05 Benchmark BEFORE vs AFTER
+    test('TC01/TC16 & TC02/TC05: FEFO single restore and 30-day batch restore (100->20->100)', async () => {
         const sim = await simulateSaleRepository.applyScenario(
             [{ date: '2026-11-01', items: [{ productId: prodA.id, quantity: 5 }] }],
             `${TEST_PREFIX}tc01_${randomUUID().slice(0, 8)}`,
             'TC01 FEFO test',
             admin.id
         );
-        // Verify FEFO deducted from earlier-expiring lot1 (60 -> 55), lot2 untouched (40)
         const mid = await prisma.inventory.findUniqueOrThrow({ where: { productId: prodA.id }, include: { batches: true } });
         assert.equal(mid.batches.find(b => b.id === lotA1Id).quantity, 55);
         assert.equal(mid.batches.find(b => b.id === lotA2Id).quantity, 40);
@@ -246,28 +255,20 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
         assert.equal(res.restoredStock, originalQty);
         assert.equal(res.agentEvaluation.status, 'STOCK_SUFFICIENT');
         await assertExactProdAStock('TC01');
-    });
 
-    // TC02 + TC05 + Benchmark BEFORE vs AFTER (Exact prompt example: 100 -> sell 80 across 30 days -> 20 <= 30 -> restore all 30 -> 100)
-    await t.test('TC02 + TC05 + Benchmark: 30-day restore (80 units, 100->20->100) BEFORE vs AFTER', async () => {
-        // 30 days totalling 80 units: 20 days x 3 units + 10 days x 2 units = 80 units!
         const dates = makeConsecutiveDays(30);
         const days = dates.map((date, idx) => ({
             date,
             items: [{ productId: prodA.id, quantity: idx < 20 ? 3 : 2 }]
         }));
-
         await prisma.systemSetting.upsert({ where: { key: 'ai.enabled' }, create: { key: 'ai.enabled', value: 'true' }, update: { value: 'true' } });
 
-        // --- BEFORE (legacy 30 sequential single-restore calls) ---
         const simBefore = await simulateSaleRepository.applyScenario(days, `${TEST_PREFIX}bench_before_${randomUUID().slice(0, 8)}`, 'Bench BEFORE', admin.id);
         const beforeTxns = simBefore.flatMap(d => d.affectedProducts.map(p => p.transactionId));
         assert.equal(beforeTxns.length, 30);
         const beforeStart = new Date();
         const beforeT0 = Date.now();
-        let beforeDispatched = 0;
-        let beforeSufficient = 0;
-        let beforeLedger = 0;
+        let beforeDispatched = 0, beforeSufficient = 0, beforeLedger = 0;
         for (const tid of beforeTxns) {
             const r = await simulateSaleService.restore(tid, admin.id);
             beforeLedger += r.ledgerCount;
@@ -283,11 +284,8 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
             select: { action: true }
         });
         await assertExactProdAStock('BENCH_BEFORE');
-
-        // Wait briefly for any async BEFORE dispatch to settle
         await new Promise(r => setTimeout(r, 400));
 
-        // --- AFTER (new 1 batch restore call) ---
         const simAfter = await simulateSaleRepository.applyScenario(days, `${TEST_PREFIX}bench_after_${randomUUID().slice(0, 8)}`, 'Bench AFTER', admin.id);
         const afterTxns = simAfter.flatMap(d => d.affectedProducts.map(p => p.transactionId));
         assert.equal(afterTxns.length, 30);
@@ -316,31 +314,14 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
         await assertExactProdAStock('BENCH_AFTER');
 
         console.log('[BENCHMARK_RESULT]', JSON.stringify({
-            product: prodA.name,
-            originalQty,
-            minThreshold,
-            soldAcross30Days: 80,
-            before: {
-                requests: 30,
-                ledgerRows: beforeLedger,
-                agentEventsDispatched: beforeDispatched,
-                sufficientNotifications: beforeSufficient,
-                agentLogsCount: beforeLogs.length,
-                durationMs: beforeMs
-            },
-            after: {
-                requests: 1,
-                ledgerRows: batchRes.ledgerCount,
-                agentEventsDispatched: batchRes.agentEvaluation.status === 'DISPATCHED' ? 1 : 0,
-                sufficientNotifications: afterLogs.filter(l => l.action === 'SIMULATION_RESTORE_STOCK_SUFFICIENT').length,
-                agentLogsCount: afterLogs.length,
-                durationMs: afterMs
-            }
+            product: prodA.name, originalQty, minThreshold, soldAcross30Days: 80,
+            before: { requests: 30, ledgerRows: beforeLedger, agentEventsDispatched: beforeDispatched, sufficientNotifications: beforeSufficient, agentLogsCount: beforeLogs.length, durationMs: beforeMs },
+            after: { requests: 1, ledgerRows: batchRes.ledgerCount, agentEventsDispatched: batchRes.agentEvaluation.status === 'DISPATCHED' ? 1 : 0, sufficientNotifications: afterLogs.filter(l => l.action === 'SIMULATION_RESTORE_STOCK_SUFFICIENT').length, agentLogsCount: afterLogs.length, durationMs: afterMs }
         }));
     });
 
-    // TC03: Multiple packaged products + duplicate transactionIds deduplicated
-    await t.test('TC03: Multiple packaged products & duplicate IDs deduplicated', async () => {
+    // TC03 + TC04
+    test('TC03 & TC04: multiple packaged products, duplicate IDs, and shared prepared ingredient deduplicated', async () => {
         const sim = await simulateSaleRepository.applyScenario(
             [
                 { date: '2026-11-01', items: [{ productId: prodA.id, quantity: 2 }, { productId: prodB.id, quantity: 3 }] },
@@ -357,11 +338,8 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
         assert.deepEqual(batch.affectedProductIds, [prodA.id, prodB.id].sort());
         assert.equal(batch.agentEvaluation.status, 'STOCK_SUFFICIENT');
         await assertExactProdAStock('TC03');
-    });
 
-    // TC04: 2 prepared recipe products sharing 1 ingredient -> ingredientId deduplicated
-    await t.test('TC04: Prepared recipe products sharing ingredient deduplicated', async () => {
-        const sim = await simulateSaleRepository.applyScenario(
+        const simIng = await simulateSaleRepository.applyScenario(
             [
                 { date: '2026-11-01', items: [{ productId: drink1.id, quantity: 2 }, { productId: drink2.id, quantity: 2 }] },
                 { date: '2026-11-02', items: [{ productId: drink1.id, quantity: 1 }, { productId: drink2.id, quantity: 1 }] }
@@ -370,22 +348,22 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
             'TC04 recipe',
             admin.id
         );
-        const txns = sim.flatMap(d => d.affectedProducts.map(p => p.transactionId));
-        const batch = await simulateSaleService.restoreBatch({ transactionIds: txns }, admin.id);
-        assert.equal(batch.succeededCount, 4);
-        assert.equal(batch.failedCount, 0);
-        assert.deepEqual(batch.affectedIngredientIds, [sharedIng.id]);
+        const ingTxns = simIng.flatMap(d => d.affectedProducts.map(p => p.transactionId));
+        const ingBatch = await simulateSaleService.restoreBatch({ transactionIds: ingTxns }, admin.id);
+        assert.equal(ingBatch.succeededCount, 4);
+        assert.equal(ingBatch.failedCount, 0);
+        assert.deepEqual(ingBatch.affectedIngredientIds, [sharedIng.id]);
         const ingAfter = await prisma.ingredient.findUniqueOrThrow({ where: { id: sharedIng.id }, include: { batches: true } });
         assert.equal(Number(ingAfter.quantity), 1000);
         assert.equal(Number(ingAfter.batches[0].quantityRemaining), 1000);
         const verifiedScope = await readCommittedInventoryEventScope(prisma, {
-            triggerType: 'SIMULATION_CHANGED', sourceId: batch.batchId, actorId: admin.id
+            triggerType: 'SIMULATION_CHANGED', sourceId: ingBatch.batchId, actorId: admin.id
         });
         assert.deepEqual(verifiedScope.ingredientIds, [sharedIng.id]);
     });
 
-    // TC06 + TC12: Stock still below minThreshold after partial restore + AI disabled resilience
-    await t.test('TC06 & TC12: Stock still below minThreshold -> 1 qualified item, AI disabled still commits', async () => {
+    // TC06/TC12 + TC14
+    test('TC06/TC12 & TC14: below-threshold AI-disabled durability, alert clear, and discontinued product skip', async () => {
         const sim = await simulateSaleRepository.applyScenario(
             [
                 { date: '2026-11-01', items: [{ productId: prodA.id, quantity: 75 }] },
@@ -397,7 +375,6 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
         );
         const [t1, t2] = sim.flatMap(d => d.affectedProducts.map(p => p.transactionId));
         await prisma.systemSetting.upsert({ where: { key: 'ai.enabled' }, create: { key: 'ai.enabled', value: 'false' }, update: { value: 'false' } });
-        // Restore t2 (+5 -> stock 25 <= 30) while AI disabled -> commits & records durable PENDING alert
         const partial = await simulateSaleService.restoreBatch({ transactionIds: [t2] }, admin.id);
         assert.equal(partial.succeededCount, 1);
         assert.equal(partial.agentEvaluation.qualifiedCount, 1);
@@ -406,16 +383,33 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
         assert.ok(storedAlert);
         assert.equal(JSON.parse(storedAlert.value).status, 'PENDING');
 
-        // Restore t1 (+75 -> stock 100 > 30) -> alert cleared & STOCK_SUFFICIENT
         await prisma.systemSetting.upsert({ where: { key: 'ai.enabled' }, create: { key: 'ai.enabled', value: 'true' }, update: { value: 'true' } });
         const rest = await simulateSaleService.restoreBatch({ transactionIds: [t1] }, admin.id);
         assert.equal(rest.agentEvaluation.status, 'STOCK_SUFFICIENT');
         assert.equal(await prisma.systemSetting.findUnique({ where: { key: alertKey('PRODUCT', prodA.id) } }), null);
         await assertExactProdAStock('TC06');
+
+        const simDisc = await simulateSaleRepository.applyScenario(
+            [{ date: '2026-11-01', items: [{ productId: prodA.id, quantity: 2 }] }],
+            `${TEST_PREFIX}tc14_${randomUUID().slice(0, 8)}`,
+            'TC14',
+            admin.id
+        );
+        const discTxnId = simDisc[0].affectedProducts[0].transactionId;
+        try {
+            await prisma.product.update({ where: { id: prodA.id }, data: { isActive: false } });
+            const resDisc = await simulateSaleService.restoreBatch({ transactionIds: [discTxnId] }, admin.id);
+            assert.equal(resDisc.succeededCount, 1);
+            assert.equal(resDisc.agentEvaluation.status, 'SKIPPED_DISCONTINUED');
+            assert.equal(resDisc.agentEvaluation.qualifiedCount, 0);
+        } finally {
+            await prisma.product.update({ where: { id: prodA.id }, data: { isActive: true } });
+        }
+        await assertExactProdAStock('TC14');
     });
 
-    // TC09 & TC10: Replay idempotency + Concurrent batch restore
-    await t.test('TC09 & TC10: Replay idempotency and concurrent duplicate batch requests', async () => {
+    // TC09 & TC10
+    test('TC09 & TC10: replay idempotency and concurrent duplicate batch requests', async () => {
         const sim = await simulateSaleRepository.applyScenario(
             [
                 { date: '2026-11-01', items: [{ productId: prodA.id, quantity: 3 }] },
@@ -441,8 +435,8 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
         await assertExactProdAStock('TC09');
     });
 
-    // TC11: Stale running Agent claim invalidated when stock becomes sufficient after restore
-    await t.test('TC11: Running Agent claim invalidated when restore brings stock to sufficient', async () => {
+    // TC11 + TC13
+    test('TC11 & TC13: stale running Agent claim invalidated on restore and startup recovery when disabled', async () => {
         const sim = await simulateSaleRepository.applyScenario(
             [{ date: '2026-11-01', items: [{ productId: prodA.id, quantity: 80 }] }],
             `${TEST_PREFIX}tc11_${randomUUID().slice(0, 8)}`,
@@ -460,39 +454,15 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
         assert.equal(batch.agentEvaluation.status, 'STOCK_SUFFICIENT');
         assert.equal(await isInventoryAlertClaimCurrent(prisma, 'PRODUCT', prodA.id, claim.attempt), false);
         await assertExactProdAStock('TC11');
-    });
 
-    // TC13: Startup recovery
-    await t.test('TC13: Startup recovery handles durable PENDING alerts safely', async () => {
         await prisma.systemSetting.upsert({ where: { key: 'ai.enabled' }, create: { key: 'ai.enabled', value: 'false' }, update: { value: 'false' } });
         const disabledRec = await recoverPendingInventoryAlerts('STARTUP');
         assert.equal(disabledRec.status, 'DISABLED');
         await restoreAiSetting();
     });
 
-    // TC14: Discontinued product
-    await t.test('TC14: Discontinued product restored without Agent dispatch', async () => {
-        const sim = await simulateSaleRepository.applyScenario(
-            [{ date: '2026-11-01', items: [{ productId: prodA.id, quantity: 2 }] }],
-            `${TEST_PREFIX}tc14_${randomUUID().slice(0, 8)}`,
-            'TC14',
-            admin.id
-        );
-        const txnId = sim[0].affectedProducts[0].transactionId;
-        try {
-            await prisma.product.update({ where: { id: prodA.id }, data: { isActive: false } });
-            const res = await simulateSaleService.restoreBatch({ transactionIds: [txnId] }, admin.id);
-            assert.equal(res.succeededCount, 1);
-            assert.equal(res.agentEvaluation.status, 'SKIPPED_DISCONTINUED');
-            assert.equal(res.agentEvaluation.qualifiedCount, 0);
-        } finally {
-            await prisma.product.update({ where: { id: prodA.id }, data: { isActive: true } });
-        }
-        await assertExactProdAStock('TC14');
-    });
-
-    // TC15: Partial failure batch
-    await t.test('TC15: Partial failure batch commits valid txns and reports failed txns', async () => {
+    // TC15 + TC07/TC08
+    test('TC15 & TC07/TC08: partial failure batch and open PENDING/APPROVED PR reconciliation without auto-cancel', async (t) => {
         const sim = await simulateSaleRepository.applyScenario(
             [
                 { date: '2026-11-01', items: [{ productId: prodA.id, quantity: 1 }] },
@@ -513,10 +483,7 @@ test('TC01-TC16 & BEFORE/AFTER benchmark on real PostgreSQL', async (t) => {
         assert.ok(partial.failed.some(f => f.transactionId === 'nonexistent_txn_id' && f.statusCode === 404));
         assert.equal(partial.agentEvaluation.status, 'STOCK_SUFFICIENT');
         await assertExactProdAStock('TC15');
-    });
 
-    // TC07 & TC08: Open PR (PENDING and APPROVED) detection without auto-cancelling
-    await t.test('TC07 & TC08: Open PENDING/APPROVED PR triggers reconciliation without auto-cancelling', async () => {
         const fixture = await prisma.purchaseRequest.create({ data: {
             requestNumber: TEST_PREFIX + randomUUID(), status: 'PENDING',
             items: { create: { productId: prodA.id, inventoryId: prodA.inventory.id, quantity: 2 } }

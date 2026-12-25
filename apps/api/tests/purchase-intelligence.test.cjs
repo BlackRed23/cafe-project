@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('ts-node').register({ project: 'apps/api/tsconfig.json', transpileOnly: true });
 const { Prisma } = require('@cafe-project/database');
 const {
     isValidPackConversion,
@@ -85,14 +86,12 @@ const makeAssessment = ({
     notes: `Đánh giá ${name}`
 });
 
-test('isValidPackConversion validates mass/volume conversions and packaged integer constraints', () => {
+test('purchase-intelligence pure helpers: isValidPackConversion and groupAssessmentsBySupplier', () => {
     assert.equal(isValidPackConversion('kg', 'g', new Prisma.Decimal('1000'), false), true);
     assert.equal(isValidPackConversion('kg', 'g', new Prisma.Decimal('500'), false), false);
     assert.equal(isValidPackConversion('thùng', 'chai', new Prisma.Decimal('24'), true), true);
     assert.equal(isValidPackConversion('thùng', 'chai', new Prisma.Decimal('24.5'), true), false);
-});
 
-test('groupAssessmentsBySupplier groups mixed products and ingredients by supplier and isolates missing suppliers', () => {
     const assessments = [
         makeAssessment({
             itemType: 'PRODUCT', itemId: 'p1', name: 'Trà đào đóng chai',
@@ -137,17 +136,15 @@ test('groupAssessmentsBySupplier groups mixed products and ingredients by suppli
     const missingGroups = groups.filter(g => g.supplierId === null);
     assert.equal(missingGroups.length, 2);
     assert.ok(missingGroups.every(g => g.items.length === 1 && g.supplierHoldReason === 'NO_ELIGIBLE_SUPPLIER'));
-});
 
-test('groupAssessmentsBySupplier consolidates duplicate item lines within the same supplier', () => {
-    const groups = groupAssessmentsBySupplier([
+    const dupGroups = groupAssessmentsBySupplier([
         makeAssessment({ itemType: 'PRODUCT', itemId: 'p1', name: 'Trà đào', supplierId: 'sup1', supplierName: 'NCC 01', orderQuantity: 12, unitPrice: '10000.00' }),
         makeAssessment({ itemType: 'PRODUCT', itemId: 'p1', name: 'Trà đào', supplierId: 'sup1', supplierName: 'NCC 01', orderQuantity: 12, unitPrice: '10000.00' })
     ]);
-    assert.equal(groups.length, 1);
-    assert.equal(groups[0].items.length, 1);
-    assert.equal(groups[0].items[0].quantity, 24);
-    assert.equal(groups[0].totalAmount.toFixed(2), '240000.00');
+    assert.equal(dupGroups.length, 1);
+    assert.equal(dupGroups[0].items.length, 1);
+    assert.equal(dupGroups[0].items[0].quantity, 24);
+    assert.equal(dupGroups[0].totalAmount.toFixed(2), '240000.00');
 });
 
 const { resolvePurchaseRequestLineage } = require('../dist/modules/purchase/purchase.service');
@@ -185,7 +182,7 @@ const makeAuditRow = ({
     })
 });
 
-test('AC01/AC02/AC03/AC11: resolvePurchaseRequestLineage maps direct, multi-item, preliminary, and ADMIN-triggered origins', () => {
+test('AC01/AC02/AC03/AC09/AC11: resolvePurchaseRequestLineage maps direct, multi-item, preliminary, ADMIN and aggregated merged origins', () => {
     const { agentOrigins, itemOriginStatus } = resolvePurchaseRequestLineage({
         requestNumber: 'AI-req-1',
         aiGenerated: false, // ADMIN-triggered Agent PR (AC11)
@@ -243,10 +240,8 @@ test('AC01/AC02/AC03/AC11: resolvePurchaseRequestLineage maps direct, multi-item
         analyzedAt: '2026-12-23T05:00:00.000Z',
         sourceType: 'DIRECT'
     });
-});
 
-test('AC09: resolvePurchaseRequestLineage traces aggregated PR back to all merged source items', () => {
-    const { agentOrigins, itemOriginStatus } = resolvePurchaseRequestLineage({
+    const merged = resolvePurchaseRequestLineage({
         requestNumber: 'PR-MERGED-123',
         aiGenerated: false,
         requestedBy: 'admin-1',
@@ -282,14 +277,14 @@ test('AC09: resolvePurchaseRequestLineage traces aggregated PR back to all merge
         ]
     });
 
-    assert.equal(itemOriginStatus.get('merged-line-1'), 'INHERITED');
-    assert.equal(agentOrigins.length, 2);
-    assert.equal(agentOrigins[0].sourceType, 'INHERITED');
-    assert.equal(agentOrigins[0].sourceItemId, 'src-line-1');
-    assert.equal(agentOrigins[0].auditId, 'audit-1');
-    assert.equal(agentOrigins[1].sourceType, 'INHERITED');
-    assert.equal(agentOrigins[1].sourceItemId, 'src-line-2');
-    assert.equal(agentOrigins[1].auditId, 'audit-2');
+    assert.equal(merged.itemOriginStatus.get('merged-line-1'), 'INHERITED');
+    assert.equal(merged.agentOrigins.length, 2);
+    assert.equal(merged.agentOrigins[0].sourceType, 'INHERITED');
+    assert.equal(merged.agentOrigins[0].sourceItemId, 'src-line-1');
+    assert.equal(merged.agentOrigins[0].auditId, 'audit-1');
+    assert.equal(merged.agentOrigins[1].sourceType, 'INHERITED');
+    assert.equal(merged.agentOrigins[1].sourceItemId, 'src-line-2');
+    assert.equal(merged.agentOrigins[1].auditId, 'audit-2');
 });
 
 test('AC05/AC08/AC12/AC13: manual vs unavailable vs mismatched audit lineage classification', () => {
@@ -491,3 +486,225 @@ test('AC05/AC06/AC07: createUnifiedPurchaseRequests enforces verified origins, a
         prisma.$transaction = origTx;
     }
 });
+
+// Transferred from purchasing-f2-reorder-eligibility.test.cjs
+{
+    const { calculateIngredientReorder } = require('../src/common/ingredient-reorder.ts');
+    const D = v => new Prisma.Decimal(String(v));
+    const now = new Date('2026-11-20T12:00:00.000Z');
+    const from = new Date(now.getTime() - 30 * 86400000);
+    const receivedAt = new Date('2026-11-01T00:00:00.000Z');
+    const supplier = { supplierId: 'sup-f2', purchaseUnit: 'gói', conversionQuantity: 25,
+        minOrderQuantity: 2, leadTimeDays: 1, pricePerBaseUnit: 0.1,
+        updatedAt: new Date('2026-11-19T00:00:00.000Z') };
+    const settings = { days: 7, source: 'DATABASE' };
+    const sample = (baseUnit = 'gram') => ({
+        id: 'ingredient-f2', baseUnit, quantity: D(100), reserved: D(0),
+        minThreshold: D(70), rowVersion: 4, batches: [
+            { id: 'fresh', quantityRemaining: D(50), receivedAt,
+                qualityStatus: 'AVAILABLE', expirationDate: new Date('2099-01-01T00:00:00.000Z') },
+            { id: 'old', quantityRemaining: D(20), receivedAt,
+                qualityStatus: 'AVAILABLE', expirationDate: new Date('2026-01-01T00:00:00.000Z') },
+            { id: 'held', quantityRemaining: D(30), receivedAt,
+                qualityStatus: 'QUARANTINED', expirationDate: new Date('2099-01-02T00:00:00.000Z') }
+        ]
+    });
+
+    test('F2: calculateIngredientReorder canonicalizes gram/g, rejects invalid baseUnit, and excludes expired/quarantined/recalled stock', () => {
+        const gram = calculateIngredientReorder(sample('gram'), [], supplier, settings, from, now);
+        const g = calculateIngredientReorder(sample('g'), [], supplier, settings, from, now);
+        assert.equal(gram.eligibleStock, 50);
+        assert.equal(gram.packs, 2);
+        assert.equal(gram.quantity, g.quantity);
+        assert.equal(gram.packs, g.packs);
+        assert.throws(() => calculateIngredientReorder(sample('boxes'), [], supplier, settings, from, now),
+            /Unsupported planning snapshot/);
+
+        const row = sample();
+        row.batches[2].qualityStatus = 'RECALLED';
+        const out = calculateIngredientReorder(row, [], supplier, settings, from, now);
+        assert.equal(out.aggregateAvailable, 100);
+        assert.equal(out.eligibleStock, 50);
+        assert.equal(out.usableStock, 50);
+        assert.equal(out.quantity, 50);
+        assert.equal(out.packs, 2);
+    });
+}
+
+// Transferred from staff-po-receipt-context.test.cjs
+{
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const http = require('node:http');
+    const { createRequire } = require('node:module');
+    const apiRequire = createRequire(path.resolve(__dirname, '../package.json'));
+    const ts = apiRequire('typescript');
+    const express = apiRequire('express');
+    const source = fs.realpathSync(path.resolve(__dirname, '../src'));
+    const selections = [];
+    let receiptPosts = 0;
+    let discrepancyPosts = 0;
+    let adminDetailCalls = 0;
+    const seedOrder = {
+        id: 'po-123', status: 'PARTIALLY_RECEIVED', supplierId: 'PRIVATE-ID',
+        supplierName: 'PRIVATE NAME', recipientEmail: 'PRIVATE@invalid.test',
+        totalAmount: 250000, currency: 'VND', purchaseRequestId: 'PR-PRIVATE',
+        items: [{ id: 'line-1', ingredientId: 'ingredient-1', quantityOrdered: 15,
+            quantityReceived: 6, unit: 'kg', conversionToBase: { toString: () => '1000' },
+            unitPrice: '50000', currency: 'VND' }]
+    };
+    const db = {
+        purchaseOrder: {
+            async findUnique({ where, select }) {
+                selections.push(select);
+                if (where.id !== seedOrder.id) return null;
+                assert.deepEqual(Object.keys(select).sort(), ['id', 'items', 'status']);
+                assert.deepEqual(Object.keys(select.items.select).sort(), [
+                    'conversionToBase', 'id', 'ingredientId', 'quantityOrdered',
+                    'quantityReceived', 'requestItem', 'unit'
+                ]);
+                assert.deepEqual(Object.keys(select.items.select.requestItem.select.ingredient.select).sort(), [
+                    'expiryClassification', 'expiryClassificationRequired'
+                ]);
+                return {
+                    id: seedOrder.id, status: seedOrder.status,
+                    items: seedOrder.items.map(({ id, ingredientId, quantityOrdered, quantityReceived, unit, conversionToBase }) =>
+                        ({ id, ingredientId, quantityOrdered, quantityReceived, unit, conversionToBase,
+                           requestItem: { ingredient: { expiryClassification: 'PERISHABLE', expiryClassificationRequired: true } } }))
+                };
+            }
+        },
+        goodsReceipt: {
+            async findMany({ where, select }) {
+                assert.ok(['staff-1', 'admin-1'].includes(where.receivedBy));
+                assert.equal(where.purchaseOrderId, 'po-123');
+                assert.deepEqual(Object.keys(select), ['idempotencyKey']);
+                return [{ idempotencyKey: where.receivedBy === 'staff-1' ? 'own-receipt-uuid' : 'admin-receipt-uuid' }];
+            }
+        },
+        purchaseDeliveryDiscrepancy: {
+            async findMany({ where, select }) {
+                assert.ok(['staff-1', 'admin-1'].includes(where.actorId));
+                assert.equal(where.purchaseOrderId, 'po-123');
+                assert.deepEqual(Object.keys(select), ['requestId']);
+                return [{ requestId: where.actorId === 'staff-1' ? 'own-discrepancy-uuid' : 'admin-discrepancy-uuid' }];
+            }
+        }
+    };
+    class LocalHttpError extends Error { constructor(statusCode, message) { super(message); this.statusCode = statusCode; } }
+    const sendSuccess = (res, code, message, data) => res.status(code).json({ success: true, message, data });
+    const sendError = (res, code, message) => res.status(code).json({ success: false, message, data: null });
+    function compile(relative, mocks) {
+        const file = path.join(source, relative);
+        const output = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true }
+        }).outputText;
+        const exports = {};
+        vm.runInNewContext(output, { exports, require: name => {
+            if (Object.hasOwn(mocks, name)) return mocks[name];
+            if (name === 'express') return express;
+            throw new Error(`Disallowed test import: ${relative} -> ${name}`);
+        }, console, process: { env: {} } }, { filename: file });
+        return exports;
+    }
+    const auth = compile('modules/auth/auth.middleware.ts', {
+        '../../common/http-error': { HttpError: LocalHttpError },
+        '../../common/response': { sendError },
+        './security-denial-audit': { recordBackendDenial: async () => {} },
+    });
+    const principals = new Map([
+        ['staff-token', { id: 'staff-1', role: 'STAFF', email: 'staff@test.invalid' }],
+        ['customer-token', { id: 'cust-1', role: 'CUSTOMER', email: 'customer@test.invalid' }],
+        ['admin-token', { id: 'admin-1', role: 'ADMIN', email: 'admin@test.invalid' }],
+    ]);
+    const authenticate = auth.createAuthMiddleware({
+        verifyAuthToken(token) { if (!principals.has(token)) throw new LocalHttpError(401, 'Bad token'); return principals.get(token); },
+        async getCurrentUser(id) {
+            const actor = [...principals.values()].find(a => a.id === id);
+            if (!actor) throw new LocalHttpError(401, 'No current user');
+            return actor;
+        }
+    });
+    const receiptViews = compile('modules/purchase/purchase-receipt-context.service.ts', {
+        '@cafe-project/database': { prisma: db },
+        '../../common/http-error': { HttpError: LocalHttpError }
+    });
+    const purchaseOrderService = {
+        async get(_id, actor) { adminDetailCalls++; assert.equal(actor.role, 'ADMIN'); return seedOrder; },
+        async receive(_id, input) { receiptPosts++; return { order: { ...seedOrder, receipts: [{ id: 'receipt-1', idempotencyKey: input.requestId, receivedBy: 'staff-1', supplierInvoiceNo: 'HIDDEN-INVOICE' }] }, purchaseRequest: { totalAmount: 9000, supplier: { email: 'HIDDEN-SUPPLIER' } }, replayed: false, isStockSafe: true }; },
+        async discrepancy(_id, input) { discrepancyPosts++; return { replayed: false, discrepancy: { id: 'discrepancy-1', requestId: input.requestId, purchaseOrderItemId: 'line-1', status: 'HELD', observedQuantity: { toString: () => '4' }, acceptedQuantity: { toString: () => '0' }, rejectedQuantity: { toString: () => '4' }, reason: 'PRIVATE-REASON', evidence: { secret: 'PRIVATE-EVIDENCE' }, actorId: 'staff-1' } }; }
+    };
+    const route = compile('modules/purchase/purchase.route.ts', {
+        '../../common/async-handler': { asyncHandler: fn => (req, res, next) => void Promise.resolve(fn(req, res, next)).catch(next) },
+        '../../common/validate': { validateBody: () => (_req, _res, next) => next() },
+        '../auth/auth.middleware': { authenticate, requireRole: auth.requireRole },
+        './purchase.controller': {}, './purchase.validator': {}, '../email/email.controller': {},
+        './purchase-order.service': { purchaseOrderService },
+        './purchase-receipt-context.service': { purchaseReceiptContextService: receiptViews.purchaseReceiptContextService, staffReceiptResult: receiptViews.staffReceiptResult, staffDiscrepancyResult: receiptViews.staffDiscrepancyResult },
+        './purchase-order.validator': {}, '../../common/response': { sendSuccess }, '@cafe-project/database': { prisma: db }
+    }).purchaseOrderRoutes;
+    const app = express();
+    app.use(express.json());
+    app.use('/api/purchase-orders', route);
+    app.use((error, _req, res, _next) => sendError(res, error.statusCode || 500, error.message));
+    const { request: inProcReq } = require('./in-process-http.cjs');
+    const req = async (url, token, method = 'GET') => {
+        const headers = token ? { authorization: `Bearer ${token}` } : {};
+        if (method === 'POST') headers['content-type'] = 'application/json';
+        const res = await inProcReq(app, url, { method, headers, ...(method === 'POST' ? { body: JSON.stringify({ requestId: 'my-write-uuid' }) } : {}) });
+        return { status: res.status, body: await res.json() };
+    };
+    const contextPath = '/api/purchase-orders/po-123/receipt-context';
+
+    test('STAFF 200 returns only receipt-safe fields; CUSTOMER 403 and unauthenticated 401 do zero reads', async () => {
+        const response = await req(contextPath, 'staff-token');
+        assert.equal(response.status, 200);
+        const result = response.body.data;
+        assert.deepEqual(Object.keys(result).sort(), ['canReceive', 'discrepancyRequestIds', 'discrepancyRequirements', 'items', 'orderId', 'receiptRequestIds', 'receiptRequirements', 'status']);
+        assert.equal(result.items[0].remainingQuantity, 9);
+        const data = JSON.stringify(result);
+        for (const secret of ['PRIVATE-ID', 'PRIVATE NAME', 'PRIVATE@invalid.test', '250000', '50000', 'PR-PRIVATE', 'supplierId', 'unitPrice', 'invoice', 'recipientEmail', 'currency']) {
+            assert.equal(data.includes(secret), false, `Sensitive field leaked: ${secret}`);
+        }
+        const prior = selections.length;
+        assert.equal((await req(contextPath, 'customer-token')).status, 403);
+        assert.equal((await req(contextPath)).status, 401);
+        assert.equal(selections.length, prior);
+    });
+
+    test('ADMIN full detail stays separate; STAFF full detail denied; unknown PO returns 404 without disclosure', async () => {
+        assert.equal((await req('/api/purchase-orders/po-123', 'staff-token')).status, 403);
+        const admin = await req('/api/purchase-orders/po-123', 'admin-token');
+        assert.equal(admin.status, 200);
+        assert.equal(admin.body.data.supplierName, 'PRIVATE NAME');
+        assert.equal(adminDetailCalls, 1);
+        assert.equal((await req(contextPath, 'admin-token')).status, 200);
+        const notFound = await req('/api/purchase-orders/missing/receipt-context', 'staff-token');
+        assert.equal(notFound.status, 404);
+        assert.equal(notFound.body.data, null);
+    });
+
+    test('STAFF and ADMIN POST receipt/discrepancy preserve respective authorization and response shapes', async () => {
+        const receipt = await req('/api/purchase-orders/po-123/receipts', 'staff-token', 'POST');
+        const discrepancy = await req('/api/purchase-orders/po-123/discrepancies', 'staff-token', 'POST');
+        assert.equal(receipt.status, 201);
+        assert.equal(discrepancy.status, 201);
+        for (const [payload, secrets] of [[receipt.body.data, ['HIDDEN-SUPPLIER','HIDDEN-INVOICE','PRIVATE NAME','unitPrice','purchaseRequest','supplier']], [discrepancy.body.data,['PRIVATE-REASON','PRIVATE-EVIDENCE','evidence','actorId']]]) {
+            const data = JSON.stringify(payload);
+            for (const secret of secrets) assert.equal(data.includes(secret), false, 'Leak: ' + secret);
+        }
+        assert.equal((await req('/api/purchase-orders/po-123/receipts', 'customer-token', 'POST')).status, 403);
+        assert.equal((await req('/api/purchase-orders/po-123/discrepancies', undefined, 'POST')).status, 401);
+        assert.equal(receiptPosts, 1);
+        assert.equal(discrepancyPosts, 1);
+
+        const adminReceipt = await req('/api/purchase-orders/po-123/receipts', 'admin-token', 'POST');
+        const adminDisc = await req('/api/purchase-orders/po-123/discrepancies', 'admin-token', 'POST');
+        assert.equal(adminReceipt.status, 201);
+        assert.equal(adminDisc.status, 201);
+        assert.equal(adminReceipt.body.data.order.supplierName, 'PRIVATE NAME');
+        assert.equal(adminReceipt.body.data.purchaseRequest.supplier.email, 'HIDDEN-SUPPLIER');
+        assert.equal(adminDisc.body.data.discrepancy.reason, 'PRIVATE-REASON');
+    });
+}

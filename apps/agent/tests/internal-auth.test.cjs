@@ -52,7 +52,7 @@ const endpoints = [ ['POST','/scan-inventory'], ['GET','/logs'], ['POST','/recom
 async function request(method,route,headers={},body) {
     return dispatch(method,'/internal/agent'+route,headers,method==='POST'?JSON.stringify(body||{}):undefined);
 }
-test('missing/weak/malformed internal secret fails closed on both sides', async () => {
+test('missing/weak/malformed internal secret fails closed and all endpoints reject invalid tokens', async () => {
     for(const value of [undefined,'','dev-agent-secret','a'.repeat(50),' invalid '.repeat(10)]) {
         if(value === undefined) delete process.env.AGENT_INTERNAL_TOKEN; else process.env.AGENT_INTERNAL_TOKEN=value;
         assert.throws(auth.requireInternalSecret, /configuration/);
@@ -62,8 +62,6 @@ test('missing/weak/malformed internal secret fails closed on both sides', async 
     }
     process.env.AGENT_INTERNAL_TOKEN=secret;
     assert.equal(fallback.length,0);
-});
-test('all internal endpoints reject missing and incorrect token with zero operations',async()=>{
     calls.length=0;
     for(const [method,route] of endpoints) for(const token of [undefined,'wrong']) {
         const result=await request(method,route,token?{'x-agent-internal-token':token}:{});
@@ -71,16 +69,12 @@ test('all internal endpoints reject missing and incorrect token with zero operat
     }
     assert.equal(calls.length,0);
 });
-test('body identity/role cannot authorize; inactive/customer/missing principals create zero records',async()=>{
-    calls.length=0;
+test('forged body identity, invalid principals and staff/system scopes fail closed before transport or writes',async()=>{
+    calls.length=0;fallback.length=0;
     for(const [method,route] of endpoints) for(const id of [undefined,'customer','disabled','removed']) {
         const result=await request(method,route,{'x-agent-internal-token':secret,...(id?{'x-agent-user-id':id}:{})},{userId:'admin',role:'ADMIN',input:{userId:'admin',role:'ADMIN'}});
         assert.equal(result.status,403); assert.equal(result.text.includes('admin'),false);
     }
-    assert.equal(calls.length,0);
-});
-test('operation-specific staff and system permissions',async()=>{
-    calls.length=0;
     for(const [method,route] of endpoints) {
         const result=await request(method,route,{'x-agent-internal-token':secret,'x-agent-user-id':'staff'});
         assert.equal(result.status,403);
@@ -89,8 +83,15 @@ test('operation-specific staff and system permissions',async()=>{
         const result=await request(method,route,{'x-agent-internal-token':secret,'x-agent-principal':'system'});
         assert.equal(result.status,method==='POST'&&route==='/logs'?201:403);
     }
+    assert.equal(calls.length,1);
+    calls.length=0;fallback.length=0;
+    await assert.rejects(client.scanInventoryViaAgentService({},'customer'),/Forbidden/);
+    await assert.rejects(client.scanInventoryViaAgentService({}),/Forbidden/);
+    for (const actor of ['disabled','staff','customer'])
+        await assert.rejects(client.getAgentLogsViaAgentService({},actor),/Forbidden/);
+    assert.equal(calls.length,0);assert.equal(fallback.length,0);
 });
-test('authorized API-to-Agent flows retain verified identity, including reads',async()=>{
+test('authorized API-to-Agent flows retain identity, redact unexpected errors and bind loopback host',async()=>{
     calls.length=0;
     await client.scanInventoryViaAgentService({note:'valid'},'admin');
     await client.recommendReorderViaAgentService({},'admin');
@@ -101,60 +102,44 @@ test('authorized API-to-Agent flows retain verified identity, including reads',a
     assert.equal(calls.length,6);
     assert.equal(calls[0].args[1],'admin'); assert.equal(calls[1].args[1],'admin');
     assert.equal(calls[4].args[1],'admin'); assert.equal(calls[5].args[0].creator,undefined);
-});
-test('API denies invalid principals before transport or fallback writes',async()=>{
-    calls.length=0;fallback.length=0;
-    await assert.rejects(client.scanInventoryViaAgentService({},'customer'),/Forbidden/);
-    await assert.rejects(client.scanInventoryViaAgentService({}),/Forbidden/);
-    for (const actor of ['disabled','staff','customer'])
-        await assert.rejects(client.getAgentLogsViaAgentService({},actor),/Forbidden/);
-    assert.equal(calls.length,0);assert.equal(fallback.length,0);
-});
-test('unexpected service errors do not disclose tokens or identity',async()=>{
     const prev=service.recommendReorder;
     service.recommendReorder=async()=>{throw new Error(`${secret} private@example.test`)};
     const result=await request('POST','/recommend-reorder',{'x-agent-internal-token':secret,'x-agent-user-id':'admin'});
     service.recommendReorder=prev;
     assert.equal(result.status,500);assert.equal(result.text.includes(secret),false);assert.equal(result.text.includes('private@'),false);
-});
-
-test('Agent server defaults to loopback and ignores generic HOST', () => {
     const source = fs.readFileSync(path.join(root, 'apps/agent/src/server.ts'), 'utf8');
     assert.match(source, /process\.env\.AGENT_HOST \|\| '127\.0\.0\.1'/);
     assert.doesNotMatch(source, /process\.env\.HOST\b/);
 });
-
-test('MOCK_E2E: purchase timeout remains uncertain and is never retried automatically', async () => {
-    const previousRequest = http.request;
-    let attempts = 0;
-    let remoteWrites = 0;
-    http.request = () => {
-        attempts++;
-        const req = new EventEmitter();
-        req.write = () => {};
-        req.destroy = error => req.emit('error', error);
-        req.end = () => {
-            // The remote side committed, but its response never reached the caller.
-            remoteWrites++;
-            setImmediate(() => req.emit('timeout'));
+test('MOCK_E2E: purchase timeout is never auto-retried and API-to-Agent gate verifies JWT/audit', async () => {
+    {
+        const previousRequest = http.request;
+        let attempts = 0;
+        let remoteWrites = 0;
+        http.request = () => {
+            attempts++;
+            const req = new EventEmitter();
+            req.write = () => {};
+            req.destroy = error => req.emit('error', error);
+            req.end = () => {
+                remoteWrites++;
+                setImmediate(() => req.emit('timeout'));
+            };
+            return req;
         };
-        return req;
-    };
-    calls.length = 0;
-    fallback.length = 0;
-    try {
-        await assert.rejects(
-            client.createPurchaseRequestFromRecommendationViaAgentService('rec', 'admin'),
-            error => /timeout/.test(error.message) && error.statusCode === undefined
-        );
-        assert.equal(attempts, 1);
-        assert.equal(remoteWrites, 1);
-        assert.equal(calls.length, 0);
-        assert.equal(fallback.length, 0);
-    } finally { http.request = previousRequest; }
-});
-
-test('API-to-Agent E2E: JWT/validation/controller/client and Agent gate verify mock audit; denied requests do zero work', async () => {
+        calls.length = 0;
+        fallback.length = 0;
+        try {
+            await assert.rejects(
+                client.createPurchaseRequestFromRecommendationViaAgentService('rec', 'admin'),
+                error => /timeout/.test(error.message) && error.statusCode === undefined
+            );
+            assert.equal(attempts, 1);
+            assert.equal(remoteWrites, 1);
+            assert.equal(calls.length, 0);
+            assert.equal(fallback.length, 0);
+        } finally { http.request = previousRequest; }
+    }
     const express = require('express');
     const jwt = require('jsonwebtoken');
     const app = express(); app.use(express.json());

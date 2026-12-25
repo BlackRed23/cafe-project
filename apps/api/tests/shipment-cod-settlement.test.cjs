@@ -341,43 +341,20 @@ beforeEach(() => {
     customerToken = signToken(users[3]);
 });
 
-describe('COD Settlement API - Filter & Authorization', () => {
-    test('GET /api/shipments?codUnsettled=true returns only codCollectedAt != null && codSettledAt == null', async () => {
-        const res = await apiCall('GET', '/api/shipments?courierId=courier-1&codUnsettled=true', {
+describe('COD Settlement API - Atomic Settlement, Filter, RBAC & Duplicate Prevention', () => {
+    test('codUnsettled filter, ADMIN RBAC and atomic batch COD settlement with Prisma.Decimal and ShipmentEvents', async () => {
+        const filterRes = await apiCall('GET', '/api/shipments?courierId=courier-1&codUnsettled=true', {
             token: adminToken
         });
-        assert.equal(res.status, 200);
-        const body = await res.json();
-        const ids = body.data.shipments.map((s) => s.id).sort();
-        assert.deepEqual(ids, ['ship-c1-unsettled-1', 'ship-c1-unsettled-2']);
-    });
+        assert.equal(filterRes.status, 200);
+        const filterBody = await filterRes.json();
+        assert.deepEqual(filterBody.data.shipments.map((s) => s.id).sort(), ['ship-c1-unsettled-1', 'ship-c1-unsettled-2']);
 
-    test('POST /api/shipments/cod-settlement requires ADMIN role', async () => {
-        const payload = {
-            courierId: 'courier-1',
-            shipmentIds: ['ship-c1-unsettled-1'],
-            requestId: 'settle-auth-1'
-        };
+        const authPayload = { courierId: 'courier-1', shipmentIds: ['ship-c1-unsettled-1'], requestId: 'settle-auth-1' };
+        assert.equal((await apiCall('POST', '/api/shipments/cod-settlement', { body: authPayload })).status, 401);
+        assert.equal((await apiCall('POST', '/api/shipments/cod-settlement', { token: staffToken, body: authPayload })).status, 403);
+        assert.equal((await apiCall('POST', '/api/shipments/cod-settlement', { token: customerToken, body: authPayload })).status, 403);
 
-        const unauth = await apiCall('POST', '/api/shipments/cod-settlement', { body: payload });
-        assert.equal(unauth.status, 401);
-
-        const asStaff = await apiCall('POST', '/api/shipments/cod-settlement', {
-            token: staffToken,
-            body: payload
-        });
-        assert.equal(asStaff.status, 403);
-
-        const asCustomer = await apiCall('POST', '/api/shipments/cod-settlement', {
-            token: customerToken,
-            body: payload
-        });
-        assert.equal(asCustomer.status, 403);
-    });
-});
-
-describe('COD Settlement API - Atomic Settlement & Duplicate Prevention', () => {
-    test('settles batch of courier COD shipments atomically with Prisma.Decimal and records ShipmentEvents', async () => {
         const res = await apiCall('POST', '/api/shipments/cod-settlement', {
             token: adminToken,
             body: {
@@ -396,97 +373,49 @@ describe('COD Settlement API - Atomic Settlement & Duplicate Prevention', () => 
         assert.equal(body.data.settlement.totalCodAmountNumber, 200000);
         assert.ok(body.data.settlement.settledAt);
 
-        // Both shipments updated with codSettledAt & version incremented
         const s1 = shipments.find((s) => s.id === 'ship-c1-unsettled-1');
         const s2 = shipments.find((s) => s.id === 'ship-c1-unsettled-2');
         assert.ok(s1.codSettledAt);
         assert.ok(s2.codSettledAt);
         assert.equal(s1.version, 4);
         assert.equal(s2.version, 4);
-
-        // Two ShipmentEvents recorded
         assert.equal(shipmentEvents.length, 2);
         assert.equal(shipmentEvents[0].payload.action, 'COD_SETTLED');
         assert.equal(shipmentEvents[0].requestId, 'cod-settle:settle-batch-1');
 
-        // Unsettled filter now returns empty for courier-1
-        const afterFilter = await (
-            await apiCall('GET', '/api/shipments?courierId=courier-1&codUnsettled=true', {
-                token: adminToken
-            })
-        ).json();
+        const afterFilter = await (await apiCall('GET', '/api/shipments?courierId=courier-1&codUnsettled=true', { token: adminToken })).json();
         assert.equal(afterFilter.data.shipments.length, 0);
     });
 
-    test('blocks duplicate settlement on already settled shipment or concurrent race', async () => {
-        // Already settled shipment
+    test('blocks duplicate/concurrent settlement races and rejects wrong courier, uncollected COD, amount mismatch and duplicate IDs', async () => {
         const dup = await apiCall('POST', '/api/shipments/cod-settlement', {
             token: adminToken,
-            body: {
-                courierId: 'courier-1',
-                shipmentIds: ['ship-c1-unsettled-1', 'ship-c1-settled'],
-                requestId: 'settle-dup-1'
-            }
+            body: { courierId: 'courier-1', shipmentIds: ['ship-c1-unsettled-1', 'ship-c1-settled'], requestId: 'settle-dup-1' }
         });
         assert.equal(dup.status, 409);
         assert.equal(shipments.find((s) => s.id === 'ship-c1-unsettled-1').codSettledAt, null);
         assert.equal(shipmentEvents.length, 0);
 
-        // Concurrent race condition -> transaction rolls back completely
         simulateConcurrentSettleOnNextUpdate = true;
         const race = await apiCall('POST', '/api/shipments/cod-settlement', {
             token: adminToken,
-            body: {
-                courierId: 'courier-1',
-                shipmentIds: ['ship-c1-unsettled-1', 'ship-c1-unsettled-2'],
-                requestId: 'settle-race-1'
-            }
+            body: { courierId: 'courier-1', shipmentIds: ['ship-c1-unsettled-1', 'ship-c1-unsettled-2'], requestId: 'settle-race-1' }
         });
         assert.equal(race.status, 409);
         assert.equal(shipments.find((s) => s.id === 'ship-c1-unsettled-2').codSettledAt, null);
         assert.equal(shipmentEvents.length, 0);
-    });
 
-    test('rejects wrong courier, uncollected COD, amount mismatch, and duplicate shipmentIds', async () => {
-        const wrongCourier = await apiCall('POST', '/api/shipments/cod-settlement', {
-            token: adminToken,
-            body: {
-                courierId: 'courier-1',
-                shipmentIds: ['ship-c1-unsettled-1', 'ship-c2-unsettled'],
-                requestId: 'settle-wrong-c'
-            }
-        });
-        assert.equal(wrongCourier.status, 409);
-
-        const uncollected = await apiCall('POST', '/api/shipments/cod-settlement', {
-            token: adminToken,
-            body: {
-                courierId: 'courier-1',
-                shipmentIds: ['ship-c1-not-collected'],
-                requestId: 'settle-uncollected'
-            }
-        });
-        assert.equal(uncollected.status, 409);
-
-        const wrongAmount = await apiCall('POST', '/api/shipments/cod-settlement', {
-            token: adminToken,
-            body: {
-                courierId: 'courier-1',
-                shipmentIds: ['ship-c1-unsettled-1'],
-                requestId: 'settle-wrong-amt',
-                expectedTotalAmount: '999999.00'
-            }
-        });
-        assert.equal(wrongAmount.status, 409);
-
-        const dupIds = await apiCall('POST', '/api/shipments/cod-settlement', {
-            token: adminToken,
-            body: {
-                courierId: 'courier-1',
-                shipmentIds: ['ship-c1-unsettled-1', 'ship-c1-unsettled-1'],
-                requestId: 'settle-dup-ids'
-            }
-        });
-        assert.equal(dupIds.status, 400);
+        assert.equal((await apiCall('POST', '/api/shipments/cod-settlement', {
+            token: adminToken, body: { courierId: 'courier-1', shipmentIds: ['ship-c1-unsettled-1', 'ship-c2-unsettled'], requestId: 'settle-wrong-c' }
+        })).status, 409);
+        assert.equal((await apiCall('POST', '/api/shipments/cod-settlement', {
+            token: adminToken, body: { courierId: 'courier-1', shipmentIds: ['ship-c1-not-collected'], requestId: 'settle-uncollected' }
+        })).status, 409);
+        assert.equal((await apiCall('POST', '/api/shipments/cod-settlement', {
+            token: adminToken, body: { courierId: 'courier-1', shipmentIds: ['ship-c1-unsettled-1'], requestId: 'settle-wrong-amt', expectedTotalAmount: '999999.00' }
+        })).status, 409);
+        assert.equal((await apiCall('POST', '/api/shipments/cod-settlement', {
+            token: adminToken, body: { courierId: 'courier-1', shipmentIds: ['ship-c1-unsettled-1', 'ship-c1-unsettled-1'], requestId: 'settle-dup-ids' }
+        })).status, 400);
     });
 });

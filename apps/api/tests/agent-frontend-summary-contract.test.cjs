@@ -83,7 +83,7 @@ const request = async (id, token) => {
     });
     return { status: response.status, body: await response.json() };
 };
-test('PUBLIC_FRONTEND_API: signed ADMIN HTTP obtains typed run projection with no raw inputs/results/prompts', async () => {
+test('HTTP execution summary enforces signed auth, live RBAC, ownership, and input validation without raw leaks', async () => {
     const { status, body } = await request('execution-a', sign('admin', 'ADMIN'));
     assert.equal(status, 200);
     assert.equal(body.success, true);
@@ -104,31 +104,26 @@ test('PUBLIC_FRONTEND_API: signed ADMIN HTTP obtains typed run projection with n
     for (const sensitive of ['arguments', 'raw', 'prompt', 'goal', 'errorMessage', 'internalToken']) {
         assert.equal(Object.prototype.hasOwnProperty.call(body.data, sensitive), false);
     }
-});
-test('RBAC: STAFF denied 403 even with valid signed JWT', async () => {
-    const result = await request('execution-a', sign('staff', 'STAFF'));
-    assert.equal(result.status, 403);
-    assert.equal(result.body.success, false);
-});
-test('RBAC: current account role overrides stale ADMIN claim', async () => {
-    const result = await request('execution-a', sign('demoted', 'ADMIN'));
-    assert.equal(result.status, 403);
-});
-test('OWNERSHIP: even ADMIN cannot fetch foreign or system-owned run', async () => {
+
+    // RBAC: STAFF and demoted ADMIN claim denied 403
+    const staffRes = await request('execution-a', sign('staff', 'STAFF'));
+    assert.equal(staffRes.status, 403);
+    assert.equal(staffRes.body.success, false);
+    assert.equal((await request('execution-a', sign('demoted', 'ADMIN'))).status, 403);
+
+    // Ownership: even ADMIN cannot fetch foreign or system-owned run
     for (const id of ['execution-foreign', 'execution-system']) {
         const result = await request(id, sign('admin', 'ADMIN'));
         assert.equal(result.status, 404);
         assert.equal(result.body.code, 'AGENT_EXECUTION_NOT_FOUND');
         assert.ok(!JSON.stringify(result.body).includes('another-admin'));
     }
-});
-test('AUTH: anonymous 401; forged token fails closed (existing middleware returns 503)', async () => {
+
+    // Auth: anonymous 401; forged token fails closed (existing middleware returns 503)
     assert.equal((await request('execution-a')).status, 401);
     assert.equal((await request('execution-a', jwt.sign({ id: 'admin', role: 'ADMIN' }, 'wrong-key'))).status, 503);
-    // An invalid signed token fails closed. The existing auth middleware maps an
-    // unexpected verification exception to 503 rather than falsely claiming 401.
-});
-test('INPUT: invalid runId 400; nonexistent authorized run 404', async () => {
+
+    // Input: invalid runId 400; nonexistent authorized run 404
     const invalid = await request('@bad', sign('admin', 'ADMIN'));
     assert.equal(invalid.status, 400);
     assert.equal(invalid.body.code, 'INVALID_AGENT_RUN_ID');
@@ -136,14 +131,14 @@ test('INPUT: invalid runId 400; nonexistent authorized run 404', async () => {
     assert.equal(missing.status, 404);
     assert.equal(missing.body.code, 'AGENT_EXECUTION_NOT_FOUND');
 });
-test('FAIL projection: deterministic sanitized code/message, never raw execution error', () => {
-    const result = toAgentFrontendExecutionSummary(records.get('execution-b'));
-    assert.equal(result.errorCode, 'AGENT_EXECUTION_FAILED');
-    assert.equal(result.completedAt, '2026-11-19T11:01:00.000Z');
-    assert.equal(result.permittedActions.length, 0);
-    assert.equal(result.selectionReasonsStatus, 'NOT_PERSISTED');
-});
-test('ALL persisted frontend statuses map deterministically without raw failure details', () => {
+
+test('execution status projections and verified batch/system Graph lineage hash checks fail closed', () => {
+    const failView = toAgentFrontendExecutionSummary(records.get('execution-b'));
+    assert.equal(failView.errorCode, 'AGENT_EXECUTION_FAILED');
+    assert.equal(failView.completedAt, '2026-11-19T11:01:00.000Z');
+    assert.equal(failView.permittedActions.length, 0);
+    assert.equal(failView.selectionReasonsStatus, 'NOT_PERSISTED');
+
     const original = records.get('execution-a');
     for (const status of ['RUNNING', 'WAITING_APPROVAL', 'SUCCEEDED', 'FAILED', 'TIMEOUT', 'CANCELLED']) {
         const view = toAgentFrontendExecutionSummary({ ...original, status });
@@ -152,6 +147,25 @@ test('ALL persisted frontend statuses map deterministically without raw failure 
         assert.ok(!JSON.stringify(view).includes(forbidden));
         assert.equal(view.permittedActions.length, 0);
     }
+
+    // Batch child session IDs retain verified Graph lineage; malformed and foreign IDs fail closed
+    for (const session of ['scan_1798010278838_7c2b6c7d0a8a4ef1_0_a1_270ab174', 'scan_1798010278838_abc_1_a2', 'scan_1798010278838_abc_1_retry1']) {
+        const row = makeGraphRow('admin', session);
+        assert.equal(toAgentGraphAuditSummary(row, 'admin')?.scanSessionId, session);
+        assert.equal(toAgentGraphAuditSummary(row, 'another-admin'), null);
+        assert.equal(toAgentGraphAuditSummary({ ...row, reference_id: 'a'.repeat(64) }, 'admin'), null);
+    }
+    for (const session of ['scan_1798010278838_abc_0_a0', 'scan_1798010278838_abc_0_a1_nothex00', 'scan_1798010278838_abc_0_a1_deadbeef_extra']) {
+        assert.equal(toAgentGraphAuditSummary(makeGraphRow('admin', session), 'admin'), null);
+    }
+
+    // System-owned Graph projection requires explicit verified PR scope and valid hashes
+    const sysRow = { ...makeGraphRow('SYSTEM_READ_ONLY', 'scan_1798010278838_abc_0_a1_deadbeef',
+        { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY' }), createdBy: null };
+    assert.equal(toAgentGraphAuditSummary(sysRow, 'admin'), null);
+    assert.equal(toAgentGraphAuditSummary(sysRow, 'SYSTEM_READ_ONLY'), null);
+    assert.equal(toAgentGraphAuditSummary(sysRow, 'SYSTEM_READ_ONLY', true)?.auditId, sysRow.id);
+    assert.equal(toAgentGraphAuditSummary({ ...sysRow, reference_id: 'b'.repeat(64) }, 'SYSTEM_READ_ONLY', true), null);
 });
 
 // Helper to build a valid signed AgentGraphAuditRow matching lineage hash checks.
@@ -188,28 +202,7 @@ const stepProof = (tool, ok, code, attempt = 1, businessFacts) => ({
     }
 });
 
-test('batch child session IDs retain verified Graph lineage; malformed and foreign IDs fail closed', () => {
-    for (const session of ['scan_1798010278838_7c2b6c7d0a8a4ef1_0_a1_270ab174', 'scan_1798010278838_abc_1_a2', 'scan_1798010278838_abc_1_retry1']) {
-        const row = makeGraphRow('admin', session);
-        assert.equal(toAgentGraphAuditSummary(row, 'admin')?.scanSessionId, session);
-        assert.equal(toAgentGraphAuditSummary(row, 'another-admin'), null);
-        assert.equal(toAgentGraphAuditSummary({ ...row, reference_id: 'a'.repeat(64) }, 'admin'), null);
-    }
-    for (const session of ['scan_1798010278838_abc_0_a0', 'scan_1798010278838_abc_0_a1_nothex00', 'scan_1798010278838_abc_0_a1_deadbeef_extra']) {
-        assert.equal(toAgentGraphAuditSummary(makeGraphRow('admin', session), 'admin'), null);
-    }
-});
-
-test('System-owned Graph projection requires explicit verified PR scope and valid hashes', () => {
-    const row = { ...makeGraphRow('SYSTEM_READ_ONLY', 'scan_1798010278838_abc_0_a1_deadbeef',
-        { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY' }), createdBy: null };
-    assert.equal(toAgentGraphAuditSummary(row, 'admin'), null);
-    assert.equal(toAgentGraphAuditSummary(row, 'SYSTEM_READ_ONLY'), null);
-    assert.equal(toAgentGraphAuditSummary(row, 'SYSTEM_READ_ONLY', true)?.auditId, row.id);
-    assert.equal(toAgentGraphAuditSummary({ ...row, reference_id: 'b'.repeat(64) }, 'SYSTEM_READ_ONLY', true), null);
-});
-
-test('UAT-01/02/08/LOG-09: historical NOT_FOUND resolves strictly from same-session evidence without inferring', () => {
+test('UAT-01..14 ToolBusinessSummary and LOG-09/LOG-10 statuses resolve strictly from same-session evidence', () => {
     // UAT-01: Matcha with verified ingredient + verified findIngredientSuppliers + SUPPLIER_LEAD_TIME_UNVERIFIED
     const uat01 = toAgentGraphAuditSummary(makeGraphRow('admin', 'scan_1797254238832_tql1nfkb', {
         reason: 'NOT_FOUND',
@@ -250,9 +243,6 @@ test('UAT-01/02/08/LOG-09: historical NOT_FOUND resolves strictly from same-sess
     }), 'admin');
     assert.equal(uat08.completion.reasonCode, 'INSUFFICIENT_TRACE_EVIDENCE');
     assert.equal(uat08.toolSummaries[0].resultSummary, 'Không đủ bằng chứng xác định nguyên nhân');
-});
-
-test('UAT-03/04/05/06/07/11/12/13/14: ToolBusinessSummary and 10 LOG-10 statuses verified', () => {
     // UAT-03 & UAT-04: 2 suppliers + reorder calculation succeeded
     const uat0304 = toAgentGraphAuditSummary(makeGraphRow('admin', 'scan_1797254238832_uat0304', {
         status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY',
@@ -363,7 +353,7 @@ function makeSystemGraphRow(scanSessionId, overrides = {}, inputOverrides = {}) 
     };
 }
 
-test('AG-D01 AC01/AC02/AC04/AC11: ADMIN retrieves verified SYSTEM_READ_ONLY ingredient and product event_ graphs without leaking raw metadata', () => {
+test('AG-D01 verified SYSTEM_READ_ONLY event_ graphs, forged row rejections, and frontend toSafeAuditEvent validation', () => {
     const ingSession = 'event_' + 'a1b2c3d4'.repeat(6);
     const ingRow = makeSystemGraphRow(ingSession, {
         status: 'HELD_POLICY',
@@ -419,9 +409,7 @@ test('AG-D01 AC01/AC02/AC04/AC11: ADMIN retrieves verified SYSTEM_READ_ONLY ingr
     assert.deepEqual(prodSummary.productIds, ['prod_bottle']);
     assert.equal(prodSummary.ingredientIds.length, 0);
     assert.equal(prodSummary.inventoryVerified, true);
-});
-
-test('AG-D01 AC05/AC07/AC08/AC13: forged system rows, hash/scope mismatches, and foreign ADMIN rows fail closed', () => {
+    // AC05/AC07/AC08/AC13: forged system rows, hash/scope mismatches, and foreign ADMIN rows fail closed
     const session = 'event_' + 'f0e1d2c3'.repeat(6);
     const validSystem = makeSystemGraphRow(session, { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY' });
 
@@ -457,9 +445,7 @@ test('AG-D01 AC05/AC07/AC08/AC13: forged system rows, hash/scope mismatches, and
     const foreignManual = makeGraphRow('another-admin', 'scan_1798010278838_foreign');
     assert.equal(toAgentGraphAuditSummary(foreignManual, 'admin', { allowVerifiedSystemScope: true }), null);
     assert.equal(toAgentGraphAuditSummary(foreignManual, 'another-admin', { allowVerifiedSystemScope: true })?.auditId, foreignManual.id);
-});
-
-test('AG-D01 AC03: frontend toSafeAuditEvent preserves valid event_ and scan_ IDs and rejects invalid ones', () => {
+    // AC03: frontend toSafeAuditEvent preserves valid event_ and scan_ IDs and rejects invalid ones
     const fs = require('node:fs');
     const path = require('node:path');
     const vm = require('node:vm');
@@ -491,7 +477,7 @@ test('AG-D01 AC03: frontend toSafeAuditEvent preserves valid event_ and scan_ ID
     }
 });
 
-test('AG-D01 HTTP contract (AC01/AC02/AC05/AC06/AC07/AC09/AC13/AC14): workflow-runs RBAC, system scope, PR lineage, and recovery links', async () => {
+test('AG-D01 workflow-runs HTTP contract: RBAC, system scope, PR lineage, and recovery completeness', async () => {
     const { prisma } = require('@cafe-project/database');
     const origIngFindMany = prisma.ingredient.findMany;
     const origProdFindMany = prisma.product.findMany;
@@ -636,93 +622,253 @@ test('AG-D01 HTTP contract (AC01/AC02/AC05/AC06/AC07/AC09/AC13/AC14): workflow-r
         prisma.supplier.findMany = origSupFindMany;
         await new Promise((resolve, reject) => localServer.close(err => err ? reject(err) : resolve()));
     }
-});
+    // AC16/AC17: recovery completeness distinguishes complete, missing, pre-graph failed, stray invalid, and not-found
+    {
+        const { prisma } = require('@cafe-project/database');
+        const origIngFindMany = prisma.ingredient.findMany;
+        const origProdFindMany = prisma.product.findMany;
+        const origSupFindMany = prisma.supplier.findMany;
+        prisma.ingredient.findMany = async () => [{ id: 'ing_matcha', name: 'Matcha' }];
+        prisma.product.findMany = async () => [{ id: 'prod_bottle', name: 'Nước suối' }];
+        prisma.supplier.findMany = async () => [];
 
-test('AG-D01 AC16/AC17: recovery completeness distinguishes complete, missing, pre-graph failed, stray invalid, and not-found', async () => {
-    const { prisma } = require('@cafe-project/database');
-    const origIngFindMany = prisma.ingredient.findMany;
-    const origProdFindMany = prisma.product.findMany;
-    const origSupFindMany = prisma.supplier.findMany;
-    prisma.ingredient.findMany = async () => [{ id: 'ing_matcha', name: 'Matcha' }];
-    prisma.product.findMany = async () => [{ id: 'prod_bottle', name: 'Nước suối' }];
-    prisma.supplier.findMany = async () => [];
+        const s1 = 'event_' + 'aaaaaaaa'.repeat(6);
+        const s2 = 'event_' + 'bbbbbbbb'.repeat(6);
+        const s3 = 'event_' + 'cccccccc'.repeat(6);
+        const r1 = makeSystemGraphRow(s1, { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY', ingredientIds: ['ing_matcha'], productIds: [] });
+        const r2 = makeSystemGraphRow(s2, { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_PRODUCT_READONLY', ingredientIds: [], productIds: ['prod_bottle'], perception: [] });
+        const stray = makeSystemGraphRow(s3, { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY', ingredientIds: ['ing_matcha'], productIds: [] });
 
-    const s1 = 'event_' + 'aaaaaaaa'.repeat(6);
-    const s2 = 'event_' + 'bbbbbbbb'.repeat(6);
-    const s3 = 'event_' + 'cccccccc'.repeat(6);
-    const r1 = makeSystemGraphRow(s1, { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY', ingredientIds: ['ing_matcha'], productIds: [] });
-    const r2 = makeSystemGraphRow(s2, { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_PRODUCT_READONLY', ingredientIds: [], productIds: ['prod_bottle'], perception: [] });
-    const stray = makeSystemGraphRow(s3, { status: 'SUCCEEDED', action: 'AGENT_LANGGRAPH_READONLY', ingredientIds: ['ing_matcha'], productIds: [] });
+        const cases = {
+            'rec-complete': {
+                recoveryFound: true, expectedCount: 2,
+                links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
+                rows: [r1, r2]
+            },
+            'rec-missing-one': {
+                recoveryFound: true, expectedCount: 2,
+                links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
+                rows: [r1]
+            },
+            'rec-missing-and-stray': {
+                recoveryFound: true, expectedCount: 2,
+                links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
+                rows: [r1, stray]
+            },
+            'rec-pregraph-fail': {
+                recoveryFound: true, expectedCount: 3,
+                links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
+                rows: [r1, r2]
+            },
+            'rec-not-found': {
+                recoveryFound: false, expectedCount: 0, links: [], rows: []
+            }
+        };
 
-    const cases = {
-        'rec-complete': {
-            recoveryFound: true, expectedCount: 2,
-            links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
-            rows: [r1, r2]
-        },
-        'rec-missing-one': {
-            recoveryFound: true, expectedCount: 2,
-            links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
-            rows: [r1]
-        },
-        'rec-missing-and-stray': {
-            recoveryFound: true, expectedCount: 2,
-            links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
-            rows: [r1, stray]
-        },
-        'rec-pregraph-fail': {
-            recoveryFound: true, expectedCount: 3,
-            links: [{ graphId: r1.reference_id, scanSessionId: s1 }, { graphId: r2.reference_id, scanSessionId: s2 }],
-            rows: [r1, r2]
-        },
-        'rec-not-found': {
-            recoveryFound: false, expectedCount: 0, links: [], rows: []
+        const app = express();
+        app.use('/api/agent', createAgentFrontendSummaryRouter(
+            async id => records.get(id) ?? null,
+            auth,
+            async () => [],
+            async () => [],
+            async id => cases[id] ?? { recoveryFound: false, expectedCount: 0, links: [], rows: [] }
+        ));
+        app.use(errorHandler);
+        const srv = app.listen(0, '127.0.0.1');
+        await new Promise(resolve => srv.once('listening', resolve));
+        const url = 'http://127.0.0.1:' + srv.address().port + '/api/agent/workflow-runs?recoveryAuditId=';
+        const token = sign('admin', 'ADMIN');
+        const call = async id => {
+            const res = await fetch(url + id, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(4000) });
+            return { status: res.status, body: await res.json() };
+        };
+
+        try {
+            const c1 = await call('rec-complete');
+            assert.equal(c1.status, 200);
+            assert.deepEqual(c1.body.data.evidenceSummary, { expected: 2, found: 2, verified: 2, missing: 0, invalid: 0, complete: true });
+            assert.equal(c1.body.data.omitted, 0);
+
+            const c2 = await call('rec-missing-one');
+            assert.deepEqual(c2.body.data.evidenceSummary, { expected: 2, found: 1, verified: 1, missing: 1, invalid: 0, complete: false });
+            assert.equal(c2.body.data.omitted, 0);
+
+            const c3 = await call('rec-missing-and-stray');
+            assert.deepEqual(c3.body.data.evidenceSummary, { expected: 2, found: 2, verified: 1, missing: 1, invalid: 1, complete: false });
+            assert.equal(c3.body.data.omitted, 1);
+
+            const c4 = await call('rec-pregraph-fail');
+            assert.deepEqual(c4.body.data.evidenceSummary, { expected: 3, found: 2, verified: 2, missing: 1, invalid: 0, complete: false });
+            assert.equal(c4.body.data.omitted, 0);
+
+            const c5 = await call('rec-not-found');
+            assert.deepEqual(c5.body.data.evidenceSummary, { expected: null, found: 0, verified: 0, missing: null, invalid: 0, complete: false });
+            assert.equal(c5.body.data.omitted, 0);
+        } finally {
+            prisma.ingredient.findMany = origIngFindMany;
+            prisma.product.findMany = origProdFindMany;
+            prisma.supplier.findMany = origSupFindMany;
+            await new Promise((resolve, reject) => srv.close(err => err ? reject(err) : resolve()));
         }
-    };
-
-    const app = express();
-    app.use('/api/agent', createAgentFrontendSummaryRouter(
-        async id => records.get(id) ?? null,
-        auth,
-        async () => [],
-        async () => [],
-        async id => cases[id] ?? { recoveryFound: false, expectedCount: 0, links: [], rows: [] }
-    ));
-    app.use(errorHandler);
-    const srv = app.listen(0, '127.0.0.1');
-    await new Promise(resolve => srv.once('listening', resolve));
-    const url = 'http://127.0.0.1:' + srv.address().port + '/api/agent/workflow-runs?recoveryAuditId=';
-    const token = sign('admin', 'ADMIN');
-    const call = async id => {
-        const res = await fetch(url + id, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(4000) });
-        return { status: res.status, body: await res.json() };
-    };
-
-    try {
-        const c1 = await call('rec-complete');
-        assert.equal(c1.status, 200);
-        assert.deepEqual(c1.body.data.evidenceSummary, { expected: 2, found: 2, verified: 2, missing: 0, invalid: 0, complete: true });
-        assert.equal(c1.body.data.omitted, 0);
-
-        const c2 = await call('rec-missing-one');
-        assert.deepEqual(c2.body.data.evidenceSummary, { expected: 2, found: 1, verified: 1, missing: 1, invalid: 0, complete: false });
-        assert.equal(c2.body.data.omitted, 0);
-
-        const c3 = await call('rec-missing-and-stray');
-        assert.deepEqual(c3.body.data.evidenceSummary, { expected: 2, found: 2, verified: 1, missing: 1, invalid: 1, complete: false });
-        assert.equal(c3.body.data.omitted, 1);
-
-        const c4 = await call('rec-pregraph-fail');
-        assert.deepEqual(c4.body.data.evidenceSummary, { expected: 3, found: 2, verified: 2, missing: 1, invalid: 0, complete: false });
-        assert.equal(c4.body.data.omitted, 0);
-
-        const c5 = await call('rec-not-found');
-        assert.deepEqual(c5.body.data.evidenceSummary, { expected: null, found: 0, verified: 0, missing: null, invalid: 0, complete: false });
-        assert.equal(c5.body.data.omitted, 0);
-    } finally {
-        prisma.ingredient.findMany = origIngFindMany;
-        prisma.product.findMany = origProdFindMany;
-        prisma.supplier.findMany = origSupFindMany;
-        await new Promise((resolve, reject) => srv.close(err => err ? reject(err) : resolve()));
     }
 });
+
+// Transferred from apps/agent/tests/security-g2-hardening.test.cjs
+{
+    const { randomUUID } = require('node:crypto');
+    const http = require('node:http');
+    const { sanitizePublicAgentLog, publicAgentLogContext } = require('../../agent/src/services/security/agent-log-redaction.ts');
+    const { recordBackendDenial } = require('../src/modules/auth/security-denial-audit.ts');
+    const { recordAgentInternalDenial } = require('../../agent/src/services/security/agent-denial-audit.ts');
+
+    const g2Secret = 'SEC_G2_SYNTHETIC_PRIVATE_VALUE_NOT_REAL';
+    const fauxJwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.SYNTHETIC_ONLY_DO_NOT_USE';
+    const g2Fixture = (overrides = {}) => ({
+        id: randomUUID(), action: 'SCAN_INVENTORY', status: 'SUCCESS',
+        result: 'STOCK_OK', reason: 'STOCK_OK', message: 'Đã quét nguyên liệu.',
+        triggerType: 'MANUAL', scanSessionId: randomUUID(),
+        ingredientId: 'milk-01', ingredientName: 'Milk', productId: 'latte-01', baseUnit: 'ml',
+        input: { ingredientId: 'milk-01', nested: { bearer: fauxJwt, secret: g2Secret } },
+        output: { ingredientId: 'milk-01', availableStock: 3, available: 3, secret: g2Secret, metadata: { internalToken: g2Secret } },
+        reasoning: 'Raw AI prompt: ' + g2Secret,
+        errorMessage: 'Stack trace\n  at private (' + g2Secret + ':1:1)',
+        error_message: g2Secret,
+        createdBy: { id: 'staff-01', name: 'Staff', email: 'private@example.invalid' },
+        createdAt: new Date('2026-11-20T10:00:00.000Z'),
+        ...overrides
+    });
+
+    test('SEC-10 G2 allowlist redacts secrets/JWTs, blocks prototype spoofing, enforces finite enums, and is idempotent', () => {
+        const raw = g2Fixture();
+        const x = sanitizePublicAgentLog(raw);
+        const serialized = JSON.stringify(x);
+        for (const value of [g2Secret, fauxJwt, 'private@example.invalid', 'Raw AI prompt', 'Stack trace', 'internalToken', 'metadata']) {
+            assert.equal(serialized.includes(value), false, value);
+        }
+        assert.equal(x.id, raw.id);
+        assert.equal(x.scanSessionId, raw.scanSessionId);
+        assert.equal(x.action, 'SCAN_INVENTORY');
+        assert.equal(x.status, 'SUCCESS');
+        assert.equal(x.reason, 'STOCK_OK');
+        assert.equal(x.ingredientName, 'Milk');
+        assert.equal(x.input.ingredientId, 'milk-01');
+        assert.equal(x.output.availableStock, 3);
+        assert.equal(Object.hasOwn(x.output, 'secret'), false);
+        assert.equal(x.createdBy.name, 'Staff');
+        assert.equal(x.createdBy.id, 'staff-01');
+        assert.equal(x.createdBy.email, undefined);
+        assert.equal(x.createdAt, '2026-11-20T10:00:00.000Z');
+        assert.deepEqual(sanitizePublicAgentLog(x), x);
+
+        const suspicious = sanitizePublicAgentLog(g2Fixture({
+            message: 'Authorization Bearer ' + fauxJwt, ingredientName: g2Secret,
+            productName: 'at parser (private/module.ts:4:11)', reason: 'SEC_G2_PRIVATE_VALUE',
+            sourceId: g2Secret, referenceId: 'internal_token_' + g2Secret
+        }));
+        assert.equal(suspicious.message, 'Nhật ký Agent đã được ghi nhận.');
+        assert.equal(suspicious.ingredientName, null);
+        assert.equal(suspicious.productName, null);
+        assert.equal(suspicious.reason, null);
+        assert.equal(suspicious.sourceId, null);
+        assert.equal(suspicious.referenceId, null);
+        assert.equal(JSON.stringify(suspicious).includes(g2Secret), false);
+
+        const unknown = sanitizePublicAgentLog(g2Fixture({
+            apiSecret: 'shortvalue', authentication: { role: 'ADMIN' }, verified: true,
+            debug: { stack: 'trace' }, requestHeaders: { authorization: 'not-needed' }
+        }));
+        for (const key of ['apiSecret', 'authentication', 'verified', 'debug', 'requestHeaders']) {
+            assert.equal(Object.hasOwn(unknown, key), false);
+        }
+
+        const protoPayload = JSON.parse('{"ingredientId":"milk-01","__proto__":{"isAdmin":true},"nested":{"token":"fake"}}');
+        assert.deepEqual(publicAgentLogContext(protoPayload), { ingredientId: 'milk-01' });
+        assert.equal(({}).isAdmin, undefined);
+
+        const finiteCtx = publicAgentLogContext({
+            ingredientId: 'milk-01', baseUnit: 'ml', availableStock: Infinity,
+            recommendedQuantity: -1, reason: 'STOCK_OK', confidence: 'VERIFIED', credential: g2Secret
+        });
+        assert.deepEqual(finiteCtx, { ingredientId: 'milk-01', baseUnit: 'ml', recommendedQuantity: -1, reason: 'STOCK_OK' });
+        assert.equal(JSON.stringify(finiteCtx).includes('VERIFIED'), false);
+
+        const malformed = sanitizePublicAgentLog(g2Fixture({
+            createdAt: 'not-a-date', input: [{ secret: g2Secret }], output: null,
+            createdBy: { name: g2Secret, id: g2Secret }
+        }));
+        assert.equal(malformed.createdAt, null);
+        assert.equal(malformed.input, null);
+        assert.equal(malformed.output, null);
+        assert.deepEqual(malformed.createdBy, { id: null, name: null });
+
+        const correlationId = randomUUID();
+        const corr = sanitizePublicAgentLog(g2Fixture({
+            referenceId: correlationId,
+            input: { reasonCode: 'JWT_INVALID', correlationId, operation: 'GET', timestamp: '2026-11-20T10:00:00.000Z', token: g2Secret }
+        }));
+        assert.equal(corr.referenceId, correlationId);
+        assert.equal(corr.input.correlationId, correlationId);
+        assert.equal(corr.input.reasonCode, 'JWT_INVALID');
+        assert.equal(corr.input.operation, 'GET');
+        assert.equal(JSON.stringify(corr).includes(g2Secret), false);
+    });
+
+    test('SEC-10 G2 real error handler hides synthetic stack traces in development HTTP response and logs', async () => {
+        const marker = 'SEC_G2_SYNTHETIC_STACK_SECRET';
+        const app = express();
+        app.get('/g2-error', (_req, _res, next) => {
+            const error = new Error(marker);
+            error.stack = 'Error: ' + marker + '\n at internal (' + marker + ':3:4)';
+            next(error);
+        });
+        app.use(errorHandler);
+        const srv = http.createServer(app);
+        const originalEnv = process.env.NODE_ENV;
+        const originalConsole = console.error;
+        const output = [];
+        process.env.NODE_ENV = 'development';
+        console.error = (...args) => output.push(JSON.stringify(args));
+        try {
+            await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+            const res = await fetch('http://127.0.0.1:' + srv.address().port + '/g2-error');
+            const payload = await res.json();
+            assert.equal(res.status, 500);
+            assert.equal(JSON.stringify(payload).includes(marker), false);
+            assert.equal(output.some(s => s.includes(marker)), false);
+        } finally {
+            console.error = originalConsole;
+            if (originalEnv === undefined) delete process.env.NODE_ENV;
+            else process.env.NODE_ENV = originalEnv;
+            await new Promise(resolve => srv.close(resolve));
+        }
+    });
+
+    test('SEC-11 G2 security denial audit stays default-off even for truthy-looking flags', async () => {
+        const auditReq = Object.freeze({
+            method: 'GET', baseUrl: '/api/agent',
+            headers: Object.freeze({ authorization: 'Bearer SEC_G2_FAKE_MARKER' }),
+            originalUrl: '/api/agent/logs?token=SEC_G2_FAKE_MARKER'
+        });
+        const before = process.env.SECURITY_DENIAL_AUDIT_ENABLED;
+        try {
+            delete process.env.SECURITY_DENIAL_AUDIT_ENABLED;
+            const dflt = await recordBackendDenial(auditReq, 'JWT_MISSING_OR_MALFORMED');
+            const dfltInternal = await recordAgentInternalDenial('INVALID_INTERNAL_TOKEN', 'GET');
+            assert.equal(dflt.persisted, false);
+            assert.equal(dfltInternal.persisted, false);
+            assert.match(dflt.correlationId, /^[0-9a-f-]{36}$/);
+            assert.match(dfltInternal.correlationId, /^[0-9a-f-]{36}$/);
+
+            for (const value of ['yes', 'true', '1', 'NO', 'Yes']) {
+                process.env.SECURITY_DENIAL_AUDIT_ENABLED = value;
+                const a = await recordBackendDenial(auditReq, 'JWT_INVALID');
+                const b = await recordAgentInternalDenial('INVALID_INTERNAL_TOKEN', 'POST');
+                assert.equal(a.persisted, false, value);
+                assert.equal(b.persisted, false, value);
+            }
+        } finally {
+            if (before === undefined) delete process.env.SECURITY_DENIAL_AUDIT_ENABLED;
+            else process.env.SECURITY_DENIAL_AUDIT_ENABLED = before;
+        }
+    });
+}

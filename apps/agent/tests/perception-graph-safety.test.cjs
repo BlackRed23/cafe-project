@@ -99,7 +99,7 @@ async function run(options = {}) {
     return { result, planned, writes };
 }
 
-test('PER Graph: perception is verified in actual StateGraph BEFORE planner', async () => {
+test('PER Graph: perception verified in StateGraph before planner; sparse history yields unknown projected days', async () => {
     const { result, writes } = await run();
     assert.equal(result.status, 'SUCCEEDED');
     assert.equal(writes, 0);
@@ -109,33 +109,35 @@ test('PER Graph: perception is verified in actual StateGraph BEFORE planner', as
     assert.ok(nodes.indexOf('perception_collection') > nodes.indexOf('data_collector'));
     assert.ok(nodes.indexOf('perception_collection') < nodes.indexOf('planner'));
     assert.equal(result.trace.filter(e => e.status === 'BACKEND_READ_VALIDATED').length, 2);
+
+    const sparse = await run({ risk: evidence() });
+    assert.equal(sparse.result.status, 'SUCCEEDED');
+    assert.equal(sparse.result.perception[0].projectedDaysRemaining, null);
+    assert.equal(sparse.result.perception[0].forecastConfidence, 'LOW');
+    assert.equal(sparse.result.perception[0].demandWindowDays, 30);
+    assert.equal(sparse.result.perception[0].observedConsumptionMovements, 0);
+    assert.equal(sparse.writes, 0);
 });
 
-test('PER-09: stale rowVersion fails closed before planner', async () => {
-    const x = await run({ oldVersion: true });
-    assert.equal(x.result.status, 'HELD_POLICY');
-    assert.equal(x.planned, 0);
-    assert.equal(x.writes, 0);
-    assert.ok(x.result.trace.some(e => e.node === 'perception_collection' && e.code === 'STALE_CONTEXT'));
-});
+test('PER-08/09: stale rowVersion, unavailable source, recommendation/tool/cursor drift fail closed', async () => {
+    const oldV = await run({ oldVersion: true });
+    assert.equal(oldV.result.status, 'HELD_POLICY');
+    assert.equal(oldV.planned, 0);
+    assert.equal(oldV.writes, 0);
+    assert.ok(oldV.result.trace.some(e => e.node === 'perception_collection' && e.code === 'STALE_CONTEXT'));
 
-test('PER-08: unavailable source fails closed; no synthetic inventory or planner', async () => {
-    const x = await run({ sourceError: 'DATA_UNAVAILABLE' });
-    assert.equal(x.result.status, 'HELD_POLICY');
-    assert.equal(x.planned, 0);
-    assert.equal(x.writes, 0);
-    assert.ok(x.result.trace.some(e => e.node === 'perception_collection' && e.code === 'DATA_UNAVAILABLE'));
-});
+    const unavail = await run({ sourceError: 'DATA_UNAVAILABLE' });
+    assert.equal(unavail.result.status, 'HELD_POLICY');
+    assert.equal(unavail.planned, 0);
+    assert.equal(unavail.writes, 0);
+    assert.ok(unavail.result.trace.some(e => e.node === 'perception_collection' && e.code === 'DATA_UNAVAILABLE'));
 
-test('PER-09: recommendation sourceVersion mismatch blocks planning', async () => {
-    const x = await run({ recommendationVersion: '4' });
-    assert.equal(x.result.status, 'HELD_POLICY');
-    assert.equal(x.planned, 0);
-    assert.equal(x.writes, 0);
-    assert.ok(x.result.trace.some(e => e.node === 'inventory_analysis' && e.code === 'STALE_CONTEXT'));
-});
+    const recMismatch = await run({ recommendationVersion: '4' });
+    assert.equal(recMismatch.result.status, 'HELD_POLICY');
+    assert.equal(recMismatch.planned, 0);
+    assert.equal(recMismatch.writes, 0);
+    assert.ok(recMismatch.result.trace.some(e => e.node === 'inventory_analysis' && e.code === 'STALE_CONTEXT'));
 
-test('PER-09: independently read registry version/lot quantity drift fail closed', async () => {
     for (const options of [{ toolVersion: 3 }, { batchQuantity: 9 }]) {
         const x = await run(options);
         assert.equal(x.result.status, 'HELD_POLICY');
@@ -143,46 +145,32 @@ test('PER-09: independently read registry version/lot quantity drift fail closed
         assert.ok(x.result.trace.some(e => ['STALE_CONTEXT', 'SOURCE_VERSION_CONFLICT', 'SOURCE_VERSION_UNVERIFIED'].includes(e.code)));
         assert.ok(!x.result.trace.some(e => e.node === 'backend_execution'));
     }
+
+    const cursor = await run({ risk: evidence({ movementCursor: '10' }) });
+    assert.equal(cursor.result.status, 'HELD_POLICY');
+    assert.equal(cursor.planned, 0);
+    assert.ok(cursor.result.trace.some(e => e.node === 'backend_demand_risk' && e.code === 'BACKEND_RISK_UNVERIFIED'));
 });
 
-test('PER-02: Backend sparse consumption yields unknown projected days, never a fabricated forecast', async () => {
-    const x = await run({ risk: evidence() });
-    assert.equal(x.result.status, 'SUCCEEDED');
-    assert.equal(x.result.perception[0].projectedDaysRemaining, null);
-    assert.equal(x.result.perception[0].forecastConfidence, 'LOW');
-    assert.equal(x.result.perception[0].demandWindowDays, 30);
-    assert.equal(x.result.perception[0].observedConsumptionMovements, 0);
-    assert.equal(x.writes, 0);
-});
-
-test('PER-05: conditional inbound PO remains separate from available stock, blocks planning', async () => {
-    const risk = evidence({ incomingPurchaseOrders: [{ purchaseOrderId: 'po-1',
+test('PER-05/06: conditional inbound PO and pending stocktake block planning without mutating available stock', async () => {
+    const riskPo = evidence({ incomingPurchaseOrders: [{ purchaseOrderId: 'po-1',
         unreceivedBase: '15', confirmationSource: 'ADMIN_ATTESTATION', estimatedLate: false }] });
-    risk.codes.push('INBOUND_NOT_PHYSICAL');
-    const x = await run({ risk });
-    assert.equal(x.result.status, 'HELD_POLICY');
-    assert.equal(x.planned, 0);
-    assert.equal(x.result.perception[0].availableQuantity, '10');
-    assert.equal(x.result.perception[0].incomingPurchaseOrders[0].unreceivedBase, '15');
-    assert.equal(x.writes, 0);
-});
+    riskPo.codes.push('INBOUND_NOT_PHYSICAL');
+    const poRes = await run({ risk: riskPo });
+    assert.equal(poRes.result.status, 'HELD_POLICY');
+    assert.equal(poRes.planned, 0);
+    assert.equal(poRes.result.perception[0].availableQuantity, '10');
+    assert.equal(poRes.result.perception[0].incomingPurchaseOrders[0].unreceivedBase, '15');
+    assert.equal(poRes.writes, 0);
 
-test('PER-06: unapproved stocktake is uncertainty, never inventory adjustment', async () => {
-    const risk = evidence({ pendingStocktakes: 1 });
-    risk.codes.push('STOCKTAKE_UNCERTAIN');
-    const x = await run({ risk });
-    assert.equal(x.result.status, 'HELD_POLICY');
-    assert.equal(x.planned, 0);
-    assert.equal(x.result.perception[0].pendingStocktakes, 1);
-    assert.equal(x.result.perception[0].availableQuantity, '10');
-    assert.equal(x.writes, 0);
-});
-
-test('PER-09: Backend risk movementCursor mismatch blocks even unchanged rowVersion', async () => {
-    const x = await run({ risk: evidence({ movementCursor: '10' }) });
-    assert.equal(x.result.status, 'HELD_POLICY');
-    assert.equal(x.planned, 0);
-    assert.ok(x.result.trace.some(e => e.node === 'backend_demand_risk' && e.code === 'BACKEND_RISK_UNVERIFIED'));
+    const riskSt = evidence({ pendingStocktakes: 1 });
+    riskSt.codes.push('STOCKTAKE_UNCERTAIN');
+    const stRes = await run({ risk: riskSt });
+    assert.equal(stRes.result.status, 'HELD_POLICY');
+    assert.equal(stRes.planned, 0);
+    assert.equal(stRes.result.perception[0].pendingStocktakes, 1);
+    assert.equal(stRes.result.perception[0].availableQuantity, '10');
+    assert.equal(stRes.writes, 0);
 });
 
 {
@@ -210,7 +198,7 @@ test('PER-09: Backend risk movementCursor mismatch blocks even unchanged rowVers
     });
     const read = row => analyzeInventoryPerception(row, prior(row), at);
 
-    test('PER-03/PER-10: physical 10000, expired 3000, quarantined 2000, reserved 1000 -> available 4000', () => {
+    test('PER-01/03/10: threshold boundaries, zero availability, and expired/quarantined/reserved deductions', () => {
         const context = read(ingredient());
         assert.equal(context.physicalQuantity, '10000');
         assert.equal(context.eligibleQuantity, '5000');
@@ -222,17 +210,14 @@ test('PER-09: Backend risk movementCursor mismatch blocks even unchanged rowVers
         assert.ok(context.warnings.includes('EXPIRED_STOCK_PRESENT'));
         assert.ok(context.warnings.includes('QUALITY_HOLD'));
         assert.equal(context.requiresRevalidation, true);
+
+        assert.equal(read(ingredient({ minThreshold: D('4000') })).belowThreshold, false);
+        const absent = read(ingredient({ reserved: D('0'), quantity: D('0'), batches: [] }));
+        assert.equal(absent.availableQuantity, '0');
+        assert.equal(absent.belowThreshold, true);
     });
 
-    test('PER-01: strictly below threshold, equality not below, and zero availability', () => {
-        const equal = ingredient({ minThreshold: D('4000') });
-        assert.equal(read(equal).belowThreshold, false);
-        const absent = ingredient({ reserved: D('0'), quantity: D('0'), batches: [] });
-        assert.equal(read(absent).availableQuantity, '0');
-        assert.equal(read(absent).belowThreshold, true);
-    });
-
-    test('PER-04: distinct FEFO lots, provenance IDs, null expiry flagged, recall excluded', () => {
+    test('PER-04/07: distinct FEFO lots, null expiry, recall exclusion, and anomalous stock/unit rejection', () => {
         const x = ingredient({ reserved: D('0'), minThreshold: D('0'), quantity: D('9.3'), batches: [
             lot('late', '4.1', 'AVAILABLE', '2026-12-19T00:00:00.000Z'),
             lot('recall', '2.2', 'RECALLED', '2026-11-20T00:00:00.000Z'),
@@ -244,22 +229,14 @@ test('PER-09: Backend risk movementCursor mismatch blocks even unchanged rowVers
         assert.deepEqual(result.lotBreakdown.map(b => b.id), ['recall', 'late', 'early']);
         assert.equal(result.lotBreakdown[0].eligible, false);
         assert.ok(result.warnings.includes('UNKNOWN_EXPIRY_LOT'));
-    });
 
-    test('PER-07: aggregate mismatch and reservations in ineligible stock fail closed', () => {
-        const mismatch = ingredient({ quantity: D('9999') });
-        assert.throws(() => read(mismatch), /ANOMALOUS_INVENTORY/);
-        const overReserved = ingredient({ reserved: D('6000') });
-        assert.throws(() => read(overReserved), /ANOMALOUS_INVENTORY/);
-        const negative = ingredient({ batches: [lot('bad', '-1', 'AVAILABLE')] });
-        assert.throws(() => read(negative), /ANOMALOUS_INVENTORY/);
-    });
-
-    test('Unsupported legacy base unit is distinguished from inconsistent stock', () => {
+        assert.throws(() => read(ingredient({ quantity: D('9999') })), /ANOMALOUS_INVENTORY/);
+        assert.throws(() => read(ingredient({ reserved: D('6000') })), /ANOMALOUS_INVENTORY/);
+        assert.throws(() => read(ingredient({ batches: [lot('bad', '-1', 'AVAILABLE')] })), /ANOMALOUS_INVENTORY/);
         assert.throws(() => read(ingredient({ baseUnit: 'bao' })), /INVALID_BASE_UNIT/);
     });
 
-    test('PER-09: rowVersion/physical/reservation change between two reads is stale context', () => {
+    test('PER-09 & decimal precision: version/qty/reserved drift is stale and 0.1 + 0.2 avoids float rounding', () => {
         const row = ingredient();
         const earlier = prior(row);
         for (const changed of [
@@ -267,14 +244,83 @@ test('PER-09: Backend risk movementCursor mismatch blocks even unchanged rowVers
             ingredient({ quantity: D('10001') }),
             ingredient({ reserved: D('1001') })
         ]) assert.throws(() => analyzeInventoryPerception(changed, earlier, at), /STALE_CONTEXT/);
-    });
 
-    test('Decimal quantities preserve exact 0.1 + 0.2 without JS float rounding', () => {
         const x = ingredient({ quantity: D('0.3'), reserved: D('0.1'), minThreshold: D('0.2'),
             batches: [lot('small-1', '0.1', 'AVAILABLE'), lot('small-2', '0.2', 'AVAILABLE')] });
         const context = read(x);
         assert.equal(context.eligibleQuantity, '0.3');
         assert.equal(context.availableQuantity, '0.2');
         assert.equal(context.belowThreshold, false);
+    });
+}
+
+// Transferred from apps/agent/tests/d4-live-planning-evidence-policy-guard.test.cjs
+{
+    let validateD4LiveBackendRiskPayload, projectD4ObservedRiskDemand;
+    const prevExt = Module._extensions['.ts'];
+    Module._extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText, file);
+    try {
+        ({ validateD4LiveBackendRiskPayload, projectD4ObservedRiskDemand } = require('../src/integrations/backend/d4-planning-evidence.ts'));
+    } finally {
+        if (prevExt) Module._extensions['.ts'] = prevExt;
+        else delete Module._extensions['.ts'];
+    }
+    const d4At = new Date('2026-11-21T12:00:00.000Z');
+    const d4Expected = { ingredientId: 'milk-001', baseUnit: 'ml', rowVersion: 4, movementCursor: '12' };
+    const d4Payload = () => ({
+        success: true, data: {
+            ingredientId: 'milk-001', asOf: d4At.toISOString(), baseUnit: 'ml',
+            rowVersion: 4, movementCursor: '12',
+            demand: { model: 'DETERMINISTIC_LEDGER_BASELINE', evidenceWindowDays: 30, dailyRate: 5, observedMovements: 14, confidence: 'MEDIUM' },
+            pendingStockCountItems: 0, pendingPurchaseRequestItems: 0,
+            inboundOutstandingBase: 0, incoming: [],
+            providerDeliveryVerified: false, purchasingDecision: 'HOLD_FOR_AUTHORIZED_REVIEW',
+            policyVersionApproved: false, writesPerformed: false
+        }
+    });
+    const d4Verify = data => validateD4LiveBackendRiskPayload(data, d4Expected, d4At);
+
+    test('D4 risk envelope validates observational demand without claiming safety policy', () => {
+        const data = d4Verify(d4Payload());
+        assert.equal(data.ingredientId, d4Expected.ingredientId);
+        const observational = projectD4ObservedRiskDemand(data);
+        assert.deepEqual(observational, { demandDailyBase: '5', demandConfidence: 'MEDIUM', demandMovements: 14 });
+        assert.equal(Object.hasOwn(observational, 'safetyStockBase'), false);
+        assert.equal(Object.hasOwn(observational, 'supplierAvailability'), false);
+    });
+
+    test('D4 LOW-confidence and zero-movement demand never fabricate trusted rate', () => {
+        const low = d4Payload(); low.data.demand.confidence = 'LOW';
+        assert.deepEqual(projectD4ObservedRiskDemand(d4Verify(low)), { demandConfidence: 'LOW' });
+        const zero = d4Payload(); zero.data.demand.observedMovements = 0; zero.data.demand.dailyRate = 0;
+        assert.deepEqual(projectD4ObservedRiskDemand(d4Verify(zero)), { demandConfidence: 'MEDIUM' });
+        zero.data.demand.dailyRate = 2;
+        assert.throws(() => d4Verify(zero), { message: 'BACKEND_RISK_UNVERIFIED' });
+    });
+
+    test('D4 rejects forged claims, mismatched scope/version/window/clock, and unreconciled inbound rows', () => {
+        for (const [label, modify] of [
+            ['provider delivery claim', x => x.data.providerDeliveryVerified = true],
+            ['approved policy claim', x => x.data.policyVersionApproved = true],
+            ['backend writes claim', x => x.data.writesPerformed = true],
+            ['authorization claim', x => x.data.purchasingDecision = 'APPROVED_FOR_PURCHASE'],
+            ['risk model mismatch', x => x.data.demand.model = 'LLM_FORECAST'],
+            ['risk window mismatch', x => x.data.demand.evidenceWindowDays = 7],
+            ['wrong ingredient', x => x.data.ingredientId = 'other-milk'],
+            ['wrong unit', x => x.data.baseUnit = 'g'],
+            ['changed row version', x => x.data.rowVersion = 5],
+            ['changed movement cursor', x => x.data.movementCursor = '13'],
+            ['stale backend snapshot', x => x.data.asOf = '2026-11-21T11:50:00.000Z'],
+            ['future backend snapshot', x => x.data.asOf = '2026-11-21T12:05:00.000Z'],
+            ['unreconciled incoming', x => { x.data.inboundOutstandingBase = 2; x.data.incoming = []; }],
+            ['excess inbound rows', x => { x.data.incoming = Array.from({ length: 6 }, (_, i) => ({
+                purchaseOrderId: 'po-' + i, unreceivedBase: 0, confirmationSource: 'UNVERIFIED', estimatedLate: false
+            })); }]
+        ]) {
+            const body = d4Payload(); modify(body);
+            assert.throws(() => d4Verify(body), { message: 'BACKEND_RISK_UNVERIFIED' }, label);
+        }
     });
 }

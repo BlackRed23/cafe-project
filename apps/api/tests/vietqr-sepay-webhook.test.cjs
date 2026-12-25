@@ -498,8 +498,8 @@ describe('VietQR & SePay Webhook + Manual Fallback', () => {
         assert.equal(callbacks[1].status, 'DUPLICATED');
     });
 
-    test('4. Does not mark PAID when transferAmount is less than payment amount (underpaid)', async () => {
-        const res = await request(app, '/api/payments/webhook/sepay', {
+    test('4. Does not mark PAID when transferAmount is underpaid or order is already CANCELLED', async () => {
+        const underpaidRes = await request(app, '/api/payments/webhook/sepay', {
             method: 'POST',
             headers: {
                 'content-type': 'application/json',
@@ -514,18 +514,16 @@ describe('VietQR & SePay Webhook + Manual Fallback', () => {
             })
         });
 
-        assert.equal(res.status, 200);
-        const body = await res.json();
-        assert.equal(body.status, 'UNDERPAID');
+        assert.equal(underpaidRes.status, 200);
+        const underpaidBody = await underpaidRes.json();
+        assert.equal(underpaidBody.status, 'UNDERPAID');
         assert.equal(payments[0].status, 'PENDING');
         assert.equal(orders[0].paymentStatus, 'PENDING');
         assert.equal(callbacks.length, 1);
         assert.equal(callbacks[0].status, 'FAILED');
         assert.match(callbacks[0].errorMessage, /UNDERPAID/);
-    });
 
-    test('5. Does not mark PAID when order is already CANCELLED', async () => {
-        const res = await request(app, '/api/payments/webhook/sepay', {
+        const cancelledRes = await request(app, '/api/payments/webhook/sepay', {
             method: 'POST',
             headers: {
                 'content-type': 'application/json',
@@ -540,14 +538,14 @@ describe('VietQR & SePay Webhook + Manual Fallback', () => {
             })
         });
 
-        assert.equal(res.status, 200);
-        const body = await res.json();
-        assert.equal(body.status, 'ORDER_CANCELLED');
+        assert.equal(cancelledRes.status, 200);
+        const cancelledBody = await cancelledRes.json();
+        assert.equal(cancelledBody.status, 'ORDER_CANCELLED');
         assert.equal(payments[1].status, 'PENDING');
         assert.equal(orders[1].paymentStatus, 'PENDING');
-        assert.equal(callbacks.length, 1);
-        assert.equal(callbacks[0].status, 'FAILED');
-        assert.equal(callbacks[0].errorMessage, 'ORDER_CANCELLED');
+        assert.equal(callbacks.length, 2);
+        assert.equal(callbacks[1].status, 'FAILED');
+        assert.equal(callbacks[1].errorMessage, 'ORDER_CANCELLED');
     });
 
     test('6. Generates VietQR URL preserving leading zeros in accountNumber and using DB amount', async () => {

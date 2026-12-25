@@ -121,7 +121,7 @@ test('Mobile/account disclosure labels and Escape cleanup retain keyboard access
     return { calls, nodes: allNodes, cards, add: value => cards[0].props.onAddToCart(value) };
   }
 
-  test('Home requests API products, retains stock-first selection and three-product limit', async () => {
+  test('Home loads API products with stock-first 3-product limit, ProductCard binding and loading/empty/error states', async () => {
     const data = [product('sold-out', 0), product('one'), product('inactive', 5, { is_active: false }), product('two'), product('three'), product('four')];
     const { calls } = homeHarness({ apiProducts: data });
     calls.effects[0]();
@@ -131,9 +131,7 @@ test('Mobile/account disclosure labels and Escape cleanup retain keyboard access
     assert.deepEqual(Array.from(calls.states.find(state => state.index === 0).value, item => item.id), ['one', 'two', 'three']);
     assert.equal(calls.states.find(state => state.index === 1).value, false);
     assert.equal(data[0].id, 'sold-out');
-  });
 
-  test('Home keeps loading, empty and failed-read behavior', async () => {
     const pending = homeHarness({ loading: true });
     assert.equal(pending.nodes.filter(node => node.type === Loading).length, 1);
     assert.equal(pending.cards.length, 0);
@@ -147,9 +145,7 @@ test('Mobile/account disclosure labels and Escape cleanup retain keyboard access
     assert.equal(failed.calls.errors[0][1], error);
     assert.equal(failed.calls.states.find(state => state.index === 1).value, false);
     assert.equal(failed.calls.adds.length, 0);
-  });
 
-  test('Home passes original API-backed products to existing ProductCard and keeps product route', () => {
     const products = [product('one'), product('two')];
     const { cards, nodes: allNodes } = homeHarness({ products });
     assert.equal(cards.length, 2);
@@ -158,29 +154,25 @@ test('Mobile/account disclosure labels and Escape cleanup retain keyboard access
     assert.ok(allNodes.some(node => node.type === Link && node.props.to === '/products'));
   });
 
-  test('Home navigates to product detail from cart action even when unauthenticated', () => {
-    const { add, calls } = homeHarness({ authenticated: false });
-    add(product('one'));
-    assert.equal(calls.adds.length, 0);
-    assert.equal(calls.warnings.length, 0);
-    assert.equal(calls.navigation[0][0], '/products/one');
-  });
+  test('Home cart action navigates to product detail for guest/auth users and blocks zero or absent stock', () => {
+    const guest = homeHarness({ authenticated: false });
+    guest.add(product('one'));
+    assert.equal(guest.calls.adds.length, 0);
+    assert.equal(guest.calls.warnings.length, 0);
+    assert.equal(guest.calls.navigation[0][0], '/products/one');
 
-  test('Home blocks absent/zero stock before navigating to product detail', () => {
     for (const value of [product('one', 0), product('one', 1, { inventory: undefined })]) {
       const { add, calls } = homeHarness(); add(value);
       assert.equal(calls.adds.length, 0);
       assert.equal(calls.navigation.length, 0);
       assert.match(calls.warnings[0], /hết hàng/);
     }
-  });
 
-  test('Home navigates to product detail instead of directly adding to cart', () => {
     const value = product('one', 3);
-    const { add, calls } = homeHarness({ items: [{ product: value, quantity: 1 }] });
-    add(value);
-    assert.equal(calls.adds.length, 0);
-    assert.equal(calls.warnings.length, 0);
-    assert.equal(calls.navigation[0][0], '/products/one');
+    const auth = homeHarness({ items: [{ product: value, quantity: 1 }] });
+    auth.add(value);
+    assert.equal(auth.calls.adds.length, 0);
+    assert.equal(auth.calls.warnings.length, 0);
+    assert.equal(auth.calls.navigation[0][0], '/products/one');
   });
 }
