@@ -14,8 +14,7 @@ import {
 import {
     createReviewSchema,
     moderateReviewStatusSchema,
-    replyReviewSchema,
-    updateReviewSchema
+    replyReviewSchema
 } from './review.validator';
 
 const router = Router();
@@ -32,7 +31,6 @@ router.patch(
     '/:id',
     authenticate,
     requireRole(['CUSTOMER']),
-    validateBody(updateReviewSchema),
     asyncHandler(patchMyReview)
 );
 

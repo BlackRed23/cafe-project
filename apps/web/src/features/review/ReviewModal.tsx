@@ -8,7 +8,6 @@ import { useToast } from "../../contexts/ToastContext";
 export interface ReviewModalTarget {
   orderItemId: string;
   productName: string;
-  existingReview?: ProductReview | null;
 }
 
 interface ReviewModalProps {
@@ -30,7 +29,7 @@ export const ReviewModal: React.FC<ReviewModalProps> = ({ target, onClose, onSav
 
   return (
     <ReviewModalContent
-      key={`${target.orderItemId}:${target.existingReview?.id ?? "new"}`}
+      key={target.orderItemId}
       target={target}
       onClose={onClose}
       onSaved={onSaved}
@@ -46,12 +45,11 @@ interface ReviewModalContentProps {
 
 const ReviewModalContent: React.FC<ReviewModalContentProps> = ({ target, onClose, onSaved }) => {
   const toast = useToast();
-  const [rating, setRating] = useState<number>(target.existingReview?.rating ?? 5);
+  const [rating, setRating] = useState<number>(5);
   const [hoveredRating, setHoveredRating] = useState<number | null>(null);
-  const [comment, setComment] = useState<string>(target.existingReview?.comment ?? "");
+  const [comment, setComment] = useState<string>("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const isEditMode = Boolean(target.existingReview);
   const activeStar = hoveredRating ?? rating;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -59,17 +57,12 @@ const ReviewModalContent: React.FC<ReviewModalContentProps> = ({ target, onClose
     if (isSubmitting) return;
     try {
       setIsSubmitting(true);
-      const saved = isEditMode && target.existingReview
-        ? await reviewsApi.updateReview(target.existingReview.id, {
-            rating,
-            comment: comment.trim() || null,
-          })
-        : await reviewsApi.createReview({
-            orderItemId: target.orderItemId,
-            rating,
-            comment: comment.trim() || null,
-          });
-      toast.success(isEditMode ? "Đã cập nhật đánh giá của bạn." : "Cảm ơn bạn đã đánh giá sản phẩm!");
+      const saved = await reviewsApi.createReview({
+        orderItemId: target.orderItemId,
+        rating,
+        comment: comment.trim() || null,
+      });
+      toast.success("Cảm ơn bạn đã đánh giá sản phẩm!");
       onSaved(saved);
       onClose();
     } catch (err) {
@@ -94,7 +87,7 @@ const ReviewModalContent: React.FC<ReviewModalContentProps> = ({ target, onClose
         <div className="flex items-start justify-between gap-3 mb-4">
           <div>
             <h3 id="review-modal-title" className="text-lg font-bold text-[var(--color-cafe-ink)]">
-              {isEditMode ? "Chỉnh sửa đánh giá" : "Đánh giá sản phẩm"}
+              Đánh giá sản phẩm
             </h3>
             <p className="text-xs text-[var(--color-cafe-muted)] mt-0.5 line-clamp-2">{target.productName}</p>
           </div>
@@ -154,7 +147,7 @@ const ReviewModalContent: React.FC<ReviewModalContentProps> = ({ target, onClose
               className="w-full rounded-2xl border border-[var(--color-cafe-line)] px-3.5 py-2.5 text-sm text-[var(--color-cafe-ink)] placeholder:text-[var(--color-cafe-muted)] focus:border-[var(--color-cafe-brand)] focus:outline-none focus:ring-2 focus:ring-[var(--color-cafe-brand)]/20 resize-none"
             />
             <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--color-cafe-muted)]">
-              <span>{isEditMode ? "Bạn chỉ có thể chỉnh sửa đánh giá tối đa 1 lần trong 7 ngày." : "Đánh giá gắn huy hiệu Đã mua hàng."}</span>
+              <span>Mỗi sản phẩm trong đơn chỉ được đánh giá 1 lần (không thể chỉnh sửa sau khi gửi).</span>
               <span>{comment.length}/1000</span>
             </div>
           </div>
@@ -170,7 +163,7 @@ const ReviewModalContent: React.FC<ReviewModalContentProps> = ({ target, onClose
               disabled={isSubmitting}
               className="bg-[var(--color-cafe-brand)] hover:bg-[var(--color-cafe-brand-hover)] text-white border-none transition-colors"
             >
-              {isEditMode ? "Lưu chỉnh sửa" : "Gửi đánh giá"}
+              Gửi đánh giá
             </Button>
           </div>
         </form>

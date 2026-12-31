@@ -25,6 +25,46 @@ export interface OrderVietQrResponse {
   expired?: boolean;
 }
 
+export type PaymentRefundStatus = "REQUESTED" | "PENDING" | "SUCCEEDED" | "FAILED";
+
+export interface PaymentRefundEvent {
+  id: string;
+  status: PaymentRefundStatus;
+  kind: string;
+  actorId?: string | null;
+  providerRef?: string | null;
+  createdAt: string;
+}
+
+export interface PaymentRefundRecord {
+  id: string;
+  paymentId: string;
+  requestId: string;
+  amount: number | string;
+  reason: string;
+  approvalRef: string;
+  policyVersion: string;
+  status: PaymentRefundStatus;
+  providerRefundId?: string | null;
+  providerCode?: string | null;
+  requestedBy: string;
+  completedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  events?: PaymentRefundEvent[];
+}
+
+export interface RequestRefundPayload {
+  requestId: string;
+  amount: string;
+  reason: string;
+  approvalRef: string;
+}
+
+export interface AttestCashRefundPayload {
+  receiptRef: string;
+}
+
 export const paymentsApi = {
   getVietQrConfig: async (): Promise<VietQrConfigResponse> => {
     const response = await apiClient.get("/payments/vietqr-config");
@@ -50,9 +90,45 @@ export const paymentsApi = {
   },
 
   markPaymentRefunded: async (paymentId: string, note?: string): Promise<PaymentAttempt> => {
-    const response = await apiClient.post(`/payments/${paymentId}/mark-refunded`, {
-      ...(note ? { note } : {}),
-    });
+    const response = await apiClient.post(
+      `/payments/${encodeURIComponent(paymentId)}/mark-refunded`,
+      {
+        ...(note ? { note } : {}),
+      }
+    );
     return unwrapApiField<PaymentAttempt>(response.data, "payment");
+  },
+
+  requestRefund: async (
+    paymentId: string,
+    payload: RequestRefundPayload
+  ): Promise<PaymentRefundRecord> => {
+    const response = await apiClient.post(
+      `/payments/${encodeURIComponent(paymentId)}/refunds`,
+      payload
+    );
+    return unwrapApiField<PaymentRefundRecord>(response.data, "refund");
+  },
+
+  getRefund: async (
+    paymentId: string,
+    refundId: string
+  ): Promise<PaymentRefundRecord> => {
+    const response = await apiClient.get(
+      `/payments/${encodeURIComponent(paymentId)}/refunds/${encodeURIComponent(refundId)}`
+    );
+    return unwrapApiField<PaymentRefundRecord>(response.data, "refund");
+  },
+
+  attestCashRefund: async (
+    paymentId: string,
+    refundId: string,
+    payload: AttestCashRefundPayload
+  ): Promise<PaymentRefundRecord> => {
+    const response = await apiClient.post(
+      `/payments/${encodeURIComponent(paymentId)}/refunds/${encodeURIComponent(refundId)}/attest-cash`,
+      payload
+    );
+    return unwrapApiField<PaymentRefundRecord>(response.data, "refund");
   },
 };

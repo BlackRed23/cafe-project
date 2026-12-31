@@ -57,6 +57,25 @@ export const orderInclude = {
         include: {
             product: true,
             recipe: true,
+            review: {
+                select: {
+                    id: true,
+                    productId: true,
+                    orderId: true,
+                    orderItemId: true,
+                    userId: true,
+                    rating: true,
+                    comment: true,
+                    status: true,
+                    isVerifiedPurchase: true,
+                    shopReply: true,
+                    repliedById: true,
+                    repliedAt: true,
+                    hiddenReason: true,
+                    createdAt: true,
+                    updatedAt: true
+                }
+            },
             toppings: {
                 include: {
                     topping: true

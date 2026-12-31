@@ -72,6 +72,15 @@ export const MyOrdersPage: React.FC = () => {
           return new Date(d2).getTime() - new Date(d1).getTime();
         });
         setOrders(sorted);
+        const initialReviews: Record<string, ProductReview> = {};
+        for (const order of sorted) {
+          for (const item of order.items ?? []) {
+            if (item.review) {
+              initialReviews[item.id] = item.review;
+            }
+          }
+        }
+        setReviewsByItemId(initialReviews);
         setReviewableItemIds(new Set(reviewableResult.items.map((item) => item.orderItemId)));
         setReviewableLoaded(reviewableResult.ok);
       } catch {
@@ -323,16 +332,12 @@ export const MyOrdersPage: React.FC = () => {
                             const itemName = item.product?.name || item.Product?.name || "Sản phẩm";
                             const itemUnit = item.product?.unit || item.Product?.unit || "hộp";
                             const lineTotal = formatCurrency((item.price || item.Price || 0) * item.quantity);
-                            const existingReview = reviewsByItemId[item.id];
+                            const existingReview = reviewsByItemId[item.id] ?? item.review ?? undefined;
                             const canCreateItemReview =
                               !existingReview &&
                               (reviewableLoaded
                                 ? reviewableItemIds.has(item.id)
                                 : order.status === "COMPLETED");
-                            const canEditItemReview =
-                              Boolean(existingReview) &&
-                              existingReview.status !== "HIDDEN" &&
-                              !existingReview.editedAt;
 
                             return (
                               <div
@@ -377,29 +382,13 @@ export const MyOrdersPage: React.FC = () => {
                                   )}
 
                                   {existingReview && (
-                                    <div className="flex items-center gap-2">
-                                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">
-                                        <Star size={12} className="fill-amber-400 text-amber-400" />
-                                        {existingReview.rating}/5
-                                      </span>
-                                      {canEditItemReview && (
-                                        <Button
-                                          type="button"
-                                          variant="outline"
-                                          size="sm"
-                                          onClick={() =>
-                                            setReviewModalTarget({
-                                              orderItemId: item.id,
-                                              productName: itemName,
-                                              existingReview,
-                                            })
-                                          }
-                                          className="border-slate-200 text-slate-600 hover:bg-slate-50 rounded-xl text-xs"
-                                        >
-                                          Sửa đánh giá
-                                        </Button>
-                                      )}
-                                    </div>
+                                    <span
+                                      className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800"
+                                      title="Đã đánh giá"
+                                    >
+                                      <Star size={12} className="fill-amber-400 text-amber-400" />
+                                      {existingReview.rating}/5 · Đã đánh giá
+                                    </span>
                                   )}
                                 </div>
                               </div>

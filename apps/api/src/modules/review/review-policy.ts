@@ -17,9 +17,9 @@ export type ShipmentStatusLike =
 
 export const MIN_REVIEW_RATING = 1;
 export const MAX_REVIEW_RATING = 5;
-export const REVIEW_EDIT_WINDOW_DAYS = 7;
-export const REVIEW_EDIT_WINDOW_MS = REVIEW_EDIT_WINDOW_DAYS * 24 * 60 * 60 * 1000;
-export const MAX_REVIEW_EDIT_COUNT = 1;
+export const MAX_REVIEW_EDIT_COUNT = 0;
+export const REVIEW_EDIT_DISABLED_CODE = 'REVIEW_EDIT_DISABLED';
+export const REVIEW_EDIT_DISABLED_MESSAGE = 'Đánh giá chỉ được gửi 1 lần và không thể chỉnh sửa.';
 
 export type ReviewGuardResult =
     | { allowed: true }
@@ -61,11 +61,6 @@ export interface EditReviewPolicyInput {
     now?: Date;
     editWindowDays?: number;
 }
-
-const toTimestampMs = (value: Date | string): number => {
-    const date = value instanceof Date ? value : new Date(value);
-    return date.getTime();
-};
 
 export const isValidReviewRating = (rating: unknown): rating is number =>
     typeof rating === 'number' &&
@@ -166,73 +161,20 @@ export const assertCanCreateReview = (input: CreateReviewPolicyInput): void => {
     }
 };
 
-export const canEditReview = (input: EditReviewPolicyInput): ReviewGuardResult => {
-    if (input.rating !== undefined) {
-        const ratingCheck = validateReviewRating(input.rating);
-        if (!ratingCheck.allowed) {
-            return ratingCheck;
-        }
-    }
-
-    if (input.review.userId !== input.actorUserId) {
-        return {
-            allowed: false,
-            statusCode: 403,
-            code: 'REVIEW_EDIT_FORBIDDEN',
-            message: 'Bạn chỉ có thể chỉnh sửa đánh giá của chính mình.'
-        };
-    }
-
-    if (input.review.status === 'HIDDEN') {
-        return {
-            allowed: false,
-            statusCode: 409,
-            code: 'REVIEW_HIDDEN_CANNOT_EDIT',
-            message: 'Đánh giá đã bị ẩn nên không thể chỉnh sửa.'
-        };
-    }
-
-    if (input.review.editedAt !== null) {
-        return {
-            allowed: false,
-            statusCode: 409,
-            code: 'REVIEW_EDIT_LIMIT_EXCEEDED',
-            message: `Mỗi đánh giá chỉ được chỉnh sửa tối đa ${MAX_REVIEW_EDIT_COUNT} lần.`
-        };
-    }
-
-    const editWindowDays = input.editWindowDays ?? REVIEW_EDIT_WINDOW_DAYS;
-    if (!Number.isFinite(editWindowDays) || editWindowDays <= 0) {
-        throw new HttpError(400, 'editWindowDays must be a positive number.', 'INVALID_EDIT_WINDOW_CONFIG');
-    }
-
-    const createdAtMs = toTimestampMs(input.review.createdAt);
-    const nowMs = (input.now ?? new Date()).getTime();
-    if (!Number.isFinite(createdAtMs) || !Number.isFinite(nowMs)) {
-        return {
-            allowed: false,
-            statusCode: 400,
-            code: 'INVALID_REVIEW_TIMESTAMP',
-            message: 'Thời gian đánh giá không hợp lệ.'
-        };
-    }
-
-    const editWindowMs = editWindowDays * 24 * 60 * 60 * 1000;
-    if (nowMs - createdAtMs > editWindowMs) {
-        return {
-            allowed: false,
-            statusCode: 409,
-            code: 'REVIEW_EDIT_WINDOW_EXPIRED',
-            message: `Đã quá thời hạn ${editWindowDays} ngày để chỉnh sửa đánh giá.`
-        };
-    }
-
-    return { allowed: true };
+export const canEditReview = (input?: EditReviewPolicyInput): ReviewGuardResult => {
+    void input;
+    return {
+        allowed: false,
+        statusCode: 403,
+        code: REVIEW_EDIT_DISABLED_CODE,
+        message: REVIEW_EDIT_DISABLED_MESSAGE
+    };
 };
 
-export const assertCanEditReview = (input: EditReviewPolicyInput): void => {
+export const assertCanEditReview = (input?: EditReviewPolicyInput): never => {
     const result = canEditReview(input);
     if (!result.allowed) {
         throw new HttpError(result.statusCode, result.message, result.code);
     }
+    throw new HttpError(403, REVIEW_EDIT_DISABLED_MESSAGE, REVIEW_EDIT_DISABLED_CODE);
 };

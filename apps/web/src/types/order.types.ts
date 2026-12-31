@@ -1,4 +1,5 @@
 import type { Product } from "./product.types";
+import type { ProductReview } from "./review.types";
 
 export type PaymentMethod =
   | "CASH"
@@ -95,6 +96,7 @@ export interface OrderItem {
   product?: Product;
   Product?: Pick<Product, "name" | "unit">;
   Price?: number;
+  review?: ProductReview | null;
 }
 
 export interface Order {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ordersApi } from "../../api/orders.api";
-import { paymentsApi } from "../../api/payments.api";
+import { paymentsApi, type PaymentRefundRecord } from "../../api/payments.api";
 import type { Order } from "../../types/order.types";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
@@ -28,10 +28,23 @@ import "../../features/sales/sales.css";
 export const AdminOrderDetailPage = () =>
   <SalesDetail />;
 type Action = {
-  kind: "status" | "payment" | "refund";
+  kind: "status" | "payment" | "refund" | "request_refund" | "attest_cash_refund";
   label: string;
   status?: string;
   expectedVersion?: number;
+};
+
+const REFUND_STATUS_LABELS: Record<string, string> = {
+  REQUESTED: "Đã tạo yêu cầu hoàn tiền",
+  PENDING: "Đang xử lý hoàn tiền",
+  SUCCEEDED: "Đã hoàn tiền thành công",
+  FAILED: "Hoàn tiền thất bại",
+};
+
+const extractServerErrorMessage = (error: unknown): string | null => {
+  const message = (error as { response?: { data?: { message?: unknown } } })
+    ?.response?.data?.message;
+  return typeof message === "string" && message.trim() ? message.trim() : null;
 };
 function SalesDetail() {
   const { id } = useParams();
@@ -49,6 +62,12 @@ function SalesDetailContent({ id }: { id?: string }) {
   const [stale, setStale] = useState(false);
   const [confirmBankTxnRef, setConfirmBankTxnRef] = useState("");
   const [confirmNote, setConfirmNote] = useState("");
+  const [refundAmount, setRefundAmount] = useState("");
+  const [refundReason, setRefundReason] = useState("");
+  const [refundApprovalRef, setRefundApprovalRef] = useState("");
+  const [refundRequestId, setRefundRequestId] = useState("");
+  const [cashReceiptRef, setCashReceiptRef] = useState("");
+  const [activeRefund, setActiveRefund] = useState<PaymentRefundRecord | null>(null);
   const lock = useRef(false);
   const reload = async () => {
     if (id) {
@@ -97,8 +116,53 @@ function SalesDetailContent({ id }: { id?: string }) {
               : {}),
           }),
         );
-      else if (order.payment?.id) {
-        const payment = await paymentsApi.markPaymentRefunded(order.payment.id);
+      else if (action.kind === "request_refund") {
+        if (!isAdmin) throw new Error("Chỉ ADMIN mới có quyền tạo yêu cầu hoàn tiền.");
+        if (!order.payment?.id) throw new Error("Payment missing");
+        const cleanAmount = refundAmount.trim();
+        const cleanReason = refundReason.trim();
+        const cleanApproval = refundApprovalRef.trim();
+        if (!/^[1-9]\d{0,11}$/.test(cleanAmount)) {
+          throw new Error("Số tiền hoàn phải là số VND nguyên dương.");
+        }
+        if (Number(cleanAmount) > Math.round(order.payment.amount)) {
+          throw new Error("Số tiền hoàn không được vượt quá số tiền đã thanh toán.");
+        }
+        if (cleanReason.length < 8) {
+          throw new Error("Lý do hoàn tiền phải có ít nhất 8 ký tự.");
+        }
+        if (cleanApproval.length < 8) {
+          throw new Error("Mã phê duyệt phải có ít nhất 8 ký tự.");
+        }
+        const createdRefund = await paymentsApi.requestRefund(order.payment.id, {
+          requestId: refundRequestId,
+          amount: cleanAmount,
+          reason: cleanReason,
+          approvalRef: cleanApproval,
+        });
+        setActiveRefund(createdRefund);
+      } else if (action.kind === "attest_cash_refund") {
+        if (!isAdmin) throw new Error("Chỉ ADMIN mới có quyền xác nhận biên nhận hoàn tiền.");
+        if (!order.payment?.id || !activeRefund?.id) {
+          throw new Error("Thiếu thông tin giao dịch hoặc yêu cầu hoàn tiền.");
+        }
+        const cleanReceipt = cashReceiptRef.trim();
+        if (!/^[a-zA-Z0-9_-]{8,120}$/.test(cleanReceipt)) {
+          throw new Error("Mã biên nhận phải dài 8–120 ký tự, chỉ gồm chữ, số, '-' hoặc '_'.");
+        }
+        const attested = await paymentsApi.attestCashRefund(
+          order.payment.id,
+          activeRefund.id,
+          { receiptRef: cleanReceipt },
+        );
+        setActiveRefund(attested);
+      } else if (action.kind === "refund") {
+        if (!isAdmin) throw new Error("Chỉ ADMIN mới có quyền xác nhận hoàn tiền.");
+        if (!order.payment?.id) throw new Error("Payment missing");
+        const payment = await paymentsApi.markPaymentRefunded(
+          order.payment.id,
+          refundReason.trim() || undefined,
+        );
         if (!payment?.id || payment.status !== "REFUNDED")
           throw new Error("Refund response not confirmed");
         setOrder({ ...order, payment, paymentStatus: "REFUNDED" });
@@ -107,6 +171,8 @@ function SalesDetailContent({ id }: { id?: string }) {
       setAction(null);
       setConfirmBankTxnRef("");
       setConfirmNote("");
+      setRefundReason("");
+      setCashReceiptRef("");
       try {
         await reload();
       } catch {
@@ -116,8 +182,12 @@ function SalesDetailContent({ id }: { id?: string }) {
         setStale(true);
       }
     } catch (e) {
-      setError(salesError(e));
-      toast.error(salesError(e));
+      const serverMsg = extractServerErrorMessage(e);
+      const localMsg =
+        e instanceof Error && !errorStatus(e) ? e.message : null;
+      const msg = serverMsg || localMsg || salesError(e);
+      setError(msg);
+      toast.error(msg);
       if (errorStatus(e) === 409) setStale(true);
     } finally {
       lock.current = false;
@@ -147,11 +217,25 @@ function SalesDetailContent({ id }: { id?: string }) {
     state !== "CANCELLED" &&
     order.paymentStatus === "PENDING" &&
     (order.paymentMethod === "CASH" || order.paymentMethod === "VIET_QR");
-  const refund =
+  const isPaymentRefunded =
+    order.paymentStatus === "REFUNDED" || order.payment?.status === "REFUNDED";
+  const canMarkRefunded =
     isAdmin &&
+    !isPaymentRefunded &&
     order.payment?.method === "CASH" &&
     order.payment.status === "PAID" &&
     order.payment.failureCode === "REFUND_REQUIRED";
+  const canRequestRefund =
+    isAdmin &&
+    !isPaymentRefunded &&
+    order.payment?.status === "PAID" &&
+    (order.payment.method === "CASH" || order.payment.method === "VIET_QR");
+  const canAttestCashRefund =
+    isAdmin &&
+    !isPaymentRefunded &&
+    order.payment?.method === "CASH" &&
+    order.payment.status === "PAID" &&
+    activeRefund?.status === "REQUESTED";
   const openStatus = (status: string) =>
     setAction({
       kind: "status",
@@ -159,6 +243,53 @@ function SalesDetailContent({ id }: { id?: string }) {
       label: salesLabels[status],
       expectedVersion: order.version,
     });
+  const openRequestRefund = () => {
+    if (!isAdmin || !order.payment) return;
+    setError("");
+    setRefundAmount(String(Math.round(order.payment.amount)));
+    setRefundReason("");
+    setRefundApprovalRef(`ADMIN-REFUND-${order.id.slice(-8).toUpperCase()}`);
+    setRefundRequestId(`ref_${Date.now()}_${order.id.slice(-6).replace(/[^a-zA-Z0-9]/g, "")}`);
+    setAction({
+      kind: "request_refund",
+      label: "Tạo yêu cầu hoàn tiền",
+    });
+  };
+  const openMarkRefunded = () => {
+    if (!isAdmin || !order.payment) return;
+    setError("");
+    setRefundReason("");
+    setAction({
+      kind: "refund",
+      label: "Xác nhận đã hoàn tiền mặt",
+    });
+  };
+  const openAttestCashRefund = () => {
+    if (!isAdmin || !activeRefund) return;
+    setError("");
+    setCashReceiptRef(`CASH-RCPT-${order.id.slice(-8).toUpperCase()}`);
+    setAction({
+      kind: "attest_cash_refund",
+      label: "Xác nhận biên nhận hoàn tiền mặt",
+    });
+  };
+  const refreshActiveRefund = async () => {
+    if (!isAdmin || !order.payment?.id || !activeRefund?.id || busy) return;
+    try {
+      setBusy(true);
+      const latest = await paymentsApi.getRefund(order.payment.id, activeRefund.id);
+      setActiveRefund(latest);
+      if (latest.status === "SUCCEEDED") {
+        await reload();
+      }
+    } catch (e) {
+      const msg = extractServerErrorMessage(e) || salesError(e);
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="sales-workspace">
       <Link className="sales-link" to="/admin/orders">
@@ -407,11 +538,53 @@ function SalesDetailContent({ id }: { id?: string }) {
             <p className="sales-muted">
               Điều chỉnh không đồng nghĩa đã thu tiền hoặc hoàn tiền.
             </p>
-            {order.payment?.failureCode === "REFUND_REQUIRED" && (
+            {order.payment?.failureCode === "REFUND_REQUIRED" && !isPaymentRefunded && (
               <Alert tone="warning">
                 Cần hoàn tiền riêng. Hoàn tiền trực tuyến phải đối soát với nhà
                 cung cấp.
               </Alert>
+            )}
+            {isPaymentRefunded && (
+              <Alert tone="success">
+                Giao dịch đã được hoàn tiền ({salesLabels.REFUNDED}).
+              </Alert>
+            )}
+            {isAdmin && activeRefund && (
+              <div className="mt-2 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-paper)] p-3 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="text-[var(--admin-ink)]">
+                    Yêu cầu hoàn tiền #{activeRefund.id.slice(-8).toUpperCase()}
+                  </strong>
+                  <span className="sales-badge" data-status={activeRefund.status}>
+                    {REFUND_STATUS_LABELS[activeRefund.status] || activeRefund.status}
+                  </span>
+                </div>
+                <p>Số tiền: <strong>{formatCurrency(Number(activeRefund.amount))}</strong></p>
+                <p>Lý do: {activeRefund.reason}</p>
+                <p>Mã duyệt: <span className="font-mono">{activeRefund.approvalRef}</span></p>
+                {activeRefund.providerRefundId && (
+                  <p>Biên nhận / Mã hoàn: <span className="font-mono">{activeRefund.providerRefundId}</span></p>
+                )}
+                <div className="pt-1 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={refreshActiveRefund}
+                  >
+                    Cập nhật trạng thái hoàn tiền
+                  </button>
+                  {canAttestCashRefund && (
+                    <button
+                      type="button"
+                      className="sales-primary"
+                      disabled={busy || stale}
+                      onClick={openAttestCashRefund}
+                    >
+                      Xác nhận biên nhận hoàn tiền mặt
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
           </section>
           {role && (
@@ -459,17 +632,34 @@ function SalesDetailContent({ id }: { id?: string }) {
                     Xác nhận đã nhận tiền
                   </button>
                 )}
-                {refund && (
+                {canMarkRefunded && (
                   <button
+                    type="button"
                     disabled={busy || stale}
-                    onClick={() =>
-                      setAction({
-                        kind: "refund",
-                        label: "Xác nhận hoàn tiền mặt",
-                      })
-                    }
+                    onClick={openMarkRefunded}
                   >
-                    Xác nhận đã hoàn tiền mặt
+                    {order.payment?.method === "CASH"
+                      ? "Xác nhận đã hoàn tiền mặt"
+                      : "Xác nhận đã hoàn tiền"}
+                  </button>
+                )}
+                {canRequestRefund && (
+                  <button
+                    type="button"
+                    disabled={busy || stale}
+                    onClick={openRequestRefund}
+                  >
+                    Tạo yêu cầu hoàn tiền
+                  </button>
+                )}
+                {canAttestCashRefund && (
+                  <button
+                    type="button"
+                    className="sales-primary"
+                    disabled={busy || stale}
+                    onClick={openAttestCashRefund}
+                  >
+                    Xác nhận biên nhận hoàn tiền mặt
                   </button>
                 )}
               </div>
@@ -495,6 +685,8 @@ function SalesDetailContent({ id }: { id?: string }) {
             setAction(null);
             setConfirmBankTxnRef("");
             setConfirmNote("");
+            setRefundReason("");
+            setCashReceiptRef("");
           }
         }}
         title={action?.label || "Xác nhận"}
@@ -507,13 +699,112 @@ function SalesDetailContent({ id }: { id?: string }) {
               : action?.status === "COMPLETED"
                 ? "Hoàn thành đơn, không tiêu hao kho thêm. Thanh toán được xử lý riêng."
                 : action?.kind === "refund"
-                  ? "Chỉ xác nhận sau khi đã thực trả tiền mặt cho khách."
-                  : action?.kind === "payment"
-                    ? order.paymentMethod === "VIET_QR"
-                      ? "Đối chiếu sao kê ngân hàng trước khi xác nhận đã nhận tiền chuyển khoản VietQR."
-                      : "Chỉ xác nhận khi đã thực nhận tiền từ khách."
-                    : `Xác nhận thao tác “${action?.label}”?`}
+                  ? order.payment?.method === "CASH"
+                    ? "Chỉ xác nhận sau khi đã thực trả tiền mặt cho khách."
+                    : "Chỉ xác nhận sau khi đã đối soát hoàn tiền chuyển khoản cho khách."
+                  : action?.kind === "request_refund"
+                    ? `Tạo yêu cầu hoàn tiền cho giao dịch ${getPaymentMethodLabel(order.payment?.method ?? order.paymentMethod)} đã thanh toán (chỉ ADMIN).`
+                    : action?.kind === "attest_cash_refund"
+                      ? "Xác nhận biên nhận đã hoàn tiền mặt cho yêu cầu hoàn tiền đang chờ."
+                      : action?.kind === "payment"
+                        ? order.paymentMethod === "VIET_QR"
+                          ? "Đối chiếu sao kê ngân hàng trước khi xác nhận đã nhận tiền chuyển khoản VietQR."
+                          : "Chỉ xác nhận khi đã thực nhận tiền từ khách."
+                        : `Xác nhận thao tác “${action?.label}”?`}
           </p>
+          {action?.kind === "refund" && (
+            <div className="flex flex-col gap-3 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-paper)] p-3 text-sm">
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-semibold text-[var(--admin-ink)]">
+                  Lý do / ghi chú hoàn tiền
+                </span>
+                <textarea
+                  rows={3}
+                  value={refundReason}
+                  onChange={(e) => setRefundReason(e.target.value)}
+                  disabled={busy}
+                  placeholder="Ví dụ: Đã hoàn đủ tiền cho khách theo yêu cầu hủy/trả hàng"
+                  className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 text-sm text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] focus:border-[var(--admin-primary)] focus:outline-none"
+                />
+              </label>
+            </div>
+          )}
+          {action?.kind === "request_refund" && order.payment && (
+            <div className="flex flex-col gap-3 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-paper)] p-3 text-sm">
+              <div>
+                <span className="text-xs font-semibold uppercase tracking-wide text-[var(--admin-muted)]">
+                  Số tiền đã thanh toán tối đa
+                </span>
+                <p className="mt-0.5 font-bold text-[var(--admin-ink)]">
+                  {formatCurrency(order.payment.amount)}
+                </p>
+              </div>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-semibold text-[var(--admin-ink)]">
+                  Số tiền hoàn (VND) *
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={refundAmount}
+                  onChange={(e) => setRefundAmount(e.target.value.replace(/[^\d]/g, ""))}
+                  disabled={busy}
+                  placeholder="Ví dụ: 50000"
+                  className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 text-sm font-mono text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] focus:border-[var(--admin-primary)] focus:outline-none"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-semibold text-[var(--admin-ink)]">
+                  Lý do hoàn tiền (tối thiểu 8 ký tự) *
+                </span>
+                <textarea
+                  rows={3}
+                  maxLength={500}
+                  value={refundReason}
+                  onChange={(e) => setRefundReason(e.target.value)}
+                  disabled={busy}
+                  placeholder="Ví dụ: Khách hủy đơn sau khi đã chuyển khoản / trả hàng không đạt chất lượng"
+                  className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 text-sm text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] focus:border-[var(--admin-primary)] focus:outline-none"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-semibold text-[var(--admin-ink)]">
+                  Mã phê duyệt (tối thiểu 8 ký tự) *
+                </span>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={refundApprovalRef}
+                  onChange={(e) => setRefundApprovalRef(e.target.value)}
+                  disabled={busy}
+                  placeholder="Ví dụ: ADMIN-REFUND-20261231"
+                  className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 text-sm font-mono text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] focus:border-[var(--admin-primary)] focus:outline-none"
+                />
+              </label>
+            </div>
+          )}
+          {action?.kind === "attest_cash_refund" && activeRefund && (
+            <div className="flex flex-col gap-3 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-paper)] p-3 text-sm">
+              <p className="text-xs text-[var(--admin-muted)]">
+                Yêu cầu #{activeRefund.id.slice(-8).toUpperCase()} · Số tiền:{" "}
+                <strong>{formatCurrency(Number(activeRefund.amount))}</strong>
+              </p>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs font-semibold text-[var(--admin-ink)]">
+                  Mã biên nhận hoàn tiền mặt (8–120 ký tự) *
+                </span>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={cashReceiptRef}
+                  onChange={(e) => setCashReceiptRef(e.target.value)}
+                  disabled={busy}
+                  placeholder="Ví dụ: CASH-RCPT-20261231"
+                  className="rounded-lg border border-[var(--admin-line)] bg-[var(--admin-panel)] px-3 py-2 text-sm font-mono text-[var(--admin-ink)] placeholder:text-[var(--admin-muted)] focus:border-[var(--admin-primary)] focus:outline-none"
+                />
+              </label>
+            </div>
+          )}
           {action?.kind === "payment" && order.paymentMethod === "VIET_QR" && (
             <div className="flex flex-col gap-3 rounded-xl border border-[var(--admin-line)] bg-[var(--admin-paper)] p-3 text-sm">
               <div>
