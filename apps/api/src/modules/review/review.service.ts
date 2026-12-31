@@ -11,8 +11,7 @@ import {
     findReviewById,
     getPublishedProductReviewSummary,
     moderateReviewStatusTransaction,
-    replyToReviewRecord,
-    updateProductReviewRecord
+    replyToReviewRecord
 } from './review.repository';
 import type {
     AdminReviewsQueryInput,
@@ -120,35 +119,11 @@ export const updateMyReview = async (
     reviewId: string,
     input: UpdateReviewInput,
     actor: Pick<JwtUserPayload, 'id' | 'role'>
-) => {
-    const existing = await findReviewById(reviewId);
-    if (!existing) {
-        throw new HttpError(404, 'Không tìm thấy đánh giá.', 'REVIEW_NOT_FOUND');
-    }
-
-    assertCanEditReview({
-        actorUserId: actor.id,
-        review: {
-            userId: existing.userId,
-            status: existing.status,
-            createdAt: existing.createdAt,
-            editedAt: existing.editedAt
-        },
-        rating: input.rating
-    });
-
-    const updatePayload: { rating?: number; comment?: string | null; editedAt: Date } = {
-        editedAt: new Date()
-    };
-
-    if (input.rating !== undefined) {
-        updatePayload.rating = input.rating;
-    }
-    if (input.comment !== undefined) {
-        updatePayload.comment = normalizeComment(input.comment);
-    }
-
-    return updateProductReviewRecord(existing.id, updatePayload);
+): Promise<never> => {
+    void reviewId;
+    void input;
+    void actor;
+    return assertCanEditReview();
 };
 
 export const getMyReviewableItems = async (actor: Pick<JwtUserPayload, 'id' | 'role'>) => {

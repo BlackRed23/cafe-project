@@ -151,7 +151,8 @@ const toOrderDto = (order: OrderRecord, includeCost = false, staffId?: string) =
                     sku: item.product.sku,
                     unit: item.product.servingUnit ?? 'hộp',
                     imageUrl: item.product.imageUrl ?? null
-                }
+                },
+                review: item.review ?? null
             };
         }),
         createdAt: order.createdAt,
